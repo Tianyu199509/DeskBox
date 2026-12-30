@@ -169,6 +169,86 @@
                     svc:Localized.AutomationNameKey="Settings.Search.ResumeBubble.Title" />
             </toolkit:SettingsCard>
 
+            <toolkit:SettingsCard
+                x:Name="SearchPopupAutoHideCard"
+                HorizontalContentAlignment="Right"
+                svc:Localized.HeaderKey="Settings.Search.PopupAutoHide.Title"
+                svc:Localized.DescriptionKey="Settings.Search.PopupAutoHide.Description">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xED1A;" />
+                </toolkit:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    x:Name="SearchPopupAutoHideToggle"
+                    MinWidth="0"
+                    OffContent=""
+                    OnContent=""
+                    Toggled="SearchPopupAutoHideToggle_Toggled"
+                    svc:Localized.AutomationNameKey="Settings.Search.PopupAutoHide.Title" />
+            </toolkit:SettingsCard>
+
+            <toolkit:SettingsExpander
+                x:Name="SearchPresentationExpander"
+                IsExpanded="False"
+                svc:Localized.HeaderKey="Settings.Search.Presentation.Title"
+                svc:Localized.DescriptionKey="Settings.Search.Presentation.Description">
+                <toolkit:SettingsExpander.HeaderIcon>
+                    <FontIcon Glyph="&#xE8A9;" />
+                </toolkit:SettingsExpander.HeaderIcon>
+                <toolkit:SettingsExpander.Items>
+                    <toolkit:SettingsCard
+                        x:Name="SearchOpenOnSingleClickCard"
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.HeaderKey="Settings.Search.OpenOnSingleClick.Title"
+                        svc:Localized.DescriptionKey="Settings.Search.OpenOnSingleClick.Description">
+                        <ToggleSwitch x:Name="SearchOpenOnSingleClickToggle"
+                            MinWidth="0" OffContent="" OnContent=""
+                            Toggled="SearchOpenOnSingleClickToggle_Toggled"
+                            svc:Localized.AutomationNameKey="Settings.Search.OpenOnSingleClick.Title" />
+                    </toolkit:SettingsCard>
+                    <toolkit:SettingsCard
+                        x:Name="SearchResultDensityCard"
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.HeaderKey="Settings.Search.ResultDensity.Title"
+                        svc:Localized.DescriptionKey="Settings.Search.ResultDensity.Description">
+                        <ComboBox x:Name="SearchResultDensityComboBox"
+                            MinWidth="{StaticResource SettingsControlMinWidth}"
+                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                            SelectionChanged="SearchResultDensityComboBox_SelectionChanged"
+                            svc:Localized.AutomationNameKey="Settings.Search.ResultDensity.Title">
+                            <ComboBoxItem Tag="compact">
+                                <TextBlock svc:Localized.Key="Settings.Search.ResultDensity.Compact" />
+                            </ComboBoxItem>
+                            <ComboBoxItem Tag="standard">
+                                <TextBlock svc:Localized.Key="Settings.Search.ResultDensity.Standard" />
+                            </ComboBoxItem>
+                            <ComboBoxItem Tag="large">
+                                <TextBlock svc:Localized.Key="Settings.Search.ResultDensity.Large" />
+                            </ComboBoxItem>
+                        </ComboBox>
+                    </toolkit:SettingsCard>
+                    <toolkit:SettingsCard
+                        x:Name="SearchPopupFollowPointerCard"
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.HeaderKey="Settings.Search.PopupFollowPointer.Title"
+                        svc:Localized.DescriptionKey="Settings.Search.PopupFollowPointer.Description">
+                        <ToggleSwitch x:Name="SearchPopupFollowPointerToggle"
+                            MinWidth="0" OffContent="" OnContent=""
+                            Toggled="SearchPopupFollowPointerToggle_Toggled"
+                            svc:Localized.AutomationNameKey="Settings.Search.PopupFollowPointer.Title" />
+                    </toolkit:SettingsCard>
+                    <toolkit:SettingsCard
+                        x:Name="SearchSolidFollowOpacityCard"
+                        HorizontalContentAlignment="Right"
+                        svc:Localized.HeaderKey="Settings.Search.SolidFollowOpacity.Title"
+                        svc:Localized.DescriptionKey="Settings.Search.SolidFollowOpacity.Description">
+                        <ToggleSwitch x:Name="SearchSolidFollowOpacityToggle"
+                            MinWidth="0" OffContent="" OnContent=""
+                            Toggled="SearchSolidFollowOpacityToggle_Toggled"
+                            svc:Localized.AutomationNameKey="Settings.Search.SolidFollowOpacity.Title" />
+                    </toolkit:SettingsCard>
+                </toolkit:SettingsExpander.Items>
+            </toolkit:SettingsExpander>
+
             <toolkit:SettingsExpander
                 x:Name="SearchLocalScopeExpander"
                 IsExpanded="False"

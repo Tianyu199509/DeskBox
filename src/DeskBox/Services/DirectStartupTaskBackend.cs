@@ -33,11 +33,20 @@ internal sealed record DirectStartupTaskRegistration(
 
     public bool IsOwnedBy(string executablePath) =>
         DirectStartupTaskBackend.PathsEqual(ExecutablePath, executablePath);
+
+    // History changes whenever a task runs. A change to the definition,
+    // including its enabled flag, invalidates the original decision.
+    internal static bool SameDefinition(DirectStartupTaskRegistration? a, DirectStartupTaskRegistration? b)
+    {
+        if (a is null || b is null) return a is null && b is null;
+        return a == b with { LastResult = a.LastResult, LastRunLocal = a.LastRunLocal };
+    }
 }
 
 internal interface IDirectStartupTaskBackend
 {
     string LastError { get; }
+    StartupTaskDenial LastDenial => StartupTaskDenial.None;
 
     bool ReadFailed { get; }
 
@@ -55,8 +64,18 @@ internal interface IDirectStartupTaskBackend
 
     bool TryRegister(string executablePath);
 
-    bool TryRegisterChecked(string executablePath, DirectStartupTaskRegistration? expected) =>
-        TryRegister(executablePath);
+    bool TryRegisterChecked(string executablePath, DirectStartupTaskRegistration? expected,
+        DirectStartupTaskRegistration? expectedTwin, out DirectStartupTaskRegistration? installed)
+    {
+        installed = null;
+        if (!DirectStartupTaskRegistration.SameDefinition(expected, Read()) || ReadFailed ||
+            (expected?.TaskName != DirectStartupTaskBackend.LegacyTaskName &&
+                (!DirectStartupTaskRegistration.SameDefinition(expectedTwin, ReadLegacy()) || ReadFailed)))
+            return false;
+        bool ok = TryRegister(executablePath);
+        installed = ok ? Read() : null;
+        return ok && installed is not null;
+    }
 
     bool TryDelete(string? ownedExecutablePath = null);
 
@@ -82,12 +101,14 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
         "http://schemas.microsoft.com/windows/2004/02/mit/task";
 
     public string LastError { get; private set; } = string.Empty;
+    public StartupTaskDenial LastDenial { get; private set; }
 
     public bool ReadFailed { get; private set; }
 
     public DirectStartupTaskRegistration? Read()
     {
         LastError = string.Empty;
+        LastDenial = StartupTaskDenial.None;
         ReadFailed = false;
         string currentUserSid;
         try
@@ -265,12 +286,20 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
              StringComparison.OrdinalIgnoreCase) &&
             registration.RestartOnFailureCount == TaskRestartCount);
 
-    public bool TryRegister(string executablePath) =>
-        TryRegisterChecked(executablePath, Read());
-
-    public bool TryRegisterChecked(string executablePath, DirectStartupTaskRegistration? expected)
+    public bool TryRegister(string executablePath)
     {
+        var expected = Read();
+        var twin = expected?.TaskName == LegacyTaskName ? null : ReadLegacy();
+        return !ReadFailed && TryRegisterChecked(executablePath, expected, twin, out _);
+    }
+
+    public bool TryRegisterChecked(string executablePath, DirectStartupTaskRegistration? expected,
+        DirectStartupTaskRegistration? expectedTwin, out DirectStartupTaskRegistration? installed)
+    {
+        installed = null;
         LastError = string.Empty;
+        LastDenial = StartupTaskDenial.None;
+        ReadFailed = false;
         string currentUserSid;
         try
         {
@@ -305,22 +334,26 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             return false;
         }
 
-        // Refuse to create a SID-scoped twin if the legacy task cannot be
-        // inspected (Task Scheduler failure). On a shared PC, E_ACCESSDENIED
-        // means another user/admin owns the legacy fixed-name task — allow
-        // registering the current user's non-colliding SID-scoped task.
-        TaskXmlSnapshot legacySnapshot = QueryTaskXml(LegacyTaskName);
-        if (!legacySnapshot.Succeeded && !legacySnapshot.IsMissing && !legacySnapshot.IsAccessDenied)
+        // A fixed-name task may be the only task or the second of a pair.
+        // Reuse ReadLegacy's current-user / inaccessible foreign task policy
+        // and the ORIGINAL inspection for both checks.
+        var legacy = expected?.TaskName == LegacyTaskName ? expected : expectedTwin;
+        if (!LegacyTaskUnchanged(legacy, out string inspectionError))
         {
-            LastError = $"The legacy startup task could not be inspected: {legacySnapshot.Error}";
+            LastError = inspectionError;
             return false;
         }
 
         try
         {
-            DirectStartupTaskXmlReader.Register(taskName, taskXml);
+            string? receipt = DirectStartupTaskXmlReader.Register(taskName, taskXml);
 
             DirectStartupTaskRegistration? verified = ReadTask(taskName, out string verificationReadError);
+            if (receipt is { Length: > 0 } && verified is not null && receipt != verified.Xml)
+            {
+                LastError = "Startup task changed before verification.";
+                return false;
+            }
             if (verified is null || !IsPreferred(verified, executablePath))
             {
                 string verificationError = string.IsNullOrWhiteSpace(LastError)
@@ -328,25 +361,30 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
                         ? $"The registered task could not be read back: {verificationReadError}"
                         : DescribePreferenceMismatch(verified, executablePath)
                     : LastError;
-                LastError = RollbackTaskAfterFailure(taskName, previousTask, verificationError);
+                LastError = RollbackTaskAfterFailure(taskName, previousTask, receipt, verificationError);
                 return false;
             }
 
-            if (!TryDeleteOwnedLegacyTask(executablePath, currentUserSid, out string legacyCleanupError))
+            if (!LegacyTaskUnchanged(legacy, out string legacyCleanupError) ||
+                (legacy is not null && IsOwnedOrCompanionOrOrphaned(legacy, executablePath) &&
+                    !TryDeleteTask(LegacyTaskName, out legacyCleanupError)))
             {
                 // Never deliberately leave both the SID-scoped task and the
                 // legacy fixed-name task firing together at logon.
                 LastError = RollbackTaskAfterFailure(
                     taskName,
                     previousTask,
+                    receipt,
                     $"Legacy startup task cleanup failed: {legacyCleanupError}");
                 return false;
             }
 
+            installed = verified;
             return true;
         }
         catch (Exception ex)
         {
+            if (IsAccessDenied(ex)) LastDenial = StartupTaskDenial.Register;
             LastError = $"Task registration failed (0x{ex.HResult:X8}): {ex.Message}";
             return false;
         }
@@ -355,6 +393,7 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
     public bool TryDelete(string? ownedExecutablePath = null)
     {
         LastError = string.Empty;
+        LastDenial = StartupTaskDenial.None;
         string currentUserSid;
         try
         {
@@ -374,16 +413,9 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             LastError = readError;
             return false;
         }
-        if (current is not null && IsCurrentUserRegistration(current, currentUserSid) &&
-            (ownedExecutablePath is null || IsOwnedOrCompanionOrOrphaned(current, ownedExecutablePath)) &&
-            !TryDeleteTask(taskName, out string currentError))
-        {
-            failures.Add($"Current task cleanup failed: {currentError}");
-        }
-
-        // Always inspect and clean the legacy fixed-name task as well, even when
-        // the SID-scoped task was deleted above, so a lingering twin can never
-        // survive disable or mode fallback.
+        // Complete both reads before changing anything. A failed query
+        // after deleting the only SID task would lose the original launch
+        // path when the caller rolls back the replacement Run entry.
         DirectStartupTaskRegistration? legacyTask = ReadTask(
             LegacyTaskName,
             out string legacyReadError,
@@ -391,9 +423,17 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             out bool legacyAccessDenied);
         if (legacyReadFailed && !legacyAccessDenied)
         {
-            failures.Add($"Legacy task query failed: {legacyReadError}");
+            LastError = $"Legacy task query failed: {legacyReadError}";
+            return false;
         }
-        else if (!legacyAccessDenied &&
+        if (current is not null && IsCurrentUserRegistration(current, currentUserSid) &&
+            (ownedExecutablePath is null || IsOwnedOrCompanionOrOrphaned(current, ownedExecutablePath)) &&
+            !TryDeleteTask(taskName, out string currentError))
+        {
+            failures.Add($"Current task cleanup failed: {currentError}");
+        }
+
+        if (!legacyAccessDenied &&
                  legacyTask is not null &&
                  IsCurrentUserRegistration(legacyTask, currentUserSid) &&
                  (string.IsNullOrWhiteSpace(ownedExecutablePath) ||
@@ -519,11 +559,15 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
         }
     }
 
-    private static string RollbackTaskAfterFailure(
+    private string RollbackTaskAfterFailure(
         string taskName,
         TaskXmlSnapshot previousTask,
+        string? receipt,
         string failureReason)
     {
+        var current = QueryTaskXml(taskName);
+        if (!current.Succeeded || !MatchesReceipt(receipt, current.Xml))
+            return $"{failureReason} Task changed or unreadable. No rollback attempted.";
         if (previousTask.Succeeded)
         {
             try
@@ -543,7 +587,12 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             : $"{failureReason} Cleanup also failed: {cleanupError}";
     }
 
+    internal static bool MatchesReceipt(string? receipt, string? current) =>
+        !string.IsNullOrWhiteSpace(receipt) && string.Equals(receipt, current, StringComparison.Ordinal);
+
     private const int ErrorAccessDeniedHr = unchecked((int)0x80070005);
+    internal static bool IsAccessDenied(Exception error) =>
+        error.HResult == ErrorAccessDeniedHr || error is UnauthorizedAccessException;
 
     private static TaskXmlSnapshot QueryTaskXml(string taskName, bool includeHistory = false)
     {
@@ -557,9 +606,7 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
             bool missing = ex.HResult is
                 DirectStartupTaskXmlReader.ErrorFileNotFoundHr or
                 DirectStartupTaskXmlReader.ErrorPathNotFoundHr;
-            bool accessDenied = ex.HResult == ErrorAccessDeniedHr ||
-                ex is UnauthorizedAccessException;
-            return new(string.Empty, $"Task query failed (0x{ex.HResult:X8}): {ex.Message}", missing, accessDenied);
+            return new(string.Empty, $"Task query failed (0x{ex.HResult:X8}): {ex.Message}", missing, IsAccessDenied(ex));
         }
     }
 
@@ -569,7 +616,7 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
         public bool Succeeded => string.IsNullOrEmpty(Error);
     }
 
-    private static bool TryDeleteTask(string taskName, out string error)
+    private bool TryDeleteTask(string taskName, out string error)
     {
         try
         {
@@ -579,6 +626,7 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
         }
         catch (Exception ex)
         {
+            if (IsAccessDenied(ex)) LastDenial = StartupTaskDenial.Remove;
             error = $"Task delete failed (0x{ex.HResult:X8}): {ex.Message}";
             return false;
         }
@@ -607,36 +655,12 @@ internal sealed partial class DirectStartupTaskBackend : IDirectStartupTaskBacke
         AppExecutablePath.IsSameInstallCompanionExecutable(task.ExecutablePath, executablePath) ||
         StartupTargetPolicy.Classify(task.ExecutablePath, executablePath) == StartupTarget.Missing;
 
-    private static bool TryDeleteOwnedLegacyTask(
-        string executablePath,
-        string currentUserSid,
-        out string error)
+    private bool LegacyTaskUnchanged(DirectStartupTaskRegistration? expected, out string error)
     {
-        error = string.Empty;
-        DirectStartupTaskRegistration? legacyTask = ReadTask(
-            LegacyTaskName,
-            out string readError,
-            out bool readFailed,
-            out bool accessDenied);
-        if (accessDenied)
-        {
-            return true;
-        }
-
-        if (readFailed)
-        {
-            error = readError;
-            return false;
-        }
-
-        if (legacyTask is not null &&
-            IsCurrentUserRegistration(legacyTask, currentUserSid) &&
-            IsOwnedOrCompanionOrOrphaned(legacyTask, executablePath))
-        {
-            return TryDeleteTask(LegacyTaskName, out error);
-        }
-
-        return true;
+        var current = ReadLegacy();
+        error = ReadFailed ? LastError : DirectStartupTaskRegistration.SameDefinition(expected, current)
+            ? string.Empty : "Legacy startup task changed during registration.";
+        return error.Length == 0;
     }
 
     internal static string GetTaskName(string currentUserSid) =>

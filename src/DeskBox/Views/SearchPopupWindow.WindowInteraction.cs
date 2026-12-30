@@ -12,7 +12,58 @@ namespace DeskBox.Views;
 
 public sealed partial class SearchPopupWindow
 {
+    private bool AutoHideEnabled => _settingsService.Settings.Search.SearchPopupAutoHide;
+
+    // Completed commands respect the preference. Explicit dismissal and session lock always hide.
+    internal void AutoHidePopup()
+    {
+        if (AutoHideEnabled) HidePopup();
+    }
+
+    private bool TryDismissManualPopup(KeyRoutedEventArgs e)
+    {
+        // In manual mode a single Escape dismisses even a populated search box.
+        // Nested editors and menus retain their own Escape handling.
+        if (e.Key == Windows.System.VirtualKey.Escape && !AutoHideEnabled &&
+            !IsCategoryWindowOpen && !_commandPalette.IsOpen && !RecommendationOverlays.IsAnyOverlayOpen &&
+            !RecommendedAppsGrid.IsEditMode && _multiSelectedItems.Count == 0)
+        {
+            HidePopup();
+            e.Handled = true;
+            return true;
+        }
+
+        return false;
+    }
+
     // Borderless drag, horizontal-only resize, and custom width/position persistence.
+
+    // Snapshot the pointer once per opening. Results, hover and spring ticks
+    // must not move the window to another monitor while the user is working.
+    private PointInt32? _openingDisplayPoint;
+    private PointInt32? _sessionOrigin;
+
+    private void BeginPopupPlacement()
+    {
+        _sessionOrigin = null;
+        _openingDisplayPoint = _settingsService.Settings.Search.SearchPopupFollowPointer &&
+            Win32Helper.GetCursorPos(out var point) ? new PointInt32(point.X, point.Y) : null;
+    }
+
+    private (RectInt32 WorkArea, double Scale, int? X, int? Y) ResolvePopupPlacement()
+    {
+        var search = _settingsService.Settings.Search;
+        var (displayPoint, origin) = SearchPopupSurfacePolicy.ResolveAnchor(
+            _openingDisplayPoint, _sessionOrigin, search.SearchPopupCustomX, search.SearchPopupCustomY);
+        DisplayArea display = displayPoint is { } pt
+            ? DisplayArea.GetFromPoint(pt, DisplayAreaFallback.Nearest)
+            : _appWindow is null ? DisplayArea.Primary
+            : DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+        double scale = displayPoint is { } target
+            ? Win32Helper.GetDpiScaleForPoint(target.X, target.Y)
+            : Win32Helper.GetDpiScaleForWindow(_hwnd, Content?.XamlRoot);
+        return (display.WorkArea, double.IsFinite(scale) && scale > 0 ? scale : 1.0, origin?.X, origin?.Y);
+    }
 
     private void PersistCustomBounds(bool persistWidth)
     {
@@ -22,8 +73,16 @@ public sealed partial class SearchPopupWindow
         }
 
         var searchSlice = _settingsService.Settings.Search;
-        searchSlice.SearchPopupCustomX = rect.Left;
-        searchSlice.SearchPopupCustomY = rect.Top;
+        if (_openingDisplayPoint.HasValue)
+        {
+            _sessionOrigin = new PointInt32(rect.Left, rect.Top);
+            if (!persistWidth) return;
+        }
+        else
+        {
+            searchSlice.SearchPopupCustomX = rect.Left;
+            searchSlice.SearchPopupCustomY = rect.Top;
+        }
         if (persistWidth)
         {
             double scale = Win32Helper.GetDpiScaleForWindow(_hwnd, Content?.XamlRoot);
@@ -53,8 +112,16 @@ public sealed partial class SearchPopupWindow
     private void ResetToDefaultBounds()
     {
         var searchSlice = _settingsService.Settings.Search;
-        searchSlice.SearchPopupCustomX = null;
-        searchSlice.SearchPopupCustomY = null;
+        if (_openingDisplayPoint.HasValue)
+        {
+            _openingDisplayPoint = _sessionOrigin ?? _openingDisplayPoint;
+            _sessionOrigin = null;
+        }
+        else
+        {
+            searchSlice.SearchPopupCustomX = null;
+            searchSlice.SearchPopupCustomY = null;
+        }
         searchSlice.SearchPopupCustomWidth = null;
         searchSlice.SearchPopupCustomHeight = null;
         _settingsService.SaveDebounced(notifySubscribers: false);
@@ -308,22 +375,8 @@ public sealed partial class SearchPopupWindow
     private int ResolveConfiguredLogicalWidth()
     {
         var searchSlice = _settingsService.Settings.Search;
-        int? customX = searchSlice.SearchPopupCustomX;
-        int? customY = searchSlice.SearchPopupCustomY;
-        double scale = customX is int targetX && customY is int targetY
-            ? Win32Helper.GetDpiScaleForPoint(targetX, targetY)
-            : Win32Helper.GetDpiScaleForWindow(_hwnd, Content?.XamlRoot);
-        if (!double.IsFinite(scale) || scale <= 0)
-        {
-            scale = 1.0;
-        }
-
-        DisplayArea displayArea = _appWindow is not null
-            ? (customX is int savedX && customY is int savedY
-                ? DisplayArea.GetFromPoint(new PointInt32(savedX, savedY), DisplayAreaFallback.Nearest)
-                : DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary))
-            : DisplayArea.Primary;
-        int workAreaLogicalWidth = Math.Max(320, (int)Math.Round(displayArea.WorkArea.Width / scale));
+        var (workArea, scale, _, _) = ResolvePopupPlacement();
+        int workAreaLogicalWidth = Math.Max(320, (int)Math.Round(workArea.Width / scale));
         return SearchPopupSurfacePolicy.ResolveEffectiveLogicalWidth(
             searchSlice.SearchPopupCustomWidth,
             workAreaLogicalWidth);

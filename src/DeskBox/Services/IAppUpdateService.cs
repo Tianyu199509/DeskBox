@@ -5,7 +5,8 @@ namespace DeskBox.Services;
 public enum AppUpdateDeliveryKind
 {
     DirectInstaller,
-    MicrosoftStore
+    MicrosoftStore,
+    External
 }
 
 public interface IAppUpdateService

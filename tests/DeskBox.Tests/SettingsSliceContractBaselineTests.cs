@@ -99,8 +99,13 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.True(s.MusicShowLyrics);
         Assert.True(s.MusicShowCapsuleLyrics);
         Assert.Equal(string.Empty, s.MusicLocalLyricsFolder);
-        Assert.Equal("Auto", s.MusicSpectrumStyle);
-        Assert.False(s.MusicSpectrumLiveAudioCapture);
+        Assert.Equal("Standard", s.MusicSpectrumIntensity);
+        Assert.Equal("Smart", s.MusicSourceMode);
+        Assert.Equal("", s.MusicPinnedSourceAppId);
+        Assert.Equal("", s.MusicAutoLyricsFolders);
+        Assert.Equal("", s.MusicIgnoredLyricsFolders);
+        Assert.Equal("AuroraSilk", s.MusicSpectrumStyle);
+        Assert.True(s.MusicSpectrumLiveAudioCapture);
         Assert.Equal(string.Empty, s.LastQuickCaptureFileWidgetId);
         Assert.True(s.GlobalHotkeyEnabled);
         Assert.Equal(HotkeyActivationKind.Chord, s.GlobalHotkeyActivationKind);
@@ -186,6 +191,9 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.Empty(s.RecentOrganizationHistory);
         Assert.Empty(s.DesktopOrganizationRules);
         Assert.False(s.DesktopAutoOrganizationEnabled);
+        Assert.True(s.DesktopAutoOrganizePersonal);
+        Assert.False(s.DesktopAutoOrganizePublicShortcuts);
+        Assert.Null(s.DesktopPublicShortcutsBaselineUtc);
         Assert.Equal(10, s.DesktopAutoOrganizationDelaySeconds);
         Assert.Null(s.DesktopAutoOrganizationBaselineUtc);
         Assert.True(s.DesktopShortcutAutoUpdateEnabled);
@@ -244,6 +252,12 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.False(s.SearchEverythingAdvancedSyntaxEnabled);
         Assert.True(s.SearchShowRecommendations);
         Assert.True(s.SearchShowResumeBubble);
+        Assert.True(s.SearchPopupAutoHide);
+        Assert.False(s.SearchOpenOnSingleClick);
+        Assert.False(s.SearchPopupFollowPointer);
+        Assert.Equal("standard", s.SearchResultDensity);
+        Assert.False(s.SearchSolidFollowOpacity);
+        Assert.Equal(0d, s.WidgetBackgroundImageTransparency);
         Assert.True(s.SearchSaveHistory);
         Assert.Equal(100, s.SearchMaxResults);
         Assert.Equal("all", s.SearchDefaultTab);
@@ -434,6 +448,11 @@ public sealed class SettingsSliceContractBaselineTests
         "musicShowLyrics",
         "musicShowCapsuleLyrics",
         "musicLocalLyricsFolder",
+        "musicSpectrumIntensity",
+        "musicSourceMode",
+        "musicPinnedSourceAppId",
+        "musicAutoLyricsFolders",
+        "musicIgnoredLyricsFolders",
         "musicSpectrumStyle",
         "musicSpectrumLiveAudioCapture",
         "lastQuickCaptureFileWidgetId",
@@ -456,6 +475,7 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetForegroundColor",
         "widgetBorderColorMode",
         "widgetBorderStyle",
+        "widgetBackgroundImageTransparency",
         "widgetTextShadowEnabled",
         "widgetCornerPreference",
         "widgetAnimationEffect",
@@ -534,6 +554,10 @@ public sealed class SettingsSliceContractBaselineTests
         "recentOrganizationHistory",
         "desktopOrganizationRules",
         "desktopAutoOrganizationEnabled",
+        "desktopAutoOrganizationMasterEnabled",
+        "desktopAutoOrganizePersonal",
+        "desktopAutoOrganizePublicShortcuts",
+        "desktopPublicShortcutsBaselineUtc",
         "desktopAutoOrganizationDelaySeconds",
         "desktopAutoOrganizationBaselineUtc",
         "desktopShortcutAutoUpdateEnabled",
@@ -598,6 +622,11 @@ public sealed class SettingsSliceContractBaselineTests
         "searchEverythingAdvancedSyntaxEnabled",
         "searchShowRecommendations",
         "searchShowResumeBubble",
+        "searchPopupAutoHide",
+        "searchOpenOnSingleClick",
+        "searchPopupFollowPointer",
+        "searchResultDensity",
+        "searchSolidFollowOpacity",
         "searchSaveHistory",
         "searchMaxResults",
         "searchDefaultTab",

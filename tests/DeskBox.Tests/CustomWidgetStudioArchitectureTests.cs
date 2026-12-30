@@ -128,7 +128,6 @@ public sealed class CustomWidgetStudioArchitectureTests
             nameof(StudioStageViewportController),
             nameof(StudioCoCreationChatPanel),
             nameof(StudioGenerationCoordinator),
-            nameof(StudioCommitAndWorkspaceCoordinator),
         ];
 
         var disposedDeclaringTypes = closedCalls
@@ -209,7 +208,7 @@ public sealed class CustomWidgetStudioArchitectureTests
     }
 
     [Fact]
-    public void StudioSessionController_RevisionsUndoRedoTicksCapabilitiesAndReset_BehaveDeterministically()
+    public void StudioSessionController_RevisionsUndoRedoCapabilitiesAndReset_BehaveDeterministically()
     {
         using var tempRoot = new TempDirectoryScope();
         var settingsService = new SettingsService(Path.Combine(tempRoot.Path, "settings.json"));
@@ -265,12 +264,6 @@ public sealed class CustomWidgetStudioArchitectureTests
         });
         session.SyncChatSupersededWithRevisionIndex();
         Assert.True(session.ChatMessages[0].IsSuperseded);
-
-        long firstPreviousTick = session.TouchDraftWriteTick();
-        Assert.Equal(0L, firstPreviousTick);
-        long secondPreviousTick = session.TouchDraftWriteTick();
-        Assert.True(secondPreviousTick > 0);
-        Assert.InRange(session.ElapsedSinceLastDraftWriteMs(), 0, 5000);
 
         session.PinnedCapabilityIds.Add("weather"); // restored 1.6.2 draft
         Assert.Contains("weather", session.ResolveEffectivePinnedCapabilitiesForPrompt(null));

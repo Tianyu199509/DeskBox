@@ -845,16 +845,31 @@ public sealed partial class CustomWidgetDataStore
         return _cached;
     }
 
-    public async Task<CustomWidgetStorePayload> ReloadFromDiskAsync()
+    public async Task<CustomWidgetStorePayload> ReloadFromDiskAsync() =>
+        (await ReadForReloadAsync(null).ConfigureAwait(false)).Payload!;
+
+    // Compare only after any in-flight atomic replacement has finished.
+    // The caller supplies the hash it actually applied: another reader of
+    // this shared store may already have seen the external file.
+    internal Task<(CustomWidgetStorePayload? Payload, string Hash)> ReadForReloadAsync(string? appliedHash) =>
+        appliedHash == null
+            ? ReadForReloadCoreAsync(null)
+            : Task.Run(() => ReadForReloadCoreAsync(appliedHash));
+
+    private async Task<(CustomWidgetStorePayload? Payload, string Hash)> ReadForReloadCoreAsync(string? appliedHash)
     {
-        await _gate.WaitAsync();
+        await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            (CustomWidgetStorePayload reloaded, string loadedHash) =
-                await LoadStoreFromDiskAsync(_storePath).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(appliedHash) && ReadCurrentStoreContentHash() == appliedHash)
+                return (null, appliedHash);
+
+            var (reloaded, loadedHash) = await LoadStoreFromDiskAsync(_storePath).ConfigureAwait(false);
             _cached = reloaded;
             Volatile.Write(ref _lastSavedStoreContentHash, loadedHash);
-            return Clone(_cached);
+            return loadedHash.Length != 0 && loadedHash == appliedHash
+                ? (null, loadedHash)
+                : (Clone(_cached), loadedHash);
         }
         finally
         {

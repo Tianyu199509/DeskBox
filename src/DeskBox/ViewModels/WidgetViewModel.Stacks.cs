@@ -15,7 +15,10 @@ public partial class WidgetViewModel
 {
     private const string LooseItemOrderKeyPrefix = "Item:";
     private const string ManualStackKeyPrefix = "Manual:";
-    private readonly ObservableCollection<WidgetItem> _stackDisplayItems = [];
+    // Only RenderedItems is bound to WinUI. A folder without a stack or
+    // custom visual order uses the source directly, with no second list.
+    private List<WidgetItem>? _projectedDisplay;
+    private IReadOnlyList<WidgetItem> _stackDisplayItems => _projectedDisplay is null ? _items : _projectedDisplay;
     private readonly Dictionary<string, WidgetStackItem> _stackItems = [];
     private bool _fileStacksEnabled;
     private string _fileStackGroupBy = SettingsService.FileStackGroupByKind;
@@ -264,11 +267,10 @@ public partial class WidgetViewModel
         {
             if (_expandedStackKey is not null)
             {
+                bool collapsed = TryCollapseExpandedStackRun();
                 _expandedStackKey = null;
-                if (!TryCollapseExpandedStackRun())
-                {
-                    RebuildStackDisplayItems();
-                }
+                if (collapsed) OnPropertyChanged(nameof(VisibleItems));
+                else RebuildStackDisplayItems();
             }
             return;
         }
@@ -284,6 +286,7 @@ public partial class WidgetViewModel
 
         if (TryApplyStackExpansionDelta(stack, expanded))
         {
+            OnPropertyChanged(nameof(VisibleItems));
             return;
         }
 
@@ -322,17 +325,14 @@ public partial class WidgetViewModel
         }
 
         int targetIndex = IndexOfStackDisplayItem(target.StackKey);
-        if (targetIndex < 0 || target.Members.Count == 0)
+        if (_projectedDisplay is null || targetIndex < 0 || target.Members.Count == 0 ||
+            !ReferenceEquals(_projectedDisplay[targetIndex], target))
         {
             return false;
         }
 
-        for (int i = 0; i < target.Members.Count; i++)
-        {
-            WidgetItem member = target.Members[i];
-            member.IsStackChild = true;
-            _stackDisplayItems.Insert(targetIndex + 1 + i, member);
-        }
+        foreach (var member in target.Members) member.IsStackChild = true;
+        _projectedDisplay.InsertRange(targetIndex + 1, target.Members);
         target.SetExpanded(true);
         _expandedStackKey = target.StackKey;
         return true;
@@ -352,8 +352,8 @@ public partial class WidgetViewModel
         }
 
         int index = IndexOfStackDisplayItem(key);
-        if (index < 0 ||
-            _stackDisplayItems[index] is not WidgetStackItem stack)
+        if (_projectedDisplay is null || index < 0 ||
+            _projectedDisplay[index] is not WidgetStackItem stack)
         {
             return false;
         }
@@ -381,11 +381,8 @@ public partial class WidgetViewModel
             }
         }
 
-        for (int i = 0; i < runLength; i++)
-        {
-            _stackDisplayItems[index + 1].IsStackChild = false;
-            _stackDisplayItems.RemoveAt(index + 1);
-        }
+        foreach (var member in stack.Members) member.IsStackChild = false;
+        _projectedDisplay.RemoveRange(index + 1, runLength);
         stack.SetExpanded(false);
         return true;
     }
@@ -2516,6 +2513,7 @@ public partial class WidgetViewModel
     private void QueueStackDisplayRebuild()
     {
         _hasBuiltStackDisplay = false;
+        if (_publishingDirectory) return;
         if (_deferredStackRebuildDepth > 0)
         {
             _deferredStackRebuildPending = true;
@@ -2559,6 +2557,7 @@ public partial class WidgetViewModel
     private void ApplyStackSettings()
     {
         bool projectionWasEnabled = UsesStackProjection;
+        InvalidateClassification();
         bool enabled = WidgetFileStackSettings.ResolveEnabled(
             Config,
             _settingsService.Settings.FileStacksEnabled);
@@ -2621,6 +2620,7 @@ public partial class WidgetViewModel
         }
 
         RebuildStackDisplayItems();
+        ScheduleClassification();
         ScheduleStackDateBoundaryRefresh();
         if (sourceChanged)
         {
@@ -2653,14 +2653,14 @@ public partial class WidgetViewModel
         }
 
         var desired = new List<WidgetItem>(Items.Count);
-        var included = new HashSet<WidgetItem>();
+        var remaining = new HashSet<WidgetItem>(Items);
         foreach (WidgetItem projected in _stackDisplayItems)
         {
             if (projected is WidgetStackItem stack)
             {
                 foreach (WidgetItem member in stack.Members)
                 {
-                    if (Items.Contains(member) && included.Add(member))
+                    if (remaining.Remove(member))
                     {
                         desired.Add(member);
                     }
@@ -2670,8 +2670,7 @@ public partial class WidgetViewModel
             }
 
             if (!projected.IsStackChild &&
-                Items.Contains(projected) &&
-                included.Add(projected))
+                remaining.Remove(projected))
             {
                 desired.Add(projected);
             }
@@ -2681,7 +2680,7 @@ public partial class WidgetViewModel
         // Preserve such items instead of dropping them during normalization.
         foreach (WidgetItem item in Items)
         {
-            if (included.Add(item))
+            if (remaining.Remove(item))
             {
                 desired.Add(item);
             }
@@ -2690,15 +2689,7 @@ public partial class WidgetViewModel
         _isSynchronizingItemsFromStackProjection = true;
         try
         {
-            for (int targetIndex = 0; targetIndex < desired.Count; targetIndex++)
-            {
-                int currentIndex = Items.IndexOf(desired[targetIndex]);
-                if (currentIndex >= 0 && currentIndex != targetIndex)
-                {
-                    Items.Move(currentIndex, targetIndex);
-                }
-            }
-
+            FileItemReconciler.Apply(Items, desired);
             NormalizeSortOrder();
         }
         finally
@@ -2711,96 +2702,37 @@ public partial class WidgetViewModel
 
     private void RebuildStackDisplayItems()
     {
-        // A synchronous rebuild also consumes any queued source changes, so the
-        // dispatcher callback does not repeat the same work after a group switch.
         _stackRebuildQueued = false;
-        _hasBuiltStackDisplay = false;
         PerformanceLogger.RecordStackProjectionRebuild();
-        foreach (var item in Items)
-        {
-            item.IsStackChild = false;
-        }
+        var previous = _projectedDisplay;
+        if (previous is not null)
+            foreach (var item in previous)
+                if (item.IsStackChild) item.IsStackChild = false;
 
-        if (!UsesStackProjection)
-        {
-            _stackDisplayItems.Clear();
-            _hasBuiltStackDisplay = true;
-            return;
-        }
-
-        IReadOnlyList<WidgetStackGroup> automaticGroups =
-            FileStacksEnabled && AutoStacking
-            ? WidgetStackGroupingService.Group(
-                Items,
-                FileStackGroupBy,
-                orderBy: FileStackOrderBy,
-                customRules: _settingsService.Settings.FileStackCustomRules,
-                unmatchedBehavior:
-                    _settingsService.Settings.FileStackUnmatchedBehavior)
-            : Items.Select((item, index) => new WidgetStackGroup(
-                    WidgetStackCategory.Other,
-                    [item],
-                    $"Loose:{index}:{item.Path}",
-                    CanStack: false))
-                .ToList();
-        IReadOnlyList<WidgetStackGroup> groups =
-            ApplyStackMemberOverrides(automaticGroups);
-        if (_expandedStackKey is not null &&
-            !groups.Any(group =>
-                ShouldProjectAsStack(group) &&
-                group.EffectiveKey == _expandedStackKey))
+        _projectedDisplay = UsesStackProjection ? BuildStackProjection() : null;
+        _hasBuiltStackDisplay = true;
+        if (_projectedDisplay is null)
         {
             _expandedStackKey = null;
+            _stackItems.Clear();
         }
-
-        var projected = new List<WidgetItem>();
-        foreach (StackDisplayUnit unit in
-                 OrderDisplayUnits(BuildDisplayUnits(groups)))
+        else
         {
-            if (unit.LooseItem is { } looseItem)
-            {
-                projected.Add(looseItem);
-                continue;
-            }
-
-            WidgetStackGroup group = unit.StackGroup!;
-            string key = group.EffectiveKey;
-            bool expanded = string.Equals(
-                key,
-                _expandedStackKey,
-                StringComparison.Ordinal);
-            projected.Add(CreateStackItem(group, expanded));
-            if (!expanded)
-            {
-                continue;
-            }
-
-            foreach (WidgetItem item in group.Items)
-            {
-                item.IsStackChild = true;
-                projected.Add(item);
-            }
+            var active = _projectedDisplay.OfType<WidgetStackItem>()
+                .Select(stack => stack.StackKey).ToHashSet(StringComparer.Ordinal);
+            foreach (string key in _stackItems.Keys.Where(k => !active.Contains(k)).ToArray())
+                _stackItems.Remove(key);
+            if (_expandedStackKey is not null && !active.Contains(_expandedStackKey))
+                _expandedStackKey = null;
+            if (AutoStacking) QueueLegacyAutomaticStackMigration(_projectedDisplay);
+            if (EffectiveSortMode == WidgetSortMode.Manual && Items.Count != 0)
+                SynchronizeItemsOrderFromStackProjection();
         }
 
-        ReconcileStackDisplayItems(projected);
-        HashSet<string> activeStackKeys = projected
-            .OfType<WidgetStackItem>()
-            .Select(stack => stack.StackKey)
-            .ToHashSet(StringComparer.Ordinal);
-        foreach (string staleKey in _stackItems.Keys
-                     .Where(key => !activeStackKeys.Contains(key))
-                     .ToArray())
-        {
-            _stackItems.Remove(staleKey);
-        }
-
-        QueueLegacyAutomaticStackMigration(projected);
-        _hasBuiltStackDisplay = true;
-        if (EffectiveSortMode == WidgetSortMode.Manual &&
-            Items.Count > 0)
-        {
-            SynchronizeItemsOrderFromStackProjection();
-        }
+        // The render window diffs just the visible prefix and retains live
+        // WinUI containers. Do not broadcast a change for each hidden item.
+        if (previous is not null || _projectedDisplay is not null)
+            OnPropertyChanged(nameof(VisibleItems));
     }
 
     private void QueueLegacyAutomaticStackMigration(
@@ -2854,166 +2786,6 @@ public partial class WidgetViewModel
         {
             _legacyStackMigrationQueued = false;
         }
-    }
-
-    private List<StackDisplayUnit> BuildDisplayUnits(
-        IReadOnlyList<WidgetStackGroup> groups)
-    {
-        var units = new List<StackDisplayUnit>();
-        foreach (WidgetStackGroup group in groups)
-        {
-            bool useStack = ShouldProjectAsStack(group);
-            if (useStack)
-            {
-                units.Add(new StackDisplayUnit(
-                    group.EffectiveKey,
-                    group,
-                    null));
-                continue;
-            }
-
-            units.AddRange(group.Items.Select(item =>
-                new StackDisplayUnit(
-                    GetLooseItemOrderKey(item),
-                    null,
-                    item)));
-        }
-
-        return units;
-    }
-
-    private bool ShouldProjectAsStack(
-        WidgetStackGroup group)
-    {
-        int minimumCount = group.ForceStack
-            ? 2
-            : FileStackThreshold;
-        return group.CanStack &&
-            !_disabledStacks.Contains(group.EffectiveKey) &&
-            group.Items.Count >= minimumCount;
-    }
-
-    private IReadOnlyList<WidgetStackGroup>
-        ApplyStackMemberOverrides(
-            IReadOnlyList<WidgetStackGroup> automaticGroups)
-    {
-        if (_stackMemberOverrides.Count == 0)
-        {
-            return automaticGroups;
-        }
-
-        Dictionary<string, WidgetItem> itemsByPath = Items
-            .Where(item =>
-                !string.IsNullOrWhiteSpace(item.Path))
-            .GroupBy(
-                item => NormalizeStackMemberPath(item.Path),
-                StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(
-                group => group.Key,
-                group => group.First(),
-                StringComparer.OrdinalIgnoreCase);
-        var assignedPaths = new HashSet<string>(
-            StringComparer.OrdinalIgnoreCase);
-        var manualStackKeyByMemberPath =
-            new Dictionary<string, string>(
-                StringComparer.OrdinalIgnoreCase);
-        var forcedByStack =
-            new Dictionary<string, List<WidgetItem>>(
-                StringComparer.Ordinal);
-        foreach ((string stackKey, List<string> paths) in
-                 _stackMemberOverrides)
-        {
-            bool isManual = stackKey.StartsWith(
-                ManualStackKeyPrefix,
-                StringComparison.Ordinal);
-            var members = new List<WidgetItem>();
-            foreach (string path in paths)
-            {
-                string normalizedPath =
-                    NormalizeStackMemberPath(path);
-                if (assignedPaths.Add(normalizedPath) &&
-                    itemsByPath.TryGetValue(
-                        normalizedPath,
-                        out WidgetItem? item))
-                {
-                    members.Add(item);
-                    if (isManual)
-                    {
-                        manualStackKeyByMemberPath[normalizedPath] = stackKey;
-                    }
-                }
-            }
-
-            if (members.Count > 0)
-            {
-                forcedByStack[stackKey] = members;
-            }
-        }
-
-        var result = new List<WidgetStackGroup>();
-        foreach (WidgetStackGroup group in automaticGroups)
-        {
-            var referencedManualStackKeys = new List<string>();
-            foreach (WidgetItem candidate in group.Items)
-            {
-                if (manualStackKeyByMemberPath.TryGetValue(
-                        NormalizeStackMemberPath(candidate.Path),
-                        out string? manualStackKey) &&
-                    forcedByStack.ContainsKey(manualStackKey) &&
-                    !referencedManualStackKeys.Contains(
-                        manualStackKey,
-                        StringComparer.Ordinal))
-                {
-                    referencedManualStackKeys.Add(manualStackKey);
-                }
-            }
-
-            List<WidgetItem> members = group.Items
-                .Where(item => !assignedPaths.Contains(
-                    NormalizeStackMemberPath(item.Path)))
-                .ToList();
-            bool hasForcedMembers =
-                forcedByStack.Remove(
-                    group.EffectiveKey,
-                    out List<WidgetItem>? forcedMembers);
-            if (hasForcedMembers &&
-                forcedMembers is not null)
-            {
-                members.AddRange(forcedMembers);
-            }
-
-            if (members.Count > 0)
-            {
-                result.Add(group with
-                {
-                    Items = members,
-                    ForceStack = hasForcedMembers
-                });
-            }
-
-            foreach (string manualStackKey in referencedManualStackKeys)
-            {
-                if (forcedByStack.Remove(
-                        manualStackKey,
-                        out List<WidgetItem>? manualMembers) &&
-                    manualMembers is not null)
-                {
-                    result.Add(CreateForcedStackGroup(
-                        manualStackKey,
-                        manualMembers));
-                }
-            }
-        }
-
-        foreach ((string stackKey, List<WidgetItem> members) in
-                 forcedByStack)
-        {
-            result.Add(CreateForcedStackGroup(
-                stackKey,
-                members));
-        }
-
-        return result;
     }
 
     private WidgetStackGroup CreateForcedStackGroup(
@@ -3705,42 +3477,6 @@ public partial class WidgetViewModel
         }
     }
 
-    private List<StackDisplayUnit> OrderDisplayUnits(
-        IReadOnlyList<StackDisplayUnit> units)
-    {
-        IReadOnlyList<string> activeOrder = GetActiveFolderDisplayOrder();
-        if (activeOrder.Count == 0)
-        {
-            return units.ToList();
-        }
-
-        var ordered = new List<StackDisplayUnit>();
-        var known = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (string key in activeOrder)
-        {
-            StackDisplayUnit? unit = units.FirstOrDefault(candidate =>
-                string.Equals(
-                    candidate.OrderKey,
-                    key,
-                    StringComparison.Ordinal));
-            if (unit is not null && known.Add(unit.OrderKey))
-            {
-                ordered.Add(unit);
-            }
-        }
-
-        foreach (StackDisplayUnit unit in units)
-        {
-            if (known.Add(unit.OrderKey))
-            {
-                ordered.Add(unit);
-            }
-        }
-
-        return ordered;
-    }
-
     private WidgetStackItem CreateStackItem(WidgetStackGroup group, bool expanded)
     {
         string key = group.EffectiveKey;
@@ -3801,34 +3537,6 @@ public partial class WidgetViewModel
         }
     }
 
-    private void ReconcileStackDisplayItems(IReadOnlyList<WidgetItem> desired)
-    {
-        for (int targetIndex = 0; targetIndex < desired.Count; targetIndex++)
-        {
-            WidgetItem desiredItem = desired[targetIndex];
-            if (targetIndex < _stackDisplayItems.Count &&
-                ReferenceEquals(_stackDisplayItems[targetIndex], desiredItem))
-            {
-                continue;
-            }
-
-            int existingIndex = IndexOfReference(_stackDisplayItems, desiredItem, targetIndex + 1);
-            if (existingIndex >= 0)
-            {
-                _stackDisplayItems.Move(existingIndex, targetIndex);
-            }
-            else
-            {
-                _stackDisplayItems.Insert(targetIndex, desiredItem);
-            }
-        }
-
-        while (_stackDisplayItems.Count > desired.Count)
-        {
-            _stackDisplayItems.RemoveAt(_stackDisplayItems.Count - 1);
-        }
-    }
-
     private static int IndexOfReference(
         IReadOnlyList<WidgetItem> items,
         WidgetItem candidate,
@@ -3845,11 +3553,6 @@ public partial class WidgetViewModel
         return -1;
     }
 
-    private sealed record StackDisplayUnit(
-        string OrderKey,
-        WidgetStackGroup? StackGroup,
-        WidgetItem? LooseItem);
-
     private string GetStackCategoryName(WidgetStackCategory category) =>
         _localizationService.T($"Widget.Stack.Category.{category}");
 
@@ -3860,18 +3563,21 @@ public partial class WidgetViewModel
             return;
         }
 
-        _stackDateBoundaryTimer ??= _dispatcherQueue.CreateTimer();
-        _stackDateBoundaryTimer.Stop();
-        _stackDateBoundaryTimer.Tick -= StackDateBoundaryTimer_Tick;
+        if (_stackDateBoundaryTimer is { } timer)
+        {
+            timer.Stop();
+            timer.Tick -= StackDateBoundaryTimer_Tick;
+        }
 
         bool usesDateGrouping = FileStackGroupBy is
             SettingsService.FileStackGroupByDateAdded or
             SettingsService.FileStackGroupByDateModified;
-        if (!FileStacksEnabled || !usesDateGrouping)
+        if (!usesDateGrouping || !AutoStacking)
         {
             return;
         }
 
+        _stackDateBoundaryTimer ??= _dispatcherQueue.CreateTimer();
         DateTime now = DateTime.Now;
         _stackDateBoundaryTimer.Interval = now.Date.AddDays(1).AddSeconds(1) - now;
         _stackDateBoundaryTimer.IsRepeating = false;
@@ -3883,6 +3589,7 @@ public partial class WidgetViewModel
     {
         sender.Stop();
         sender.Tick -= StackDateBoundaryTimer_Tick;
+        if (!AutoStacking) return;
         RebuildStackDisplayItems();
         ScheduleStackDateBoundaryRefresh();
     }

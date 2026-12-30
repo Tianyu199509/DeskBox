@@ -59,6 +59,7 @@ internal static class ManagedStoragePathService
     /// </summary>
     public static string GetRecommendedPath()
     {
+        if (IsolatedStorageDefault() is { } isolated) return isolated;
         string userProfilePath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string systemDriveRoot = GetSystemDriveRoot(userProfilePath);
         bool isStoreChannel = AppDistributionService.Current.IsMicrosoftStore;
@@ -68,6 +69,14 @@ internal static class ManagedStoragePathService
             EnumerateDriveCandidates(),
             candidatePath => ValidateStorageRootCandidate(candidatePath, isStoreChannel).IsValid);
     }
+
+    // The recommended drive and the fallback home directory are shared by
+    // real installations. A new isolated profile must use neither by default.
+    // Never rewrite an existing layout, mapped folder or user-selected root.
+    internal static string? IsolatedStorageDefault() =>
+        Distribution.InstallationIdentity.IsHostExecutable
+            ? DeskBoxDataPathService.Current.IsolatedStorageDefault
+            : null;
 
     internal static string BuildDriveStorageRootPath(string driveRootPath)
     {
@@ -179,22 +188,6 @@ internal static class ManagedStoragePathService
                !drive.IsTransientBus &&
                drive.AvailableFreeSpace >= MinimumRecommendedFreeSpaceBytes &&
                !SameDriveRoot(drive.RootPath, systemDriveRoot);
-    }
-
-    internal static string BuildAccountSubfolder(string userProfilePath, string userName)
-    {
-        string accountFolder = SanitizePathSegment(userName);
-        if (string.IsNullOrWhiteSpace(accountFolder))
-        {
-            accountFolder = SanitizePathSegment(Path.GetFileName(
-                Path.TrimEndingDirectorySeparator(userProfilePath)));
-        }
-        if (string.IsNullOrWhiteSpace(accountFolder))
-        {
-            accountFolder = "User";
-        }
-
-        return accountFolder;
     }
 
     /// <summary>
@@ -785,19 +778,5 @@ internal static class ManagedStoragePathService
         return leftRoot is not null &&
                rightRoot is not null &&
                string.Equals(leftRoot, rightRoot, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string SanitizePathSegment(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return string.Empty;
-        }
-
-        char[] invalidCharacters = Path.GetInvalidFileNameChars();
-        return new string(value.Trim()
-            .Select(character => invalidCharacters.Contains(character) ? '_' : character)
-            .ToArray())
-            .TrimEnd('.', ' ');
     }
 }

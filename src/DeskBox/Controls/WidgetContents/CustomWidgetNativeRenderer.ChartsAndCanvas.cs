@@ -384,7 +384,13 @@ public sealed partial class CustomWidgetNativeRenderer
         double chartHeight = Math.Clamp(spec.Height ?? 148, 64, 420);
         string defaultKind = (spec.ChartKind ?? "line").Trim().ToLowerInvariant();
 
-        var rootStack = new StackPanel { Spacing = 6 };
+        // Height constrains the whole card, including padding, axis labels and
+        // wrapped legends. Give the plot the remaining space, not another full height.
+        var chartGrid = new Grid();
+        chartGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        chartGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        chartGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        chartGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         if (!string.IsNullOrWhiteSpace(spec.Title))
         {
             var titleRow = new Grid();
@@ -412,12 +418,13 @@ public sealed partial class CustomWidgetNativeRenderer
                 Grid.SetColumn(subTb, 1);
                 titleRow.Children.Add(subTb);
             }
-            rootStack.Children.Add(titleRow);
+            titleRow.Margin = new Thickness(0, 0, 0, 4);
+            chartGrid.Children.Add(titleRow);
         }
 
         var plotHost = new Grid
         {
-            Height = chartHeight,
+            Height = spec.Height.HasValue ? double.NaN : chartHeight,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             FlowDirection = string.Equals(spec.Dir, "rtl", StringComparison.OrdinalIgnoreCase) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight
         };
@@ -427,11 +434,12 @@ public sealed partial class CustomWidgetNativeRenderer
             VerticalAlignment = VerticalAlignment.Stretch
         };
         plotHost.Children.Add(plotCanvas);
-        rootStack.Children.Add(plotHost);
+        Grid.SetRow(plotHost, 1);
+        chartGrid.Children.Add(plotHost);
 
         var xLabelsGrid = new Grid
         {
-            Margin = new Thickness(0, -2, 0, 0),
+            Margin = new Thickness(0, 1, 0, 0),
             FlowDirection = string.Equals(spec.Dir, "rtl", StringComparison.OrdinalIgnoreCase) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight
         };
         xLabelsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -446,15 +454,18 @@ public sealed partial class CustomWidgetNativeRenderer
         xLabelsGrid.Children.Add(xStartTb);
         xLabelsGrid.Children.Add(xMidTb);
         xLabelsGrid.Children.Add(xEndTb);
-        rootStack.Children.Add(xLabelsGrid);
+        Grid.SetRow(xLabelsGrid, 2);
+        chartGrid.Children.Add(xLabelsGrid);
 
         var legendRow = new CustomWidgetWrapPanel
         {
+            Margin = new Thickness(0, 3, 0, 0),
             HorizontalSpacing = 12,
             VerticalSpacing = 4,
             Visibility = spec.ShowLegend ? Visibility.Visible : Visibility.Collapsed
         };
-        rootStack.Children.Add(legendRow);
+        Grid.SetRow(legendRow, 3);
+        chartGrid.Children.Add(legendRow);
 
         (List<ResolvedChartSeries> SeriesList, List<string> Categories) ExtractChartModel(CustomWidgetEvaluationContext evalCtx)
         {
@@ -533,16 +544,18 @@ public sealed partial class CustomWidgetNativeRenderer
         void RenderPlot(CustomWidgetEvaluationContext evalCtx)
         {
             double width = plotHost.ActualWidth > 16 ? plotHost.ActualWidth : Math.Max(180, (spec.Width ?? 280) - 24);
-            double height = plotHost.ActualHeight > 16 ? plotHost.ActualHeight : chartHeight;
-            const double padTop = 8;
-            const double padBottom = 6;
-            double usableH = Math.Max(16, height - padTop - padBottom);
+            double height = plotHost.ActualHeight > 0 ? plotHost.ActualHeight : chartHeight;
+            double padTop = Math.Min(8, height * 0.1);
+            double padBottom = Math.Min(6, height * 0.1);
+            double usableH = Math.Max(1, height - padTop - padBottom);
 
             (List<ResolvedChartSeries> seriesList, List<string> categories) = ExtractChartModel(evalCtx);
             ChartFrameSignature nextSignature = ChartFrameSignature.Create();
             nextSignature.AddDouble(Math.Round(width, 1));
             nextSignature.AddDouble(Math.Round(height, 1));
             nextSignature.AddInt32(IsDark ? 1 : 0);
+            string unit = CustomWidgetExpressionEvaluator.Interpolate(spec.Unit, evalCtx);
+            nextSignature.AddString(unit);
             nextSignature.AddInt32(categories.Count);
             foreach (string cat in categories)
             {
@@ -655,6 +668,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     for (int i = 0; i < s.Points.Count; i++)
                     {
                         double v = s.Points[i];
+                        if (v == 0) continue;
                         double yVal = MapY(v);
                         double top = Math.Min(yVal, baselineY);
                         double barH = Math.Max(2.0, Math.Abs(baselineY - yVal));
@@ -670,7 +684,7 @@ public sealed partial class CustomWidgetNativeRenderer
                             Fill = s.StrokeBrush
                         };
                         string catLabel = i < categories.Count ? categories[i] : $"#{i + 1}";
-                        ToolTipService.SetToolTip(rect, $"{s.Name} · {catLabel}: {v:0.##}{spec.Unit}");
+                        ToolTipService.SetToolTip(rect, $"{s.Name} · {catLabel}: {v:0.###}{unit}");
                         Canvas.SetLeft(rect, barLeft);
                         Canvas.SetTop(rect, top);
                         plotCanvas.Children.Add(rect);
@@ -750,7 +764,7 @@ public sealed partial class CustomWidgetNativeRenderer
                                 Fill = s.StrokeBrush
                             };
                             string catLabel = i < categories.Count ? categories[i] : $"#{i + 1}";
-                            ToolTipService.SetToolTip(dot, $"{s.Name} · {catLabel}: {s.Points[i]:0.##}{spec.Unit}");
+                            ToolTipService.SetToolTip(dot, $"{s.Name} · {catLabel}: {s.Points[i]:0.###}{unit}");
                             Canvas.SetLeft(dot, x - 3);
                             Canvas.SetTop(dot, y - 3);
                             plotCanvas.Children.Add(dot);
@@ -800,7 +814,7 @@ public sealed partial class CustomWidgetNativeRenderer
             Background = ResolveCardBackground("default"),
             BorderThickness = CardBorderThickness,
             BorderBrush = CardStrokeBrush,
-            Child = rootStack
+            Child = chartGrid
         };
 
         return ApplyContainerVisualOverrides(card, spec, ctx);
@@ -1884,7 +1898,7 @@ public sealed partial class CustomWidgetNativeRenderer
             : CustomWidgetExpressionEvaluator.Interpolate(el.Id, ctx);
         double motionPivotX = EvalCoord(el.Cx, ctx, 78.0);
         double motionPivotY = EvalCoord(el.Cy, ctx, 63.0);
-        FluentMotionHelper.SyncCanvasAmbientMotion(element, resolvedElementId, motionPivotX, motionPivotY);
+        FluentMotionHelper.SyncCanvasAmbientMotion(element, AllowMotion ? resolvedElementId : null, motionPivotX, motionPivotY);
 
         return true;
     }
@@ -2446,7 +2460,7 @@ public sealed partial class CustomWidgetNativeRenderer
         void RenderPoints(IReadOnlyList<double> pts, CustomWidgetEvaluationContext evalCtx)
         {
             double w = canvasHost.ActualWidth > 12 ? canvasHost.ActualWidth : 180;
-            double h = Math.Max(14, chartHeight);
+            double h = Math.Max(1, canvasHost.ActualHeight > 0 ? canvasHost.ActualHeight : chartHeight);
 
             UpdateBackdrop(ResolveBackdropMode(evalCtx), w, h);
 
@@ -2534,7 +2548,11 @@ public sealed partial class CustomWidgetNativeRenderer
             return canvasHost;
         }
 
-        var wrapper = new StackPanel { Spacing = 4 };
+        var wrapper = new Grid { RowSpacing = 4 };
+        wrapper.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        wrapper.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        if (spec.Height.HasValue) canvasHost.Height = double.NaN;
+        Grid.SetRow(canvasHost, 1);
         var header = new Grid { ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

@@ -295,7 +295,7 @@ public partial class App
     private static void RequireAotManagedUiTodoEmpty(
         AotManagedUiTodoStateEvidence state)
     {
-        if (state.StoreVersion != 3 ||
+        if (state.StoreVersion != 4 ||
             state.Items.Count != 0 ||
             !state.SurfaceInitialized ||
             !state.SurfaceLoaded ||
@@ -340,7 +340,7 @@ public partial class App
         bool expectedCompleted)
     {
         AotManagedUiTodoItemEvidence item = state.Items.Single();
-        if (state.StoreVersion != 3 ||
+        if (state.StoreVersion != 4 ||
             !state.StoreFileExists ||
             state.TombstoneIdCount != 0 ||
             state.TombstoneIds.Count != 0 ||

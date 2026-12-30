@@ -7,21 +7,34 @@ internal static class GenericShellIconMatcher
 {
     private const int PixelOffset = 14 + 124;
 
+    internal enum FrameKind { Unverified, Generic, NearGeneric, Artwork }
+
+    // A 96/256px request can return a native 48/32/24px frame instead.
+    // Keep the set of cached references bounded even for a cropped BMP.
+    internal static int ReferenceSize(byte[] frame, int requested) =>
+        TryReadPixels(frame, out int width, out var pixels) && pixels.Length == width * width &&
+        width is 24 or 32 or 48 or 64 or 96 or 128 or 256 or 512 ? width : requested;
+
     public static bool IsUsableReference(byte[]? bitmap) =>
         bitmap is not null && TryReadPixels(bitmap, out _, out var pixels) && HasDetail(pixels);
 
-    /// <summary>Compares proxy artwork against a same-request-size Shell reference.</summary>
+    /// <summary>Only exact matches can suppress an ordinary executable icon.</summary>
     public static bool Matches(byte[] candidate, byte[] reference)
+        => Compare(candidate, reference, packaged: false) == FrameKind.Generic;
+
+    internal static FrameKind Compare(byte[]? candidate, byte[]? reference, bool packaged)
     {
         if (!TryReadPixels(candidate, out int width, out var pixels) ||
-            !TryReadPixels(reference, out int referenceWidth, out var referencePixels))
-        {
-            return false;
-        }
+            !TryReadPixels(reference, out int referenceWidth, out var referencePixels) ||
+            !HasDetail(referencePixels))
+            return FrameKind.Unverified;
 
         if (width == referenceWidth && pixels.Length == referencePixels.Length)
         {
-            return pixels.SequenceEqual(referencePixels) && HasDetail(referencePixels);
+            if (pixels.SequenceEqual(referencePixels)) return FrameKind.Generic;
+            if (packaged && HasOnlyRoundingDifferences(pixels, referencePixels))
+                return FrameKind.NearGeneric;
+            return FrameKind.Artwork;
         }
 
         // The Shell can center the same frame on a larger canvas. Strip only
@@ -30,7 +43,7 @@ internal static class GenericShellIconMatcher
         var b = GetBounds(referencePixels, referenceWidth);
         if (a.Width <= 0 || a.Width != b.Width || a.Height != b.Height)
         {
-            return false;
+            return FrameKind.Unverified;
         }
 
         for (int y = 0; y < a.Height; y++)
@@ -38,11 +51,36 @@ internal static class GenericShellIconMatcher
             if (!pixels.Slice(a.Start + y * width, a.Width).SequenceEqual(
                     referencePixels.Slice(b.Start + y * referenceWidth, b.Width)))
             {
-                return false;
+                return FrameKind.Unverified;
             }
         }
 
-        return HasDetail(referencePixels);
+        return FrameKind.Generic;
+    }
+
+    // Shell can round RGB differently when painting an old Applications
+    // shortcut. Treat this only as a reason to consult its registered logo.
+    // Never use it as proof to discard artwork or filter non-package links.
+    private static bool HasOnlyRoundingDifferences(ReadOnlySpan<uint> pixels, ReadOnlySpan<uint> reference)
+    {
+        int visible = 0;
+        int changed = 0;
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            uint a = pixels[i], b = reference[i];
+            if (a >> 24 != b >> 24) return false;
+            if ((a >> 24) == 0) continue;
+            visible++;
+            if (a == b) continue;
+            if (Math.Abs((byte)a - (byte)b) > 2 ||
+                Math.Abs((byte)(a >> 8) - (byte)(b >> 8)) > 2 ||
+                Math.Abs((byte)(a >> 16) - (byte)(b >> 16)) > 2)
+                return false;
+            changed++;
+        }
+        // At most one percent of the visible pixels. An all-over tint or
+        // differently colored emblem remains distinct, however light.
+        return visible > 0 && changed * 100 <= visible;
     }
 
     private static bool TryReadPixels(ReadOnlySpan<byte> bmp, out int width, out ReadOnlySpan<uint> pixels)

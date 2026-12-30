@@ -55,16 +55,12 @@ internal static class AotWeatherSurfaceFixture
 
     private static WeatherData CreateDeterministicData()
     {
-        string[] dates =
-        [
-            "2030-01-02",
-            "2030-01-03",
-            "2030-01-04",
-            "2030-01-05",
-            "2030-01-06",
-            "2030-01-07",
-            "2030-01-08"
-        ];
+        // The product deliberately suppresses non-current daily metrics.
+        // Anchor both forecasts to the fixture city, including the next day.
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        var local = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8));
+        var dates = Enumerable.Range(0, 7)
+            .Select(i => local.AddDays(i).ToString("yyyy-MM-dd", culture)).ToArray();
         var hourlyTimes = new List<string>(24);
         var hourlyTemperatures = new List<double>(24);
         var hourlyPrecipitation = new List<double>(24);
@@ -72,7 +68,7 @@ internal static class AotWeatherSurfaceFixture
         int[] forecastCodes = [61, 3, 0, 2, 71, 95, 45];
         for (int hour = 0; hour < 24; hour++)
         {
-            hourlyTimes.Add($"2030-01-02T{hour:00}:00");
+            hourlyTimes.Add(local.AddHours(hour).ToString("yyyy-MM-dd'T'HH':00'", culture));
             hourlyTemperatures.Add(20 + (hour % 6));
             hourlyPrecipitation.Add((hour * 7) % 100);
             hourlyCodes.Add(forecastCodes[hour % forecastCodes.Length]);
@@ -83,10 +79,11 @@ internal static class AotWeatherSurfaceFixture
             Latitude = Latitude,
             Longitude = Longitude,
             Timezone = "Asia/Shanghai",
+            UtcOffsetSeconds = 8 * 3600,
             LocationName = LocationName,
             Current = new WeatherCurrent
             {
-                Time = "2030-01-02T09:00",
+                Time = hourlyTimes[0],
                 Temperature = 20,
                 Humidity = 64,
                 ApparentTemperature = 19,
@@ -105,23 +102,23 @@ internal static class AotWeatherSurfaceFixture
                 PrecipitationProbabilityMax = [70, 20, 0, 10, 80, 90, 15],
                 Sunrise =
                 [
-                    "2030-01-02T06:15",
-                    "2030-01-03T06:16",
-                    "2030-01-04T06:16",
-                    "2030-01-05T06:17",
-                    "2030-01-06T06:17",
-                    "2030-01-07T06:18",
-                    "2030-01-08T06:18"
+                    dates[0] + "T06:15",
+                    dates[1] + "T06:16",
+                    dates[2] + "T06:16",
+                    dates[3] + "T06:17",
+                    dates[4] + "T06:17",
+                    dates[5] + "T06:18",
+                    dates[6] + "T06:18"
                 ],
                 Sunset =
                 [
-                    "2030-01-02T18:42",
-                    "2030-01-03T18:43",
-                    "2030-01-04T18:43",
-                    "2030-01-05T18:44",
-                    "2030-01-06T18:45",
-                    "2030-01-07T18:45",
-                    "2030-01-08T18:46"
+                    dates[0] + "T18:42",
+                    dates[1] + "T18:43",
+                    dates[2] + "T18:43",
+                    dates[3] + "T18:44",
+                    dates[4] + "T18:45",
+                    dates[5] + "T18:45",
+                    dates[6] + "T18:46"
                 ],
                 UvIndexMax = [5, 4, 6, 5, 2, 3, 4]
             },

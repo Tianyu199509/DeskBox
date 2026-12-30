@@ -34,7 +34,7 @@ public abstract partial class WidgetWindowBase
         // bottom in pinned mode until collapse). The TOPMOST interaction
         // pulse would make it jump above application windows — and in
         // pinned mode would bury it — for the pulse duration.
-        if (_expandedWidgetLayerLeaseGeneration != 0)
+        if (HasExpandedWidgetLayerLease || IsExpandedCapsule)
         {
             LastElevateForInteractionUtc = DateTime.UtcNow;
             OnElevated();
@@ -50,11 +50,10 @@ public abstract partial class WidgetWindowBase
     {
         if (WidgetLayerService.UsesDesktopPinnedMode())
         {
-            IsAtDesktopLayer = true;
             IsRaisedFromManager = false;
             KeepRaisedUntilDeactivate = false;
             RestoreDesktopLayerWhenIdle = false;
-            WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow);
+            RestoreWindowToDesktop(showWindow, "pinned-interaction");
             App.LogVerbose($"[ZOrder] {LogPrefix} HoldTemporaryTopMost skipped pinned hwnd=0x{HWnd.ToInt64():X}");
             return;
         }
@@ -212,6 +211,9 @@ public abstract partial class WidgetWindowBase
         HWnd != IntPtr.Zero &&
         WidgetEditorPopoverWindow.IsPopoverOwnedBy(foregroundWindow, HWnd);
 
+    internal bool OwnsVisibleTransient(IntPtr foregroundWindow) =>
+        Visible && !IsClosing && !IsHideAnimationRunning && OwnsTransientForegroundWindow(foregroundWindow);
+
     protected bool ShouldDeferDesktopLayerRestore()
     {
         if (IsDragging ||
@@ -269,28 +271,27 @@ public abstract partial class WidgetWindowBase
         RestoreDesktopLayerWhenIdle = false;
     }
 
+    protected WidgetManager? LayerManager => App.Current?.WidgetManager;
+
+    protected bool RestoreWindowToDesktop(bool showWindow, string reason)
+    {
+        var result = WidgetLayerService.RestoreDesktopPosition([HWnd], showWindow, reason);
+        IsAtDesktopLayer = result.Settled();
+        LayerManager?.RecordDesktopPlacement(HWnd, result, reason);
+        return IsAtDesktopLayer;
+    }
+
     protected void ClearTopMostOnly()
     {
         IsRaisedFromManager = false;
         IntPtr foreground = WidgetLayerService.ClearTopMostPreservingForeground(
-            HWnd,
-            out RelativeLayerRestoreDisposition disposition);
-        // PreservePeerOrder deliberately leaves the window at its current
-        // level: raised before the restore, still raised after it. Marking it
-        // bedded here would blind the Deactivated funnel that owns its later
-        // descent (the flyout-Esc lingering window). The placed branches
-        // (DesktopBottom / BehindForeground) end on a resting window.
-        if (disposition != RelativeLayerRestoreDisposition.PreservePeerOrder)
-        {
-            IsAtDesktopLayer = true;
-        }
+            HWnd, out RelativeLayerRestoreDisposition disposition, out var placement);
+        IsAtDesktopLayer = disposition == RelativeLayerRestoreDisposition.DesktopBottom;
+        if (IsAtDesktopLayer || disposition == RelativeLayerRestoreDisposition.Deferred)
+            LayerManager?.RecordDesktopPlacement(HWnd, placement, "deactivation");
         else
-        {
-            App.Current.WidgetManager?.QueueIdleWidgetZOrderNormalization(
-                $"{LogPrefix}-desktop-layer-restored");
-        }
-
-        App.LogVerbose($"[ZOrder] {LogPrefix} ClearTopMostOnly hwnd=0x{HWnd.ToInt64():X} fg=0x{foreground.ToInt64():X} disposition={disposition}");
+            LayerManager?.QueueIdleWidgetZOrderNormalization($"{LogPrefix}-desktop-layer-restored");
+        App.LogVerbose($"[ZOrder] {LogPrefix} ClearTopMostOnly hwnd=0x{HWnd:X} fg=0x{foreground:X} disposition={disposition}");
     }
 
     // ── Drag logic ─────────────────────────────────────────────
@@ -472,7 +473,7 @@ public abstract partial class WidgetWindowBase
         RectInt32 snappedBounds =
             App.Current?.ResizeGuideOverlay.UpdateGuidesAndSnapForDrag(
                 crossDpiBounds,
-                suspendSnap: groupTargetEngaged)
+                suspendSnap: groupTargetEngaged || Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu))
             ?? crossDpiBounds;
         ApplyWindowBounds(
             snappedBounds.X,
@@ -577,6 +578,10 @@ public abstract partial class WidgetWindowBase
         App? app = App.Current;
         app?.ResizeGuideOverlay.EndDrag();
         WidgetManager? manager = app?.WidgetManager;
+        // During capture this window cannot be reordered. A press with no
+        // movement can still activate it. Reconcile the live peers after
+        // either release or capture loss, once the bounds transaction ends.
+        if (manager is not null) UiDispatch.PostAfterCallback(manager.RestorePreferredPeerOrder);
 
         if (_isCoordinatedMoveDrag &&
             manager?.CompleteCoordinatedMove(HWnd, hasMoved) == true)
@@ -814,7 +819,8 @@ public abstract partial class WidgetWindowBase
                 compactProposed,
                 ResizeDirection,
                 limits.MinWidth,
-                limits.MaxWidth);
+                limits.MaxWidth,
+                bypass: Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu));
             return compactSnapped;
         }
 
@@ -857,7 +863,7 @@ public abstract partial class WidgetWindowBase
         }
 
         var proposed = new RectInt32(newX, newY, newWidth, newHeight);
-        bool bypass = _gridResize.HasValue && Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
+        bool bypass = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
         var snapped = overlay.UpdateGuidesAndSnap(proposed, ResizeDirection, minimumWidth: minSize.Width,
             minimumHeight: minSize.Height, bypass: bypass);
         if (_gridResize is { } grid)
@@ -992,10 +998,12 @@ public abstract partial class WidgetWindowBase
 
     // ── Interaction layer helpers ──────────────────────────────
 
+    private WidgetInteraction? _groupPickerInteraction;
+
     protected void BeginInteractionLayer(string reason, bool elevate = true)
     {
         BeginCompactInteraction();
-        App.Current.WidgetManager?.BeginWidgetInteraction(reason);
+        _groupPickerInteraction ??= App.Current.WidgetManager?.BeginWidgetInteraction(reason);
         if (elevate)
         {
             ElevateForInteraction();
@@ -1005,7 +1013,7 @@ public abstract partial class WidgetWindowBase
     protected void ReleaseInteractionLayer(string reason)
     {
         EndCompactInteraction();
-        App.Current.WidgetManager?.EndWidgetInteraction(reason);
+        Interlocked.Exchange(ref _groupPickerInteraction, null)?.Dispose();
         // While the tray raised session is alive its restore monitor owns the
         // layer; outside a session this window restores itself.
         if (App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
@@ -1028,9 +1036,7 @@ public abstract partial class WidgetWindowBase
     protected IDisposable AcquireFlyoutHandoff(string reason)
     {
         BeginCompactInteraction();
-        WidgetManager? widgetManager = App.Current.WidgetManager;
-        widgetManager?.BeginWidgetInteraction(reason);
-        return new FlyoutInteractionHandoff(this, widgetManager, reason);
+        return new FlyoutInteractionHandoff(this, App.Current.WidgetManager?.BeginWidgetInteraction(reason));
     }
 
     protected void QueueInteractionGuardedShow(
@@ -1063,35 +1069,16 @@ public abstract partial class WidgetWindowBase
         interactionHandoff?.Dispose();
     }
 
-    private sealed class FlyoutInteractionHandoff : IDisposable
+    private sealed class FlyoutInteractionHandoff(WidgetWindowBase host, WidgetInteraction? interaction) : IDisposable
     {
-        private WidgetWindowBase? _owner;
-        private WidgetManager? _widgetManager;
-        private readonly string _reason;
-
-        public FlyoutInteractionHandoff(
-            WidgetWindowBase owner,
-            WidgetManager? widgetManager,
-            string reason)
-        {
-            _owner = owner;
-            _widgetManager = widgetManager;
-            _reason = reason;
-        }
+        private WidgetWindowBase? _owner = host;
 
         public void Dispose()
         {
             WidgetWindowBase? owner = Interlocked.Exchange(ref _owner, null);
-            WidgetManager? widgetManager = Interlocked.Exchange(
-                ref _widgetManager,
-                null);
-            if (owner is null)
-            {
-                return;
-            }
-
+            if (owner is null) return;
             owner.EndCompactInteraction();
-            widgetManager?.EndWidgetInteraction($"{_reason}-completed");
+            interaction?.Dispose();
         }
     }
 

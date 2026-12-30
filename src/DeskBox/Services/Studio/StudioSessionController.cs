@@ -30,8 +30,6 @@ internal sealed class StudioSessionController
     private readonly CustomWidgetStudioPreferencesStore _prefs;
     private readonly CustomWidgetStudioSessionStore _sessionStore;
 
-    private long _lastDraftWriteTick;
-
     public StudioSessionController(
         LocalizationService loc,
         IStudioHostBridge? hostBridge = null,
@@ -373,12 +371,6 @@ internal sealed class StudioSessionController
     internal bool CanUndo => RevisionIndex > 0;
 
     internal bool CanRedo => RevisionIndex >= 0 && RevisionIndex < Revisions.Count - 1;
-
-    internal long TouchDraftWriteTick() =>
-        Interlocked.Exchange(ref _lastDraftWriteTick, Environment.TickCount64);
-
-    internal long ElapsedSinceLastDraftWriteMs() =>
-        Environment.TickCount64 - Interlocked.Read(ref _lastDraftWriteTick);
 
     internal void InvalidateI18nSyncPlanCache()
     {

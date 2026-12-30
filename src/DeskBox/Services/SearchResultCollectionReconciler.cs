@@ -90,6 +90,7 @@ internal static class SearchResultCollectionReconciler
                     item.Icon ??= existing.Icon;
                     item.IconResolved |= existing.IconResolved;
                     item.IconRetryAt = existing.IconRetryAt;
+                    item.IconArtworkRevision = existing.IconArtworkRevision;
                     item.StatsResolved |= existing.StatsResolved;
                     item.CreatedAt ??= existing.CreatedAt;
                     item.FileSize ??= existing.FileSize;

@@ -672,6 +672,7 @@ public sealed partial class WidgetManager
                 ManagedStorageMigrationService.TemporaryFolderName);
 
         bool syncMappedShortcut = false;
+        MappedFolderRename? previousMapping = null;
         if (wasManagedStorage)
         {
             if (staysInManagedRoot)
@@ -713,6 +714,13 @@ public sealed partial class WidgetManager
         }
         else
         {
+            // Keep the identity from before the rebase. Refreshing the
+            // widget below must not authorize cleanup of an unrelated link.
+            if (config.MappedFolderPath is { } mapped && ManagedPath.Same(mapped, normalizedOld) &&
+                !ManagedPath.Same(normalizedOld, normalizedNew) &&
+                WidgetFolderIdentityService.TryGetPersistedIdentity(config, out var identity))
+                previousMapping = new(normalizedOld, identity);
+
             // External mapped folder: sync display title when it still mirrors the
             // folder name, while preserving any custom alias the user explicitly set.
             bool hadFolderMatchingTitle =
@@ -753,7 +761,7 @@ public sealed partial class WidgetManager
 
         if (syncMappedShortcut)
         {
-            await SyncMappedWidgetShortcutAsync(config);
+            await SyncMappedWidgetShortcutAsync(config, previousMapping);
         }
 
         if (persistImmediately)
@@ -1057,7 +1065,7 @@ public sealed partial class WidgetManager
 
         ApplyNewWidgetPlacement(config);
         _ = WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
-        _settingsService.Settings.WidgetLayout.Widgets.Add(config);
+        AddPlacedWidget(config);
         ManagedStorageOwnershipFileOps.RegisterManagedFolders(
             GetManagedStorageRootPath(),
             [folderName],

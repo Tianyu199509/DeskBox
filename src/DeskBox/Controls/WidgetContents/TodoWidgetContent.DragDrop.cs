@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using System.ComponentModel;
 using DeskBox.Services;
 using DeskBox.Helpers;
@@ -373,11 +374,28 @@ public sealed partial class TodoWidgetContent
 
         e.Handled = true;
         SetTodoItemHoverState(border, false);
+        if (NativeFileOleSession.Current != null)
+        {
+            var model = ViewModel;
+            string rowId = item.Id;
+            NativeFileOleSession.TryReceive(e, model.WidgetId, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && border.IsLoaded && ReferenceEquals(model, ViewModel) &&
+                    ReferenceEquals(border.DataContext, item) && item.Id == rowId,
+                batch => ImportNativeDroppedFilesAsync(batch.Files, item));
+            ResetTodoReorderVisualState();
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         var deferral = e.GetDeferral();
         try
         {
             using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
+            if (batch.SkippedCount != 0 || !CanAttachAll(batch.Files))
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                return;
+            }
             int addedCount = await ViewModel.AddDroppedAttachmentsAsync(item.Id, batch.Files);
             e.AcceptedOperation = addedCount > 0
                 ? DeskBoxDragData.GetFileAssociationDropCompletionOperation(e.DataView, allowedOperations, ViewModel.WidgetId)
@@ -426,7 +444,10 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
+        _taskPositions.Leave((int)ViewModel.SelectedFilter, TodoListView, ViewModel.VisibleItems);
         ViewModel.SetFilter(filter);
+        _taskPositions.Enter((int)filter);
+        _taskPositions.Restore(TodoListView, ViewModel.VisibleItems);
         RefreshFilterButtons();
     }
 
@@ -572,7 +593,7 @@ public sealed partial class TodoWidgetContent
         if (draggedItem is not null)
         {
             _draggedTodoItemIds.Add(draggedItem.Id);
-            // VisibleItemsSource is object[] in Native AOT. Keep WinUI's
+            // The list is a sorted projection. Keep WinUI's
             // native reordering disabled and persist the row-drop position in
             // TodoItem_Drop instead.
             TodoListView.CanReorderItems = false;
@@ -664,9 +685,25 @@ public sealed partial class TodoWidgetContent
     private void ClearSubscribedTodoRows() =>
         _rowVisuals.ClearSubscribedRows(TodoItem_PropertyChanged);
 
+    private void TodoItem_Loaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement row) InitializeTaskRow(row);
+    }
+
+    private void TodoItem_Unloaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement row)
+            _rowVisuals.DetachRow(row, TodoItem_PropertyChanged);
+    }
+
     private void TodoItem_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        if (!_rowVisuals.AttachRow(sender, TodoItem_PropertyChanged, out TodoItemViewModel? item) ||
+        if (sender.IsLoaded) InitializeTaskRow(sender);
+    }
+
+    private void InitializeTaskRow(FrameworkElement sender)
+    {
+        if (_isDisposed || !_rowVisuals.AttachRow(sender, TodoItem_PropertyChanged, out TodoItemViewModel? item) ||
             item is null)
         {
             return;
@@ -1087,15 +1124,7 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        bool hasQuickCaptureItems =
-            DeskBoxDragData.TryGetQuickCaptureDragItems(e.DataView) is { Count: > 0 };
-        bool hasDroppedFiles = !hasQuickCaptureItems && DeskBoxDragData.HasDroppedFiles(e.DataView);
-        bool supported =
-            hasQuickCaptureItems ||
-            hasDroppedFiles ||
-            e.DataView.Contains(DeskBoxDragData.TextFormat) ||
-            e.DataView.Contains(StandardDataFormats.Text) ||
-            e.DataView.Contains(StandardDataFormats.WebLink);
+        bool supported = CanImportExternalDropData(e.DataView, out bool hasDroppedFiles);
         e.AcceptedOperation = supported
             ? hasDroppedFiles
                 ? DeskBoxDragData.GetFileAssociationOperation(
@@ -1150,6 +1179,19 @@ public sealed partial class TodoWidgetContent
         }
 
         e.Handled = true;
+        if (NativeFileOleSession.Current != null && ViewModel is { } model)
+        {
+            bool detailOpen = model.IsDetailPageOpen;
+            var selected = detailOpen ? model.SelectedDetailItem : null;
+            NativeFileOleSession.TryReceive(e, model.WidgetId, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && ReferenceEquals(model, ViewModel) &&
+                    detailOpen == model.IsDetailPageOpen && (!detailOpen ||
+                        selected != null && ReferenceEquals(selected, model.SelectedDetailItem)),
+                batch => ImportNativeDroppedFilesAsync(batch.Files, selected));
+            ResetTodoReorderVisualState();
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         var deferral = e.GetDeferral();
         try
@@ -1173,52 +1215,57 @@ public sealed partial class TodoWidgetContent
         }
     }
 
-    internal static bool CanImportExternalDropData(DataPackageView dataView)
+    internal static bool CanImportExternalDropData(DataPackageView dataView) =>
+        CanImportExternalDropData(dataView, out _);
+
+    private static bool CanImportExternalDropData(DataPackageView dataView, out bool hasDroppedFiles)
     {
-        return DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } ||
-               DeskBoxDragData.HasDroppedFiles(dataView) ||
+        var notes = DeskBoxDragData.GetQuickCaptureDropPayload(dataView);
+        hasDroppedFiles = notes is null && DeskBoxDragData.HasDroppedFiles(dataView);
+        if (notes is not null) return notes.Count > 0;
+        return hasDroppedFiles ||
                dataView.Contains(DeskBoxDragData.TextFormat) ||
                dataView.Contains(StandardDataFormats.Text) ||
                dataView.Contains(StandardDataFormats.WebLink);
     }
 
-    internal bool CanImportExternalDrop(DataPackageView dataView)
-    {
-        return DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } ||
-               DeskBoxDragData.HasDroppedFiles(dataView) ||
-               dataView.Contains(DeskBoxDragData.TextFormat) ||
-               dataView.Contains(StandardDataFormats.Text) ||
-               dataView.Contains(StandardDataFormats.WebLink);
-    }
+    internal bool CanImportExternalDrop(DataPackageView dataView) => CanImportExternalDropData(dataView);
 
     internal async Task<bool> ImportExternalDropAsync(DataPackageView dataView)
     {
         try
         {
-            if (DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } qcItems)
+            if (DeskBoxDragData.GetQuickCaptureDropPayload(dataView) is { } qcItems)
             {
-                if (ViewModel is null)
+                if (ViewModel is not { } target)
                 {
                     return false;
                 }
 
-                int importedCount = await ViewModel.ImportQuickCaptureItemsAsync(qcItems);
-                if (importedCount > 0)
+                var result = await target.ImportNotesAsync(qcItems);
+                if (result.Skipped.Count > 0)
                 {
-                    if (!ViewModel.CanUndoLastAction)
+                    TodoNoteImportFeedback.OfferCopy(result, target.Localization,
+                        () => target.ImportNotesAsync(result.Skipped, allowCopies: true),
+                        args => FeedbackRequested?.Invoke(this, args));
+                }
+                else if (result.Created > 0)
+                {
+                    if (!target.CanUndoLastAction)
                     {
                         ShowUndoToast(
                             App.Current.LocalizationService.T("Todo.Dropped"),
                             clearUndoOnHide: false);
                     }
-
-                    return true;
                 }
+                // Do not reinterpret skipped notes as dropped text or files.
+                return result.Created > 0;
             }
 
             if (DeskBoxDragData.HasDroppedFiles(dataView))
             {
                 using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(dataView);
+            if (batch.SkippedCount != 0) return false;
                 if (batch.Files.Count == 0 || ViewModel is null)
                 {
                     string? fallbackText = await TryGetDroppedTodoTextAsync(dataView);
@@ -1231,10 +1278,8 @@ public sealed partial class TodoWidgetContent
                     return true;
                 }
 
-                DroppedFilePath[] attachableFiles = batch.Files
-                    .Where(static f => !string.IsNullOrWhiteSpace(f.Path) && File.Exists(f.Path))
-                    .ToArray();
-                if (attachableFiles.Length == 0)
+            var attachableFiles = batch.Files;
+            if (!CanAttachAll(attachableFiles))
                 {
                     return false;
                 }
@@ -1317,10 +1362,8 @@ public sealed partial class TodoWidgetContent
 
         try
         {
-            DroppedFilePath[] attachableFiles = files
-                .Where(static f => !string.IsNullOrWhiteSpace(f.Path) && File.Exists(f.Path))
-                .ToArray();
-            if (attachableFiles.Length == 0)
+            var attachableFiles = files;
+            if (!CanAttachAll(attachableFiles))
             {
                 return false;
             }
@@ -1376,6 +1419,11 @@ public sealed partial class TodoWidgetContent
             ? text
             : text[..maxDroppedTodoTextCharacters].Trim();
     }
+
+    internal static bool CanAttachAll(IReadOnlyList<DroppedFilePath> files) =>
+        files.Count != 0 && files.All(static file =>
+            !string.IsNullOrWhiteSpace(file.Path) && (file.OriginalSource is { } entry
+                ? !entry.IsDirectory : File.Exists(file.Path)));
 
     internal static string BuildDroppedTodoTitle(IReadOnlyList<DroppedFilePath> files)
     {

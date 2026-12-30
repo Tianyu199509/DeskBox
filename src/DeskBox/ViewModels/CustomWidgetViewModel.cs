@@ -261,6 +261,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
 
             _audioService.StopAll();
+            UpdateScriptTickSubscription();
             if (HasScriptCodeInternal)
             {
                 if (_scriptRuntime.CompiledScript?.ExportedFunctions.Contains("onAmbientPreempted") == true)
@@ -913,6 +914,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             return;
         }
         ApplyManifestAndPayload(rawJson, payload);
+        RememberAppliedStore();
         if (_isDisposed)
         {
             return;
@@ -968,6 +970,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
                 return;
             }
             string? rawLogicJs = _scriptRuntime.RawLogicJs;
+            var locales = _loadedLocales;
             if (!_isPreviewOnly)
             {
                 rawLogicJs = await _store.ReadLogicJsOrNullAsync();
@@ -975,26 +978,21 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
                 {
                     return;
                 }
-                _loadedLocales = await _store.ReadLazyRuntimeLocalesAsync(ActiveCultureName);
+                locales = await _store.ReadLazyRuntimeLocalesAsync(ActiveCultureName);
                 if (_isDisposed)
                 {
                     return;
                 }
-                _secretStore.InvalidateCache();
             }
-            _scriptRuntime.RawLogicJs = rawLogicJs;
-            CustomWidgetStorePayload payload = await _store.ReloadFromDiskAsync();
-            if (_isDisposed)
-            {
-                return;
-            }
-
             string previousManifestName = string.Empty;
             string previousManifestIcon = string.Empty;
             bool secretsChanged = false;
             bool settingsChanged = false;
-            RunWithHeadlessStateGate(() =>
+            bool applied = await ApplyStoreReadAsync(onlyIfChanged: false, reloadManifest: true, payload =>
             {
+                _loadedLocales = locales;
+                _scriptRuntime.RawLogicJs = rawLogicJs;
+                if (!_isPreviewOnly) _secretStore.InvalidateCache();
                 previousManifestName = _manifest.ResolveLocalizedName(ActiveCultureName);
                 previousManifestIcon = _manifest.Icon;
                 var previousSettings = new Dictionary<string, string>(_settings, StringComparer.Ordinal);
@@ -1011,6 +1009,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
                 }
             });
 
+            if (!applied) return;
             string currentLocalizedName = _manifest.ResolveLocalizedName(ActiveCultureName);
             bool nameChanged = !_diagnostics.Any(d => d.IsError) &&
                                !string.IsNullOrWhiteSpace(currentLocalizedName) &&
@@ -1062,7 +1061,9 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         }
     }
 
-    public async Task ReloadStoreOnlyFromDiskAsync()
+    public Task ReloadStoreOnlyFromDiskAsync() => ReloadStoreOnlyFromDiskAsync(onlyIfChanged: false);
+
+    internal async Task ReloadStoreOnlyFromDiskAsync(bool onlyIfChanged)
     {
         if (_isDisposed)
         {
@@ -1071,35 +1072,31 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
 
         try
         {
-            CustomWidgetStorePayload payload = await _store.ReloadFromDiskAsync();
-            if (_isDisposed)
-            {
-                return;
-            }
-
-            string? weatherCityBefore = ManifestUsesWeather() ? ResolveEffectiveWeatherCity() : null;
+            string? weatherCityBefore = null;
             Dictionary<int, string>? networkKeysBefore = null;
-            if (ManifestUsesNetworkSources())
+            bool settingsChanged = false;
+            bool applied = await ApplyStoreReadAsync(onlyIfChanged, reloadManifest: false, payload =>
             {
-                networkKeysBefore = new Dictionary<int, string>();
-                for (int i = 0; i < _manifest.Sources.Count; i++)
+                weatherCityBefore = ManifestUsesWeather() ? ResolveEffectiveWeatherCity() : null;
+                if (ManifestUsesNetworkSources())
                 {
-                    CustomWidgetSourceSpec src = _manifest.Sources[i];
-                    if (string.Equals(src.Type, "rss", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(src.Type, "httpJson", StringComparison.OrdinalIgnoreCase))
+                    networkKeysBefore = new Dictionary<int, string>();
+                    for (int i = 0; i < _manifest.Sources.Count; i++)
                     {
-                        networkKeysBefore[i] = BuildRuntimeNetworkSourceKey(src);
+                        CustomWidgetSourceSpec src = _manifest.Sources[i];
+                        if (string.Equals(src.Type, "rss", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(src.Type, "httpJson", StringComparison.OrdinalIgnoreCase))
+                        {
+                            networkKeysBefore[i] = BuildRuntimeNetworkSourceKey(src);
+                        }
                     }
                 }
-            }
 
-            bool settingsChanged = false;
-            RunWithHeadlessStateGate(() =>
-            {
                 var previousSettings = new Dictionary<string, string>(_settings, StringComparer.Ordinal);
                 HydrateFromPayload(payload, previousSettings, preserveHostMirroredCollections: true);
                 settingsChanged = !DictionariesEqual(previousSettings, _settings);
             });
+            if (!applied) return;
 
             if (settingsChanged)
             {
@@ -1198,11 +1195,17 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             SearchShortcutText = ResolveHostSearchShortcutText()
         };
 
-    internal void SetStructuredStateValue(string key, JsonElement value) =>
-        _state.SetStructured(key, value);
+    internal void SetStructuredStateValue(string key, JsonElement value)
+    {
+        if (_dispatcherQueue is not null) _state.SetStructured(key, value);
+        else lock (_headlessStateGate) _state.SetStructured(key, value);
+    }
 
-    internal void SyncFlatStateValue(string key, string? value) =>
-        _state[key] = value ?? string.Empty;
+    internal void SyncFlatStateValue(string key, string? value)
+    {
+        if (_dispatcherQueue is not null) _state[key] = value ?? string.Empty;
+        else lock (_headlessStateGate) _state[key] = value ?? string.Empty;
+    }
 
     public void SetStateValueWithoutRebuild(
         string key,
@@ -1380,6 +1383,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
                     {
                         if (!_isDisposed)
                         {
+                            Interlocked.Increment(ref _localStoreWrite);
                             payload = BuildStorePayloadSnapshot();
                         }
                     });
@@ -2054,9 +2058,12 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
         }
 
-        if (PreviewRuntime is null && ManifestUsesStorageDrives())
+        if (ManifestUsesStorageDrives())
         {
-            RefreshStorageDrivesNow(triggerRebuild: false);
+            if (PreviewRuntime is null && !IsStudioGalleryThumbnailPreview)
+                RefreshStorageDrivesNow(triggerRebuild: false);
+            else if (PreviewRuntime?.Fixtures?.StorageDrives is { } previewDrives)
+                _capabilityHost.StorageDrives.ApplyStorageDrivesSnapshot(previewDrives, triggerRebuild: false, isStandIn: true);
         }
 
         if (_capabilityHost.Calendar.ManifestUsesCalendar() &&
@@ -2141,7 +2148,10 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             return;
         }
 
-        CustomWidgetStorePayload payload = BuildStorePayloadSnapshot();
+        Interlocked.Increment(ref _localStoreWrite);
+        CustomWidgetStorePayload payload;
+        if (_dispatcherQueue is not null) payload = BuildStorePayloadSnapshot();
+        else lock (_headlessStateGate) payload = BuildStorePayloadSnapshot();
         await _store.SaveAsync(payload, origin: this).ConfigureAwait(false);
     }
 

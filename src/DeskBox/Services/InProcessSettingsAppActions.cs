@@ -86,6 +86,9 @@ public sealed class InProcessSettingsAppActions : ISettingsAppActions
     public void ShowDesktopOrganizationWindow(nint ownerWindowHandle = 0) =>
         _app.ShowDesktopOrganizationWindow((IntPtr)ownerWindowHandle);
 
+    public Task<bool> RequestWidgetCreationAsync(bool mapFolder) =>
+        Task.FromResult(_app.TryQueueSettingsWidgetCreation(mapFolder));
+
     public void OpenReleaseNotesWindow(
         AppUpdateManifest? manifest,
         string version,

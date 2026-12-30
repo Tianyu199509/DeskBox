@@ -268,7 +268,15 @@ public static class QuickCaptureTagParser
                 string candidate = StripMarkdownHeadingPrefix(trimmedStart).Trim().ToString();
                 if (!string.IsNullOrWhiteSpace(candidate))
                 {
-                    inferredHeadingTitle = candidate.Length > 120 ? candidate[..120].Trim() : candidate;
+                    inferredHeadingTitle = candidate;
+                    if (candidate.Length > 120)
+                    {
+                        // A shortened title is only a preview. Keep the original
+                        // line (especially a URL) available in the task notes.
+                        int length = char.IsHighSurrogate(candidate[119]) ? 119 : 120;
+                        inferredHeadingTitle = candidate[..length].TrimEnd();
+                        remainingLines.Add(lineText);
+                    }
                     continue;
                 }
             }

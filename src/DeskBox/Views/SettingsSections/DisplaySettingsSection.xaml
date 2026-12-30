@@ -115,8 +115,10 @@
                 svc:Localized.AutomationNameKey="Settings.Displays.NewWidgets.Header" />
         </toolkit:SettingsCard>
         <StackPanel x:Name="WidgetListPanel" Margin="0,16,0,0" Spacing="8">
-            <TextBlock x:Name="HereTitle" AutomationProperties.HeadingLevel="Level2"
+            <TextBlock svc:Localized.HeaderKey="DisplayScope.Locate" AutomationProperties.HeadingLevel="Level2"
                 Style="{StaticResource SettingsSubsectionTitleTextStyle}" TextWrapping="Wrap" />
+            <TextBlock x:Name="HereTitle" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                TextWrapping="Wrap" />
             <StackPanel x:Name="WidgetBindingCards" Spacing="4" />
         </StackPanel>
     </StackPanel>

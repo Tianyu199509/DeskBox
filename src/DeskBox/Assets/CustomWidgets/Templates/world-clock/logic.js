@@ -124,391 +124,284 @@ function buildHorizonTicks() {
   return ticks;
 }
 
-function parseIsoDayNumber(isoDate) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
-  if (!m) return null;
-  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000);
+const MINUTE = 60000;
+const HALF_HOUR = 30 * MINUTE;
+
+function zoneMetadata(ctx, zone) {
+  const zones = ctx.env.clockZones || {};
+  return zones[zone] || zones.local || { offsetMinutes: 0 };
 }
 
-function formatMonthDayFromDayNum(dayNum) {
-  const d = new Date(dayNum * 86400000);
-  return pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+function offsetAt(meta, instant) {
+  if (Number.isFinite(meta.transitionUnixMs) && Number.isFinite(meta.nextOffsetMinutes) &&
+      instant >= meta.transitionUnixMs) return meta.nextOffsetMinutes;
+  return Number(meta.offsetMinutes) || 0;
 }
 
-function formatClockTime(totalMinutes, hour12) {
-  const norm = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
-  const h24 = Math.floor(norm / 60);
-  const m = norm % 60;
-  if (!hour12) {
-    return pad2(h24) + ':' + pad2(m);
+function utcLabel(minutes) {
+  return 'UTC' + (minutes < 0 ? '-' : '+') + pad2(Math.abs(minutes) / 60) + ':' + pad2(minutes % 60);
+}
+
+function wallClock(meta, instant, hour12) {
+  const offset = offsetAt(meta, instant);
+  const d = new Date(instant + offset * MINUTE);
+  const h = d.getUTCHours();
+  const value = hour12 ? (h % 12 || 12) + ':' + pad2(d.getUTCMinutes()) + (h < 12 ? ' AM' : ' PM')
+    : pad2(h) + ':' + pad2(d.getUTCMinutes());
+  return { value, day: d.toISOString().slice(0, 10), offset };
+}
+
+function cities(ctx) {
+  const result = [];
+  for (const slot of SLOT_KEYS) {
+    const zone = String(ctx.settings[slot] || '').trim();
+    if (zone && zone.toLowerCase() !== 'none') result.push({ id: slot, slot, zone });
   }
-  const suffix = h24 >= 12 ? 'PM' : 'AM';
-  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-  return h12 + ':' + pad2(m) + ' ' + suffix;
+  return result;
 }
 
-function formatOffsetHuman(ctx, localMeta, zMeta, scrubHours) {
-  const localOff = localMeta && Number.isFinite(localMeta.offsetMinutes) ? localMeta.offsetMinutes : 480;
-  const zOff = zMeta && Number.isFinite(zMeta.offsetMinutes) ? zMeta.offsetMinutes : localOff;
-  const diffMins = zOff - localOff;
-  const diffHours = diffMins / 60;
-  const absH = Math.abs(diffHours);
-  const hourStr = Number.isInteger(absH) ? String(absH) : absH.toFixed(1).replace(/\.0$/, '');
-  const suffix = ctx.t('diffHourSuffix');
-  let signDiff = ctx.t('diffSame');
-  if (diffHours > 0) signDiff = '+' + hourStr + suffix;
-  else if (diffHours < 0) signDiff = '-' + hourStr + suffix;
-
-  const scrubMins = Math.round((Number(scrubHours) || 0) * 60);
-  const localHourFloat = localMeta && Number.isFinite(localMeta.hourFloat) ? localMeta.hourFloat : 8;
-  const zHourFloat = zMeta && Number.isFinite(zMeta.hourFloat)
-    ? zMeta.hourFloat
-    : ((localHourFloat + diffHours) % 24 + 24) % 24;
-
-  const localBaseDay = parseIsoDayNumber(localMeta && localMeta.isoDate);
-  const zBaseDay = parseIsoDayNumber(zMeta && zMeta.isoDate);
-
-  let dayWord = ctx.t('daySame');
-  if (localBaseDay !== null && zBaseDay !== null) {
-    const lDay = localBaseDay + Math.floor((Math.floor(localHourFloat * 60 + 1e-6) + scrubMins) / 1440);
-    const zDay = zBaseDay + Math.floor((Math.floor(zHourFloat * 60 + 1e-6) + scrubMins) / 1440);
-    if (zDay < lDay) dayWord = ctx.t('dayPrev');
-    else if (zDay > lDay) dayWord = ctx.t('dayNext');
-  } else {
-    const lTotal = Math.floor(localHourFloat * 60) + scrubMins;
-    const zTotal = lTotal + diffMins;
-    const lDayRel = Math.floor(lTotal / 1440);
-    const zDayRel = Math.floor(zTotal / 1440);
-    if (zDayRel < lDayRel) dayWord = ctx.t('dayPrev');
-    else if (zDayRel > lDayRel) dayWord = ctx.t('dayNext');
+function uniqueLocations(ctx) {
+  const locations = [{ zone: 'local', slot: 'local' }];
+  const seen = new Set(['local']);
+  for (const city of cities(ctx)) {
+    if (seen.has(city.zone)) continue;
+    seen.add(city.zone);
+    locations.push(city);
   }
-
-  return dayWord + ' · ' + signDiff;
+  return locations.map(city => ({ ...city, meta: zoneMetadata(ctx, city.zone) }));
 }
 
-function buildActiveCities(ctx) {
-  const settings = ctx.settings || {};
-  const env = ctx.env || {};
-  const clockZones = env.clockZones || {};
-  const localMeta = clockZones.local || {};
-  const scrub = parseFloat(String((ctx.state && ctx.state.scrubHours) || '0')) || 0;
-  const cities = [];
-  for (let i = 0; i < SLOT_KEYS.length; i++) {
-    const slot = SLOT_KEYS[i];
-    const zone = String(settings[slot] || '').trim();
-    if (zone && zone.toLowerCase() !== 'none') {
-      const zMeta = clockZones[zone] || {};
-      cities.push({
-        slot,
-        zone,
-        offsetHuman: formatOffsetHuman(ctx, localMeta, zMeta, scrub),
-      });
-    }
+function durationMinutes(ctx) {
+  const minutes = Number(ctx.state.meetingMinutes);
+  return minutes === 30 || minutes === 90 ? minutes : 60;
+}
+
+function scrubHours(ctx) {
+  return Math.max(0, Math.min(23.5, Math.round((Number(ctx.state.scrubHours) || 0) * 2) / 2));
+}
+
+function selectedInstant(ctx) {
+  const chosen = Number(ctx.state.meetingUnix) * 1000;
+  if (chosen > 0 && chosen <= ctx.env.nowMs + 24 * 3600000) return chosen;
+  return Math.floor(ctx.env.nowMs / MINUTE) * MINUTE + scrubHours(ctx) * 3600000;
+}
+
+// Classify the entire meeting. An otherwise good 17:30 start that runs past
+// work hours must not count as a full working-hour match.
+function availability(meta, instant, minutes, window) {
+  function levelAt(time) {
+    const minute = ((Math.floor(time / MINUTE) + offsetAt(meta, time)) % 1440 + 1440) % 1440;
+    if (minute < 420 || minute >= 1320) return 0;
+    return minute < window[0] * 60 || minute >= window[1] * 60 ? 1 : 2;
   }
-  return cities;
+  // Within each continuous segment a meeting of up to 90 minutes cannot
+  // span an entire rest interval. Sample endpoints on both sides of a switch.
+  const end = instant + minutes * MINUTE;
+  let level = Math.min(levelAt(instant), levelAt(end - 1));
+  const change = meta.transitionUnixMs;
+  if (change > instant && change < end) level = Math.min(level, levelAt(change - 1), levelAt(change));
+  return level;
 }
 
-function buildDevTimestamps(env) {
-  const nowMs = Number(env.nowMs || Date.now());
-  const d = new Date(nowMs);
-  const utcTime = pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds());
-  const unixSec = String(Math.floor(nowMs / 1000));
-  const unixMs = String(Math.floor(nowMs));
-  const iso = d.toISOString().slice(0, 19) + 'Z';
-  return [
-    { kind: 'utcSeconds', label: 'UTC', value: utcTime },
-    { kind: 'unixSeconds', label: 'Unix s', value: unixSec },
-    { kind: 'unixMs', label: 'Unix ms', value: unixMs },
-    { kind: 'iso', label: 'ISO 8601', value: iso },
-  ];
+function planText(ctx, work, awake, total) {
+  return awake < total ? ctx.t('awakeFmt', '{0}/{1} awake', awake, total)
+    : ctx.t('workFmt', '{0}/{1} working', work, total);
 }
 
-function resolveZoneId(ctx, slot) {
-  const settings = ctx.settings || {};
-  if (slot === 'city1' || slot === 'city2' || slot === 'city3' || slot === 'city4') {
-    const raw = String(settings[slot] || '').trim();
-    if (raw && raw.toLowerCase() !== 'none') {
-      return raw;
-    }
-  }
-  return 'local';
+function rangeAt(meta, start, minutes, hour12) {
+  const first = wallClock(meta, start, hour12);
+  const last = wallClock(meta, start + minutes * MINUTE, hour12);
+  const range = first.value + '–' + last.value + (last.day !== first.day ? ' +1d' : '');
+  const utc = utcLabel(first.offset) + (last.offset === first.offset ? '' : ' → ' + utcLabel(last.offset));
+  return { range, day: first.day, utc };
 }
 
-function syncFocusState(ctx) {
-  const rawSlot = String((ctx.state && ctx.state.focusSlot) || 'local').trim();
-  const settings = ctx.settings || {};
-  let validSlot = 'local';
-  if (SLOT_KEYS.includes(rawSlot)) {
-    const val = String(settings[rawSlot] || '').trim();
-    if (val && val.toLowerCase() !== 'none') {
-      validSlot = rawSlot;
-    }
-  }
-  ctx.state.focusSlot = validSlot;
-  ctx.state.focusZone = resolveZoneId(ctx, validSlot);
+// Keep a numeric interval in chronological order inside right-to-left text.
+function isolateRange(ctx, value) {
+  return ctx.computed.isRtl ? '\u2066' + value + '\u2069' : value;
 }
 
 function recomputeOverlap(ctx) {
-  const settings = ctx.settings || {};
-  const env = ctx.env || {};
-  const clockZones = env.clockZones || {};
-  const [workStart, workEnd] = parseWorkWindow(settings.workWindow);
-
-  const localOffset = clockZones.local && Number.isFinite(clockZones.local.offsetMinutes)
-    ? clockZones.local.offsetMinutes
-    : 0;
-  const localTzLower = String(env.timeZone || '').trim().toLowerCase();
-
-  const cityZones = [];
-  for (let i = 0; i < SLOT_KEYS.length; i++) {
-    const z = String(settings[SLOT_KEYS[i]] || '').trim();
-    if (!z || z.toLowerCase() === 'none' || z.toLowerCase() === 'local') continue;
-    if (localTzLower && z.toLowerCase() === localTzLower) continue;
-    if (!cityZones.includes(z)) {
-      cityZones.push(z);
-    }
-  }
-  const hasLocalEquivalent = cityZones.some((z) => {
-    const meta = clockZones[z];
-    return meta && Number.isFinite(meta.offsetMinutes) && meta.offsetMinutes === localOffset;
-  });
-  const activeZones = hasLocalEquivalent ? cityZones : ['local', ...cityZones];
-
-  const total = Math.max(1, activeZones.length);
-  const hourStats = [];
-  for (let lh = 0; lh < 24; lh++) {
-    let score = 0;
-    let workCount = 0;
-    let awakeCount = 0;
-    let sleepCount = 0;
-
-    for (let zIdx = 0; zIdx < activeZones.length; zIdx++) {
-      const zId = activeZones[zIdx];
-      const zMeta = clockZones[zId];
-      const zOff = zMeta && Number.isFinite(zMeta.offsetMinutes) ? zMeta.offsetMinutes : localOffset;
-      const totalMins = (((lh * 60 + (zOff - localOffset)) % 1440) + 1440) % 1440;
-      const zHour = totalMins / 60;
-
-      if (zHour >= workStart && zHour < workEnd) {
-        score += 1.0;
-        workCount++;
-        awakeCount++;
-      } else if ((zHour >= 7 && zHour < workStart) || (zHour >= workEnd && zHour < 22)) {
-        score += 0.4;
-        awakeCount++;
-      } else {
-        sleepCount++;
-      }
-    }
-
-    hourStats.push({ lh, score, workCount, awakeCount, sleepCount });
-  }
-
-  let bestStart = 9;
-  let bestSpan = 2;
-  let bestMetric = -1;
-  let bestWorkCount = 0;
-  let bestAwakeCount = 0;
-
-  for (let lh = 0; lh < 24; lh++) {
-    const s = hourStats[lh];
-    const next = hourStats[(lh + 1) % 24];
-    const pairScore = (s.score + next.score) + (s.workCount + next.workCount) * 0.25 + (s.sleepCount === 0 ? 0.5 : 0);
-    if (pairScore > bestMetric) {
-      bestMetric = pairScore;
-      bestStart = lh;
-      bestWorkCount = s.workCount;
-      bestAwakeCount = s.awakeCount;
-    }
-  }
-
-  const startStat = hourStats[bestStart];
-  if (hourStats[(bestStart + 2) % 24].score >= startStat.score - 0.15) {
-    bestSpan = 3;
-  }
-
+  const locations = uniqueLocations(ctx);
+  const total = locations.length;
+  const work = parseWorkWindow(ctx.settings.workWindow);
+  const duration = durationMinutes(ctx);
+  const local = locations[0].meta;
+  const localOffset = offsetAt(local, ctx.env.nowMs) * MINUTE;
+  const anchor = (Math.floor((ctx.env.nowMs + localOffset) / HALF_HOUR) + 1) * HALF_HOUR - localOffset;
+  const timeline = [];
   const bars = [];
-  for (let lh = 0; lh < 24; lh++) {
-    const st = hourStats[lh];
-    const ratio = Math.min(1, st.score / total);
-    const barH = Math.max(4, Math.round(4 + ratio * 18));
-    let fill = '#64748B';
-    let opacity = 0.45;
-    if (st.sleepCount === 0 && st.workCount >= Math.ceil(total * 0.5)) {
-      fill = '#10B981';
-      opacity = 0.92;
-    } else if (st.workCount >= Math.ceil(total * 0.5) || st.score >= total * 0.55) {
-      fill = '#0EA5E9';
-      opacity = 0.88;
-    } else if (st.awakeCount >= Math.ceil(total * 0.6)) {
-      fill = '#F59E0B';
-      opacity = 0.78;
+  let best;
+  // Each column spans a real hour. Evaluate both half-hour starts on the UTC
+  // timeline so local hours can be skipped or repeated on a DST boundary.
+  for (let i = 0; i < 48; i++) {
+    const start = anchor + i * HALF_HOUR;
+    let working = 0, awake = 0, localLevel = 0;
+    for (const location of locations) {
+      const level = availability(location.meta, start, duration, work);
+      if (location.slot === 'local') localLevel = level;
+      if (level === 2) working++;
+      if (level > 0) awake++;
     }
-
+    const score = awake * 100 + working * 10 + localLevel;
+    const item = { start, working, awake, score };
+    const index = Math.floor(i / 2);
+    if (!timeline[index] || timeline[index].score < score) timeline[index] = item;
+    if (!best || score > best.score) best = item;
+  }
+  for (let i = 0; i < timeline.length; i++) {
+    const item = timeline[i];
+    const height = 4 + Math.round(18 * (item.working + item.awake) / (2 * total));
+    const fill = item.working === total ? '#10B981' : item.awake === total ? '#079DB9'
+      : item.awake * 2 > total ? '#DF9634' : '#8090A5';
     bars.push({
-      type: 'rect',
-      x: Number((5 + lh * 11.25).toFixed(2)),
-      y: Number((26 - barH).toFixed(2)),
-      width: 8.4,
-      height: barH,
-      rx: 2,
-      fill,
-      opacity,
+      type: 'rect', x: 5 + i * 11.25, y: 26 - height, width: 8.4, height,
+      rx: 2, fill, opacity: item === best ? 1 : 0.69
     });
   }
+  const currentDay = wallClock(local, ctx.env.nowMs, false).day;
+  const chosen = rangeAt(local, best.start, duration, false);
+  const startLabel = wallClock(local, best.start, false);
+  const c = ctx.computed;
+  c.overlapBars = bars;
+  c.timelineStarts = timeline.map(item => item.start);
+  c.timelineAnchor = anchor;
+  c.axisStart = wallClock(local, timeline[0].start, false).value;
+  c.axisMid = wallClock(local, timeline[12].start, false).value;
+  c.axisEnd = wallClock(local, timeline[23].start, false).value;
+  c.bestOverlapStartHour = Number(startLabel.value.slice(0, 2));
+  c.bestOverlapUnix = best.start / 1000;
+  c.bestOverlapRange = chosen.range;
+  c.bestOverlapWhen = (chosen.day === currentDay ? ctx.t('daySame') : ctx.t('dayNext')) + ' ' + isolateRange(ctx, chosen.range);
+  c.bestOverlapSummary = planText(ctx, best.working, best.awake, total);
+}
 
-  const endHour = (bestStart + bestSpan) % 24;
-  ctx.computed.overlapBars = bars;
-  ctx.computed.bestOverlapStartHour = bestStart;
-  ctx.computed.bestOverlapRange = pad2(bestStart) + ':00–' + pad2(endHour) + ':00';
-  ctx.computed.bestOverlapSummary =
-    Math.max(bestWorkCount, bestAwakeCount) + '/' + total + ' ' + ctx.t('overlapUnit');
-
-  const focusZone = String((ctx.state && ctx.state.focusZone) || 'local');
-  const focusMeta = clockZones[focusZone] || clockZones.local || {};
-  const focusOffMins = Number.isFinite(focusMeta.offsetMinutes) ? focusMeta.offsetMinutes : localOffset;
-  const focusOffH = focusOffMins / 60;
-  const focusOffStr = Number.isInteger(focusOffH) ? String(Math.abs(focusOffH)) : Math.abs(focusOffH).toFixed(1).replace(/\.0$/, '');
-  ctx.computed.shortUtcBadge = 'UTC' + (focusOffH >= 0 ? '+' : '-') + focusOffStr;
+function projectMeeting(ctx) {
+  const c = ctx.computed;
+  const instant = selectedInstant(ctx);
+  const minutes = durationMinutes(ctx);
+  const work = parseWorkWindow(ctx.settings.workWindow);
+  const hour12 = ctx.settings.hourFormat === '12h';
+  const locations = uniqueLocations(ctx);
+  const local = rangeAt(locations[0].meta, instant, minutes, hour12);
+  c.localRange = isolateRange(ctx, local.day.slice(5) + '  ' + local.range);
+  c.localOffset = local.utc;
+  c.selectedIndex = Math.max(0, Math.min(23, Math.floor((instant - Number(c.timelineAnchor)) / 3600000)));
+  c.selectedAxisX = Math.max(17, Math.min(263, 9 + c.selectedIndex * 11.25));
+  c.selectedClock = wallClock(locations[0].meta, instant, false).value;
+  c.meetingRows = locations.slice(1).map(city => {
+    const view = rangeAt(city.meta, instant, minutes, hour12);
+    const level = availability(city.meta, instant, minutes, work);
+    return {
+      id: city.slot, slot: city.slot, zone: city.zone, level,
+      time: view.range, date: view.day.slice(5), utc: view.utc,
+      nextDay: view.day !== local.day
+    };
+  });
 }
 
 function refreshAll(ctx) {
-  syncFocusState(ctx);
-  const settings = ctx.settings || {};
-  ctx.computed.modernDialMarks = buildModernDialMarks();
-  ctx.computed.classicDialMarks = buildClassicDialMarks();
-  ctx.computed.dialMarks = String(settings.dialStyle || '').toLowerCase() === 'classic'
-    ? ctx.computed.classicDialMarks
-    : ctx.computed.modernDialMarks;
-  ctx.computed.horizonTicks = buildHorizonTicks();
-  const activeCities = buildActiveCities(ctx);
-  ctx.computed.cities = activeCities;
-  ctx.computed.meetingRows = activeCities;
-  ctx.computed.devTimestamps = buildDevTimestamps(ctx.env || {});
-  recomputeOverlap(ctx);
+  const active = cities(ctx);
+  const focus = active.find(city => city.slot === ctx.state.focusSlot);
+  ctx.state.focusSlot = focus ? focus.slot : 'local';
+  ctx.state.focusZone = focus ? focus.zone : 'local';
+  const c = ctx.computed;
+  c.isRtl = /^ar(?:-|$)/i.test(ctx.env.locale || '');
+  c.modernDialMarks = buildModernDialMarks();
+  c.classicDialMarks = buildClassicDialMarks();
+  c.dialMarks = ctx.settings.dialStyle === 'classic' ? c.classicDialMarks : c.modernDialMarks;
+  c.horizonTicks = buildHorizonTicks();
+  c.cities = active;
+  c.devTimestamps = [
+    { kind: 'utcSeconds', label: 'UTC' },
+    { kind: 'unixSeconds', label: 'Unix s' },
+    { kind: 'unixMs', label: 'Unix ms' },
+    { kind: 'iso', label: 'ISO 8601' }
+  ];
+  refreshPlanner(ctx);
 }
 
 export function onInit(ctx) {
+  if (!Number(ctx.state.meetingUnix) && scrubHours(ctx) > 0) {
+    ctx.state.meetingUnix = Math.floor(ctx.env.nowMs / MINUTE) * 60 + scrubHours(ctx) * 3600;
+  }
   refreshAll(ctx);
 }
 
-export function refreshScrub(ctx) {
+export function onSettingsChange(ctx) {
   refreshAll(ctx);
+}
+
+export function onTick(ctx) {
+  refreshPlanner(ctx);
+}
+
+export function refreshPlanner(ctx) {
+  const target = Number(ctx.state.meetingUnix) * 1000;
+  if (target > 0 && (target < ctx.env.nowMs - MINUTE || target > ctx.env.nowMs + 24 * 3600000)) {
+    ctx.state.meetingUnix = 0;
+    ctx.state.scrubHours = '0';
+  }
+  recomputeOverlap(ctx);
+  projectMeeting(ctx);
+}
+
+export function refreshScrub(ctx) {
+  const hours = scrubHours(ctx);
+  ctx.state.meetingUnix = hours > 0 ? Math.floor(ctx.env.nowMs / MINUTE) * 60 + hours * 3600 : 0;
+  projectMeeting(ctx);
 }
 
 export function toggleFocus(ctx) {
   const slot = String((ctx.args && ctx.args.slot) || '').trim();
-  if (!SLOT_KEYS.includes(slot)) {
-    return;
-  }
-  const current = String((ctx.state && ctx.state.focusSlot) || 'local').trim();
-  if (current === slot) {
-    ctx.state.focusSlot = 'local';
-    ctx.state.focusZone = 'local';
-  } else {
-    const resolved = resolveZoneId(ctx, slot);
-    ctx.state.focusSlot = resolved === 'local' ? 'local' : slot;
-    ctx.state.focusZone = resolved;
-  }
+  if (!SLOT_KEYS.includes(slot)) return;
+  ctx.state.focusSlot = ctx.state.focusSlot === slot ? 'local' : slot;
   refreshAll(ctx);
 }
 
 export function focusLocal(ctx) {
   ctx.state.focusSlot = 'local';
-  ctx.state.focusZone = 'local';
   refreshAll(ctx);
+}
+
+function selectInstant(ctx, instant) {
+  if (!Number.isFinite(instant)) return;
+  ctx.state.meetingUnix = instant / 1000;
+  // Preserve the original slider's half-hour contract. Exact picks stay fixed
+  // to a timestamp rather than sliding forward with the desktop clock.
+  ctx.state.scrubHours = String(Math.max(0.5, Math.min(23.5,
+    Math.round((instant - ctx.env.nowMs) / HALF_HOUR) / 2)));
+  projectMeeting(ctx);
 }
 
 export function jumpBestOverlap(ctx) {
   recomputeOverlap(ctx);
-  const env = ctx.env || {};
-  const bestStart = Number(ctx.computed.bestOverlapStartHour || 0);
-  let curHourFloat = 0;
-  if (env.clockZones && env.clockZones.local && Number.isFinite(env.clockZones.local.hourFloat)) {
-    curHourFloat = env.clockZones.local.hourFloat;
-  } else if (env.time) {
-    const parts = String(env.time).split(':');
-    const hh = parseInt(parts[0], 10) || 0;
-    const mm = parseInt(parts[1], 10) || 0;
-    curHourFloat = hh + mm / 60;
-  }
-  const diffHours = ((bestStart - curHourFloat) % 24 + 24) % 24;
-  const delta = (Math.round(diffHours * 2) / 2) % 24;
-  ctx.state.scrubHours = String(delta);
-  refreshAll(ctx);
+  selectInstant(ctx, ctx.computed.bestOverlapUnix * 1000);
+}
+
+export function chooseHour(ctx) {
+  const ev = ctx.event || {};
+  const x = Number.isFinite(ev.normX) ? ev.normX * 280 : ev.x;
+  if (!Number.isFinite(x)) return;
+  const index = Math.max(0, Math.min(23, Math.floor((x - 5) / 11.25)));
+  if (!Array.isArray(ctx.computed.timelineStarts)) recomputeOverlap(ctx);
+  selectInstant(ctx, ctx.computed.timelineStarts[index]);
 }
 
 export function copyMeetingTimes(ctx) {
   const args = ctx.args || {};
-  const settings = ctx.settings || {};
-  const env = ctx.env || {};
-  const clockZones = env.clockZones || {};
-  const rawScrub = parseFloat(String((ctx.state && ctx.state.scrubHours) || '0'));
-  const scrub = Number.isFinite(rawScrub)
-    ? Math.max(0, Math.min(23.5, Math.round(rawScrub * 2) / 2))
-    : 0;
-  const scrubText = Number.isInteger(scrub) ? String(scrub) : scrub.toFixed(1).replace(/\.0$/, '');
-  const offsetTag = scrub > 0 ? ' (+' + scrubText + 'h)' : '';
-
-  const parts = [];
-  const hour12 = String(settings.hourFormat || '').toLowerCase() === '12h';
-  const scrubMins = Math.round(scrub * 60);
-  const hasNowMs = Number.isFinite(env.nowMs) && env.nowMs > 0;
-  const scrubUtcMs = hasNowMs ? Number(env.nowMs) + scrub * 3600000 : null;
-
-  const localMeta = clockZones.local || {};
-  const localHourFloat = Number.isFinite(localMeta.hourFloat) ? localMeta.hourFloat : 0;
-  const localDstShift = (Number.isFinite(localMeta.scrubbedOffsetMinutes) && Number.isFinite(localMeta.offsetMinutes))
-    ? (localMeta.scrubbedOffsetMinutes - localMeta.offsetMinutes)
-    : 0;
-  const localTotalMins = Math.floor(localHourFloat * 60 + 1e-6) + scrubMins + localDstShift;
-  const localBaseDay = parseIsoDayNumber(localMeta.isoDate || env.isoDate);
-  let localScrubDay = null;
-  if (scrubUtcMs !== null && Number.isFinite(localMeta.scrubbedOffsetMinutes)) {
-    localScrubDay = Math.floor((scrubUtcMs + localMeta.scrubbedOffsetMinutes * 60000) / 86400000);
-  } else if (localBaseDay !== null) {
-    localScrubDay = localBaseDay + Math.floor(localTotalMins / 1440);
+  const start = selectedInstant(ctx);
+  const minutes = durationMinutes(ctx);
+  const hour12 = ctx.settings.hourFormat === '12h';
+  const delta = (start - Math.floor(ctx.env.nowMs / MINUTE) * MINUTE) / MINUTE;
+  const tag = delta > 0 ? ' (+' + (delta % 60 === 0 ? (delta / 60) + 'h' : delta + 'm') + ')' : '';
+  const lines = [ctx.t('meetingAt') + tag + ' · ' + ctx.t('minutesFmt', '{0} min', minutes)];
+  for (const city of uniqueLocations(ctx)) {
+    const view = rangeAt(city.meta, start, minutes, hour12);
+    const label = city.slot === 'local' ? args.localLabel || ctx.t('localNow')
+      : args['c' + city.slot.slice(-1) + 'Label'] || city.zone.split('/').pop().replace(/_/g, ' ');
+    lines.push(label + ' ' + isolateRange(ctx, view.range + ' · ' + view.day + ' · ' + view.utc));
   }
-  const localDatePrefix = localScrubDay !== null ? formatMonthDayFromDayNum(localScrubDay) + ' ' : '';
-  const localFormatted = hour12
-    ? (localMeta.scrubbedFormatted12h || formatClockTime(localTotalMins, true))
-    : (localMeta.scrubbedFormatted24h || formatClockTime(localTotalMins, false));
-  const localLabel = args.localLabel || ctx.t('localNow');
-  parts.push(localLabel + ' ' + localDatePrefix + localFormatted);
-
-  const labelKeys = ['c1Label', 'c2Label', 'c3Label', 'c4Label'];
-  for (let i = 0; i < SLOT_KEYS.length; i++) {
-    const slot = SLOT_KEYS[i];
-    const zone = String(settings[slot] || '').trim();
-    if (!zone || zone.toLowerCase() === 'none') continue;
-    const zMeta = clockZones[zone];
-    if (!zMeta || (!Number.isFinite(zMeta.hourFloat) && !zMeta.scrubbedFormatted24h && !zMeta.scrubbedFormatted12h)) continue;
-    const zHourFloat = Number.isFinite(zMeta.hourFloat) ? zMeta.hourFloat : 0;
-    const zDstShift = (Number.isFinite(zMeta.scrubbedOffsetMinutes) && Number.isFinite(zMeta.offsetMinutes))
-      ? (zMeta.scrubbedOffsetMinutes - zMeta.offsetMinutes)
-      : 0;
-    const zTotalMins = Math.floor(zHourFloat * 60 + 1e-6) + scrubMins + zDstShift;
-    const zBaseDay = parseIsoDayNumber(zMeta.isoDate);
-    let zScrubDay = null;
-    if (scrubUtcMs !== null && Number.isFinite(zMeta.scrubbedOffsetMinutes)) {
-      zScrubDay = Math.floor((scrubUtcMs + zMeta.scrubbedOffsetMinutes * 60000) / 86400000);
-    } else if (zBaseDay !== null) {
-      zScrubDay = zBaseDay + Math.floor(zTotalMins / 1440);
-    }
-    let dayTag = '';
-    if (zScrubDay !== null && localScrubDay !== null) {
-      const diffDays = zScrubDay - localScrubDay;
-      if (diffDays > 0) dayTag = ' (+' + diffDays + 'd)';
-      else if (diffDays < 0) dayTag = ' (' + diffDays + 'd)';
-    }
-    const zFormatted = hour12
-      ? (zMeta.scrubbedFormatted12h || formatClockTime(zTotalMins, true))
-      : (zMeta.scrubbedFormatted24h || formatClockTime(zTotalMins, false));
-    const cityLabel = args[labelKeys[i]] || zone.split('/').pop().replace(/_/g, ' ');
-    parts.push(cityLabel + ' ' + zFormatted + dayTag);
-  }
-
-  const summary = ctx.t('meetingAt') + offsetTag + ': ' + parts.join(' · ');
-  ctx.ui.copy(summary);
+  ctx.ui.copy(lines.join('\n'));
   ctx.ui.toast(ctx.t('copiedToast'), 'success');
 }

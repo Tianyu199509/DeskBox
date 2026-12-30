@@ -20,6 +20,9 @@ public sealed partial class MusicVinylControl : UserControl
             typeof(MusicVinylControl),
             new PropertyMetadata(null, OnImageSourceChanged));
 
+    private readonly MusicCrossfade _coverFade = new();
+    internal void ClearCoverFade() => _coverFade.Clear();
+
     private bool _isRotating;
     private float _baseAngleDegrees;
     private long _rotationStartedTimestamp;
@@ -40,8 +43,28 @@ public sealed partial class MusicVinylControl : UserControl
 
     public bool IsRotating => _isRotating;
 
+    private int _coastGeneration;
+    private bool _coasting;
+
+    internal async void SetPlaybackRotation(bool playing, bool allowCoast)
+    {
+        if (playing || !allowCoast || !_isRotating)
+        {
+            SetRotating(playing);
+            return;
+        }
+        if (_coasting) return;
+        _coasting = true;
+        int generation = ++_coastGeneration;
+        // Bridge the brief stopped/paused interval between tracks without resetting the angle.
+        await Task.Delay(320);
+        if (_coastGeneration == generation) SetRotating(false);
+    }
+
     public void SetRotating(bool shouldRotate)
     {
+        ++_coastGeneration;
+        _coasting = false;
         if (_isRotating == shouldRotate)
         {
             return;
@@ -88,6 +111,7 @@ public sealed partial class MusicVinylControl : UserControl
 
     public void ReleaseVisualResources()
     {
+        _coverFade.Clear();
         Unloaded -= MusicVinylControl_Unloaded;
         SetRotating(false);
         _rotationAnimation?.Dispose();
@@ -100,6 +124,7 @@ public sealed partial class MusicVinylControl : UserControl
 
     private void MusicVinylControl_Unloaded(object sender, RoutedEventArgs e)
     {
+        _coverFade.Clear();
         SetRotating(false);
     }
 
@@ -113,6 +138,13 @@ public sealed partial class MusicVinylControl : UserControl
 
     private void ApplyImageSource(ImageSource? source)
     {
+        _coverFade.Clear();
+        if (source is not null && IsLoaded && _isRotating && CoverBrush.ImageSource is { } prior &&
+            Services.WindowsCompatibilityService.ShouldAnimateContinuousMedia)
+            _coverFade.Show(CoverEllipse, new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Fill = new ImageBrush { ImageSource = prior, Stretch = Stretch.UniformToFill }
+            }, 350);
         CoverBrush.ImageSource = source;
         bool hasCover = source is not null;
         CoverEllipse.Visibility = hasCover ? Visibility.Visible : Visibility.Collapsed;

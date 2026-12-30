@@ -42,13 +42,17 @@ public sealed partial class SearchHistoryService
     {
         _storePath = storePath;
         Load();
+        ResultPins = new SearchResultPins(Path.ChangeExtension(storePath, ".pins.json"));
     }
+
+    internal SearchResultPins ResultPins { get; }
 
     /// <summary>Raised whenever the recent-query list changes (record/clear).</summary>
     public event Action? RecentQueriesChanged;
 
     /// <summary>Raised whenever any history list changes (recent, favorites, or recently opened items).</summary>
     public event Action? HistoryChanged;
+    internal event Action? RecentResultsForgotten;
 
     /// <summary>Most recent queries, newest first.</summary>
     public IReadOnlyList<string> RecentQueries
@@ -127,7 +131,9 @@ public sealed partial class SearchHistoryService
     /// <summary>
     /// Records a query into history (deduplicated, newest first, capped).
     /// </summary>
-    public void RecordQuery(string? query)
+    public void RecordQuery(string? query) => RecordQuery(query, null);
+
+    internal void RecordQuery(string? query, HistoryWrite? generation)
     {
         if (string.IsNullOrWhiteSpace(query) || Session.MatchesDraft(query) || !SearchSessionMemory.CanRememberQuery(query))
         {
@@ -143,10 +149,16 @@ public sealed partial class SearchHistoryService
         bool changed;
         lock (_gate)
         {
+            if (generation?.CancelledBy(d => d.Query(normalized)) == true) return;
+            long version = (generation ?? _historyWrite).Version;
+            if (_queryWrites.GetValueOrDefault(normalized) > version) return;
+            _queryWrites[normalized] = version;
             _data.Recent.RemoveAll(q => string.Equals(q, normalized, StringComparison.OrdinalIgnoreCase));
             _data.Recent.Insert(0, normalized);
             if (_data.Recent.Count > MaxHistoryEntries)
             {
+                for (int i = MaxHistoryEntries; i < _data.Recent.Count; i++)
+                    _queryWrites.Remove(_data.Recent[i]);
                 _data.Recent.RemoveRange(MaxHistoryEntries, _data.Recent.Count - MaxHistoryEntries);
             }
 
@@ -166,7 +178,9 @@ public sealed partial class SearchHistoryService
     /// treated as usage; this keeps the empty state free of downloads and cache churn.
     /// Clipboard items are excluded so copied secrets or transient text never leak into search-history.json.
     /// </summary>
-    public void RecordResult(SearchResultItem? item)
+    public void RecordResult(SearchResultItem? item) => RecordResult(item, null);
+
+    internal void RecordResult(SearchResultItem? item, HistoryWrite? generation)
     {
         if (item is null ||
             item.Kind is SearchResultKind.Action or
@@ -178,65 +192,35 @@ public sealed partial class SearchHistoryService
         }
 
         var stored = PersistedResult.From(item);
-        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        stored.LastUsedUtcTicks = DateTimeOffset.UtcNow.UtcTicks;
         lock (_gate)
         {
-            int existingIndex = _data.RecentResults.FindIndex(existing =>
-                string.Equals(existing.Identity, stored.Identity, StringComparison.OrdinalIgnoreCase));
-            int nextUseCount = 1;
-            if (existingIndex >= 0)
-            {
-                nextUseCount = Math.Min(10_000, Math.Max(1, _data.RecentResults[existingIndex].UseCount) + 1);
-                _data.RecentResults.RemoveAt(existingIndex);
-            }
-
-            stored.UseCount = nextUseCount;
-            stored.LastUsedUtcTicks = nowTicks;
-            _data.RecentResults.Insert(0, stored);
-            if (_data.RecentResults.Count > MaxFrecencyPoolEntries)
-            {
-                _data.RecentResults.RemoveRange(
-                    MaxFrecencyPoolEntries,
-                    _data.RecentResults.Count - MaxFrecencyPoolEntries);
-            }
-
-            RebuildFrecencySnapshotUnderGate();
+            stored.Order = ++_confirmationOrder;
+            if (!ApplyConfirmation(generation ?? _historyWrite, d => d.Result(stored.Identity),
+                    () => AddResult(stored))) return;
         }
 
         Save();
         HistoryChanged?.Invoke();
     }
 
-    /// <summary>
-    /// Removes one query from recent history while preserving pinned favorites and
-    /// recently-opened result cards.
-    /// </summary>
-    public bool RemoveRecentQuery(string? query)
+    private void AddResult(PersistedResult stored)
     {
-        if (string.IsNullOrWhiteSpace(query))
+        var list = _data.RecentResults;
+        int index = list.FindIndex(existing =>
+            string.Equals(existing.Identity, stored.Identity, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0)
         {
-            return false;
+            stored.UseCount = Math.Clamp(list[index].UseCount, 1, 9_999) + 1;
+            list.RemoveAt(index);
         }
-
-        bool changed = false;
-        lock (_gate)
-        {
-            _choiceGeneration++;
-            if (KeywordFor(query) is { } keyword)
-                changed = _data.ApplicationChoices.RemoveAll(c => c.Keyword == keyword) > 0;
-            changed |= _data.Recent.RemoveAll(
-                existing => string.Equals(existing, query.Trim(), StringComparison.OrdinalIgnoreCase)) > 0;
-        }
-
-        if (!changed)
-        {
-            return false;
-        }
-
-        Save();
-        RecentQueriesChanged?.Invoke();
-        HistoryChanged?.Invoke();
-        return true;
+        // A confirmation replayed after disk I/O must not move an earlier
+        // open ahead of an unrelated file confirmed while the write ran.
+        int position = list.FindIndex(r => r.Order < stored.Order);
+        list.Insert(position < 0 ? list.Count : position, stored);
+        if (list.Count > MaxFrecencyPoolEntries)
+            list.RemoveRange(MaxFrecencyPoolEntries, list.Count - MaxFrecencyPoolEntries);
+        RebuildFrecencySnapshotUnderGate();
     }
 
     /// <summary>
@@ -258,11 +242,13 @@ public sealed partial class SearchHistoryService
             if (existing >= 0)
             {
                 _data.Favorites.RemoveAt(existing);
+                _favoriteWrites.Remove(normalized);
                 isFavorite = false;
             }
             else
             {
                 _data.Favorites.Insert(0, normalized);
+                _favoriteWrites[normalized] = _historyWrite.Version;
                 isFavorite = true;
             }
         }
@@ -285,42 +271,6 @@ public sealed partial class SearchHistoryService
             return _data.Favorites.Any(
                 q => string.Equals(q, normalized, StringComparison.OrdinalIgnoreCase));
         }
-    }
-
-    /// <summary>
-    /// Clears all recent search history (pinned favorites are preserved) and persists.
-    /// </summary>
-    public void ClearRecentHistory()
-    {
-        Session.Clear();
-        lock (_gate)
-        {
-            _choiceGeneration++;
-            _data.ApplicationChoices.Clear();
-            _data.Recent.Clear();
-        }
-
-        Save();
-        RecentQueriesChanged?.Invoke();
-        HistoryChanged?.Invoke();
-    }
-
-    public void ClearAllHistory()
-    {
-        Session.Clear();
-        lock (_gate)
-        {
-            _choiceGeneration++;
-            _data.ApplicationChoices.Clear();
-            _data.Recent.Clear();
-            _data.Favorites.Clear();
-            _data.RecentResults.Clear();
-            _frecencySnapshot = EmptyFrecencySnapshot;
-        }
-
-        Save();
-        RecentQueriesChanged?.Invoke();
-        HistoryChanged?.Invoke();
     }
 
     private void RebuildFrecencySnapshotUnderGate()
@@ -536,6 +486,7 @@ public sealed partial class SearchHistoryService
         public string? QuickCaptureItemId { get; set; }
         public string? CustomWidgetId { get; set; }
         public string? CustomWidgetItemId { get; set; }
+        internal long Order { get; set; }
         public int UseCount { get; set; } = 1;
         public long LastUsedUtcTicks { get; set; }
 
@@ -555,7 +506,9 @@ public sealed partial class SearchHistoryService
             CustomWidgetItemId = item.CustomWidgetItemId
         };
 
-        public SearchRecommendationItem ToRecommendation() => new()
+        // Records are replaced, never mutated, on the next launch.
+        private SearchRecommendationItem? _row;
+        public SearchRecommendationItem ToRecommendation() => _row ??= new()
         {
             Kind = Kind,
             Title = Title,
@@ -576,7 +529,11 @@ public sealed partial class SearchHistoryService
         PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
         WriteIndented = true)]
     [JsonSerializable(typeof(PersistedData), TypeInfoPropertyName = "PersistedData")]
+    [JsonSerializable(typeof(string[]), TypeInfoPropertyName = "PinFingerprints")]
     private sealed partial class SearchHistoryJsonContext : JsonSerializerContext
     {
     }
+
+    internal static System.Text.Json.Serialization.Metadata.JsonTypeInfo<string[]> PinFingerprints =>
+        SearchHistoryJsonContext.Default.PinFingerprints;
 }

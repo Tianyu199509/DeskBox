@@ -31,14 +31,14 @@ public sealed class FileItemMultiDragTests
     {
         Assert.Equal(
             expected,
-            FileItemDragPackage.ResolveDragOutPreferredOperation(action));
+            FileItemDragPackage.ResolveDragOutPreferredOperation(action, isWindows11OrLater: true));
     }
 
     [Theory]
     // Win11 FollowWindows advertises Copy|Move (0x3 != 0x7) with RequestedOperation=None
     // so WinUI 3 C++ CUIElement::OnDragStarting never hits the 0x7 unset-sentinel trap,
     // while Win10 FollowWindows (Decision A1) collapses to single-bit silent Copy
-    // (zero #32768 menu and 100% source safety in WeChat/browsers).
+    // to avoid a multi-effect menu or a rejected zero-effect handoff.
     [InlineData(SettingsService.ManagedDragOutActionFollowWindows, true,
         DataPackageOperation.Copy | DataPackageOperation.Move)]
     [InlineData("Nonsense", true,
@@ -99,7 +99,10 @@ public sealed class FileItemMultiDragTests
                     isWindows11OrLater: false));
             Assert.Equal(
                 DataPackageOperation.None,
-                FileItemDragPackage.ResolveDragOutPreferredOperation(action));
+                FileItemDragPackage.ResolveDragOutPreferredOperation(action, isWindows11OrLater: true));
+            Assert.Equal(
+                DataPackageOperation.Copy,
+                FileItemDragPackage.ResolveDragOutPreferredOperation(action, isWindows11OrLater: false));
         }
 
         DataPackageOperation win11CopyDefault =
@@ -336,6 +339,49 @@ public sealed class FileItemMultiDragTests
             DeskBoxDragData.GetFileAssociationOperation(
                 new DataPackage().GetView(),
                 DataPackageOperation.Move));
+    }
+
+    [Theory]
+    [InlineData(DataPackageOperation.Move, DataPackageOperation.Copy, false)]
+    [InlineData(DataPackageOperation.Move, DataPackageOperation.Move, true)]
+    [InlineData(DataPackageOperation.Move, DataPackageOperation.Copy | DataPackageOperation.Move, false)]
+    [InlineData(DataPackageOperation.Copy, DataPackageOperation.Move, false)]
+    [InlineData(DataPackageOperation.Copy, DataPackageOperation.Copy, true)]
+    [InlineData(DataPackageOperation.Copy, DataPackageOperation.Copy | DataPackageOperation.Move, true)]
+    [InlineData(DataPackageOperation.Link, DataPackageOperation.Copy, false)]
+    [InlineData(DataPackageOperation.Link, DataPackageOperation.Move, false)]
+    [InlineData(DataPackageOperation.Link, DataPackageOperation.Link, true)]
+    [InlineData(DataPackageOperation.None, DataPackageOperation.Copy, false)]
+    public void InternalFileHover_GlyphMustAgreeWithTheIntendedAction(
+        DataPackageOperation intended,
+        DataPackageOperation offered,
+        bool visible)
+    {
+        var package = new DataPackage();
+        package.Properties[DeskBoxDragData.InternalFileDragTokenProperty] =
+            DeskBoxDragData.InternalFileDragToken;
+        package.Properties[DeskBoxDragData.SourcePathsProperty] =
+            new[] { @"E:\DeskBox\one.txt" };
+        DataPackageView view = package.GetView();
+        DataPackageOperation transport =
+            DeskBoxDragData.ResolveFileDragFeedbackOperation(view, intended, offered);
+
+        Assert.Equal(visible, DeskBoxDragData.ShouldShowFileDragGlyph(intended, transport));
+        Assert.True(transport == DataPackageOperation.None || offered.HasFlag(transport));
+        if (intended != DataPackageOperation.None && offered.HasFlag(DataPackageOperation.Copy))
+        {
+            Assert.Equal(DataPackageOperation.Copy, transport);
+        }
+    }
+
+    [Theory]
+    [InlineData(DataPackageOperation.Move)]
+    [InlineData(DataPackageOperation.Copy)]
+    [InlineData(DataPackageOperation.Link)]
+    public void OpeningOrOrganizing_DoesNotSuggestAFileTransfer(DataPackageOperation offered)
+    {
+        Assert.False(DeskBoxDragData.ShouldShowFileDragGlyph(offered, offered, fileTransfer: false));
+        Assert.False(DeskBoxDragData.ShouldShowFileDragGlyph(offered, DataPackageOperation.None));
     }
 
     [Fact]

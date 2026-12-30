@@ -7,42 +7,6 @@ using DeskBox.Services.DragDrop;
 namespace DeskBox.Helpers;
 
 /// <summary>
-/// Complete intent information captured at the native OLE Drop boundary.
-/// The legacy <see cref="NativeDropTarget.DropEvent"/> remains available for
-/// consumers that only need copy/move, while this event preserves modifier
-/// state for asynchronous imports.
-/// </summary>
-public sealed record NativeDropIntentEventArgs(
-    IReadOnlyList<string> Paths,
-    int ScreenX,
-    int ScreenY,
-    bool ContainsTemporaryFiles,
-    bool CopyRequested,
-    bool ShortcutRequested,
-    bool RightButtonDrag,
-    uint FeedbackEffect,
-    uint KeyState,
-    uint AllowedEffects,
-    long GestureId = 0,
-    IReadOnlyList<DroppedItemOriginKind>? ItemOrigins = null,
-    int MaterializationSkippedCount = 0);
-
-/// <summary>
-/// Everything a shortcut-launch consumer needs to delegate a drop to the
-/// Shell's own drop target. Raised synchronously inside the OLE Drop callback
-/// while the source data object pointer is still valid.
-/// </summary>
-internal sealed record NativeDropLaunchRequest(
-    IReadOnlyList<string> Paths,
-    nint DataObject,
-    uint KeyState,
-    int ScreenX,
-    int ScreenY,
-    uint AllowedEffects,
-    bool RightButtonDrag,
-    bool ContainsTemporaryFiles);
-
-/// <summary>
 /// COM IDropTarget implementation that bridges native OLE drag-drop to .NET events.
 /// Replaces the legacy WM_DROPFILES approach, providing real-time drag-over feedback.
 /// </summary>
@@ -187,7 +151,11 @@ public sealed partial class NativeDropTarget : IDisposable
     private NativeDropDescriptionText? _lastDropDescriptionText;
     private bool _shellVisualActive;
     private bool _shellVisualShown;
-    private bool _registered;
+    // A successful RegisterDragDrop owns one OLE initialization on this STA.
+    // Keep a distinct token for each registration so a delayed release cannot
+    // revoke a newer registration for the same window.
+    private sealed record Registration(uint ThreadId, Microsoft.UI.Dispatching.DispatcherQueue? Owner);
+    private volatile Registration? _registration;
     private bool _blockedByExistingRegistration;
     private volatile bool _disposed;
     private bool _rightButtonDragActive;
@@ -372,9 +340,9 @@ public sealed partial class NativeDropTarget : IDisposable
 
     internal bool HasActiveShellDragWindow { get; private set; }
 
-    internal bool IsRegistered => _registered;
+    internal bool IsRegistered => _registration is not null;
 
-    internal bool IsRegistrationResolved => _registered || _blockedByExistingRegistration;
+    internal bool IsRegistrationResolved => IsRegistered || _blockedByExistingRegistration;
 
     /// <summary>
     /// When true, a <c>DRAGDROP_E_ALREADYREGISTERED</c> collision revokes the
@@ -425,23 +393,35 @@ public sealed partial class NativeDropTarget : IDisposable
     public void Register()
     {
         bool replaceExisting = ReplaceExistingRegistration;
-        if (_registered || (_blockedByExistingRegistration && !replaceExisting))
+        if (_disposed || IsRegistered || (_blockedByExistingRegistration && !replaceExisting))
         {
             return;
         }
 
+        uint threadId = Win32Helper.GetCurrentThreadId();
+        if (_hwnd == 0 || Win32Helper.GetWindowThreadProcessId(_hwnd, out uint pid) != threadId ||
+            pid != (uint)Environment.ProcessId)
+        {
+            return;
+        }
+
+        bool releaseOnFailure = false;
         try
         {
-            // Ensure OLE is initialized on the HWND's owning UI STA thread
-            // rather than in the static constructor (which can run on an MTA worker).
-            _ = OleDropTargetNativeMethods.OleInitialize(IntPtr.Zero);
+            // Both S_OK and S_FALSE require OleUninitialize. A failed
+            // initialization must neither register nor decrement the STA.
+            Marshal.ThrowExceptionForHR(OleDropTargetNativeMethods.OleInitialize(0));
+            releaseOnFailure = true;
+            var dispatcher = App.UiDispatcherQueue;
+            var registration = new Registration(threadId, dispatcher?.HasThreadAccess == true ? dispatcher : null);
             if (NativeDropTargetComInterop.TryRegister(
                     _hwnd,
                     _comObject,
                     replaceExisting,
                     out bool alreadyRegistered))
             {
-                _registered = true;
+                _registration = registration;
+                releaseOnFailure = false;
                 _blockedByExistingRegistration = false;
                 App.Log(
                     $"[DropTarget] Registered IDropTarget for hwnd=0x{_hwnd.ToInt64():X} " +
@@ -459,28 +439,81 @@ public sealed partial class NativeDropTarget : IDisposable
         {
             App.Log($"[DropTarget] RegisterDragDrop failed: {ex.Message}");
         }
+        finally
+        {
+            if (releaseOnFailure)
+            {
+                OleDropTargetNativeMethods.OleUninitialize();
+            }
+        }
+    }
+
+    private bool DeferToRegistrationThread(bool dispose)
+    {
+        Registration? token = _registration;
+        if (token is null || token.ThreadId == Win32Helper.GetCurrentThreadId())
+        {
+            return false;
+        }
+
+        // Never revoke or release COM references on another apartment.
+        void ReleaseIfCurrent()
+        {
+            if (ReferenceEquals(_registration, token))
+            {
+                if (dispose)
+                {
+                    Dispose();
+                }
+                else
+                {
+                    Unregister();
+                }
+            }
+        }
+        if (token.Owner?.TryEnqueue(ReleaseIfCurrent) != true)
+        {
+            App.Log("[DropTarget] Registration owner unavailable for cleanup.");
+        }
+        return true;
     }
 
     public void Unregister()
     {
-        EndNativeDragVisual();
-        if (!_registered)
+        if (DeferToRegistrationThread(dispose: false))
         {
             return;
         }
 
+        EndNativeDragVisual();
+        if (!IsRegistered)
+        {
+            return;
+        }
+
+        _registration = null;
         try
         {
             NativeDropTargetComInterop.Revoke(_hwnd);
         }
-        catch
+        catch (Exception ex)
         {
+            App.LogVerbose($"[DropTarget] RevokeDragDrop hr=0x{ex.HResult:X8}");
         }
-        _registered = false;
+        finally
+        {
+            // The window may already have been destroyed and revoked by OLE.
+            OleDropTargetNativeMethods.OleUninitialize();
+        }
     }
 
     public void Dispose()
     {
+        if (DeferToRegistrationThread(dispose: true))
+        {
+            return;
+        }
+
         _disposed = true;
         Unregister();
         ResetDragDataState();
@@ -1877,32 +1910,41 @@ public sealed partial class NativeDropTarget : IDisposable
         // materialization window unchanged: a newer gesture may have replaced
         // it, and stamping consumption windows from THIS drop's completion
         // would swallow the newer gesture's release.
-        if (!shellApplicationDrop &&
-            launchTargetPathAtDrop is not null &&
-            LaunchTargetPathProbe?.Invoke() == launchTargetPathAtDrop &&
-            LaunchDropHandler is { } launchHandler &&
-            !rightButtonDrag)
+        if (!shellApplicationDrop && launchTargetPathAtDrop is not null && !rightButtonDrag)
         {
-            ShellDropLaunchResult launch = launchHandler(new NativeDropLaunchRequest(
-                extractedPaths,
-                DataObject: 0,
-                keyState,
-                dropX,
-                dropY,
-                allowedEffects,
-                RightButtonDrag: false,
-                ContainsTemporaryFiles: containsTemporaryFiles));
-            if (launch.Consumed || launch.Handled)
+            // Launch intent owns this drop even if the target disappeared.
+            // Never fall through to a directory import after the wait.
+            bool transferred = false;
+            try
             {
-                if (!launch.Handled && containsTemporaryFiles)
+                if (materializationSkippedCount == 0 && (feedbackEffect & 7) != 0 &&
+                    TransferIntentEngine.LaunchEffect(allowedEffects) != NativeDropEffectPolicy.None &&
+                    string.Equals(LaunchTargetPathProbe?.Invoke(), launchTargetPathAtDrop,
+                        StringComparison.OrdinalIgnoreCase) && LaunchDropHandler is { } launchHandler)
+                {
+                    var launch = launchHandler(new NativeDropLaunchRequest(
+                        extractedPaths, DataObject: 0, keyState, dropX, dropY, allowedEffects,
+                        RightButtonDrag: false, ContainsTemporaryFiles: containsTemporaryFiles)
+                        { ExpectedTargetPath = launchTargetPathAtDrop });
+                    transferred = launch.Handled;
+                    if (launch.Consumed || launch.Handled) return;
+                }
+                ZeroResultDropBlocked?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[DropTarget] Deferred application drop refused: {ex.GetType().Name}");
+            }
+            finally
+            {
+                if (!transferred && containsTemporaryFiles)
                 {
                     IReadOnlyList<string> unlaunchedPaths = extractedPaths;
                     _ = Task.Run(() => NativeDropMaterializationWorker
                         .CleanupVirtualDropDirectories(unlaunchedPaths));
                 }
-
-                return;
             }
+            return;
         }
 
         if (IsImportBusy())

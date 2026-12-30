@@ -113,7 +113,12 @@ public static class DeskBoxDragData
         dataPackage.Properties[ContentDragTokenProperty] = token;
     }
 
-    public static IReadOnlyList<QuickCaptureItem>? TryGetQuickCaptureDragItems(DataPackageView dataView)
+    public static IReadOnlyList<QuickCaptureItem>? TryGetQuickCaptureDragItems(DataPackageView dataView) =>
+        GetQuickCaptureDropPayload(dataView) is { Count: > 0 } items ? items : null;
+
+    // null means a different drag type. An empty list identifies an expired
+    // note drag whose plain-text or file representation has no source IDs.
+    internal static IReadOnlyList<QuickCaptureItem>? GetQuickCaptureDropPayload(DataPackageView dataView)
     {
         if (dataView is null ||
             !dataView.Properties.TryGetValue(ContentDragTokenProperty, out object? rawToken) ||
@@ -128,7 +133,7 @@ public static class DeskBoxDragData
             if (!string.Equals(s_activeQuickCaptureDragToken, token, StringComparison.Ordinal) ||
                 DateTimeOffset.UtcNow - s_activeQuickCaptureDragCreatedAt > s_contentDragTtl)
             {
-                return null;
+                return [];
             }
 
             return s_activeQuickCaptureDragItems;
@@ -494,6 +499,17 @@ public static class DeskBoxDragData
                         : DataPackageOperation.Copy
             : operation;
 
+    // The WinUI glyph follows AcceptedOperation. An in-app transfer can
+    // deliberately acknowledge Copy while moving the file (or vice versa on
+    // Win10). Keep routing and completion independent of what the user sees.
+    internal static bool ShouldShowFileDragGlyph(
+        DataPackageOperation intended,
+        DataPackageOperation feedback,
+        bool fileTransfer = true) =>
+        fileTransfer &&
+        intended is DataPackageOperation.Copy or DataPackageOperation.Move or DataPackageOperation.Link &&
+        intended == feedback;
+
     // Drop completion must never report Move for an internal DeskBox file drag
     // (which could trigger OLE source deletion on StorageItems fallback), while
     // still preserving Link when the source offered Link without Copy (such as
@@ -583,124 +599,14 @@ public static class DeskBoxDragData
                 bool hasShellIdList = dataView.AvailableFormats.Any(static format =>
                     format.Contains("Shell IDList Array", StringComparison.OrdinalIgnoreCase));
                 IReadOnlyList<IStorageItem> storageItems = await dataView.GetStorageItemsAsync();
-                long remainingBudgetBytes = MaxMaterializedBytes;
-                foreach (IStorageItem storageItem in storageItems)
-                {
-                    if (storageItem is StorageFolder storageFolder &&
-                        !string.IsNullOrWhiteSpace(storageFolder.Path) &&
-                        Directory.Exists(storageFolder.Path))
-                    {
-                        string fullFolderPath = Path.GetFullPath(storageFolder.Path);
-                        if (DropStagingFileOps.IsExternalTransientTempDropPath(fullFolderPath, hasShellIdList))
-                        {
-                            temporaryDirectory ??= CreateTemporaryDropDirectory();
-                            try
-                            {
-                                long itemBytes = 0;
-                                string stagedFolderPath = DropStagingFileOps.StagePathIntoDirectory(
-                                    fullFolderPath,
-                                    temporaryDirectory,
-                                    ref itemBytes,
-                                    remainingBudgetBytes);
-                                remainingBudgetBytes = Math.Max(0, remainingBudgetBytes - itemBytes);
-                                files.Add(new DroppedFilePath(
-                                    stagedFolderPath,
-                                    storageFolder.Name,
-                                    ForceManagedCopy: true,
-                                    DroppedItemOriginKind.TransientArchiveOrCache));
-                            }
-                            catch (IOException ex)
-                            {
-                                App.Log($"[DragDrop] Skipped staging transient folder '{fullFolderPath}': {ex.Message}");
-                                skippedCount++;
-                            }
-                            continue;
-                        }
-
-                        files.Add(new DroppedFilePath(
-                            fullFolderPath,
-                            storageFolder.Name,
-                            ForceManagedCopy: false,
-                            DroppedItemOriginKind.RealFileSystemPath));
-                        continue;
-                    }
-
-                    if (storageItem is not StorageFile storageFile)
-                    {
-                        skippedCount++;
-                        continue;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(storageFile.Path) && File.Exists(storageFile.Path))
-                    {
-                        string fullFilePath = Path.GetFullPath(storageFile.Path);
-                        if (DropStagingFileOps.IsExternalTransientTempDropPath(fullFilePath, hasShellIdList))
-                        {
-                            temporaryDirectory ??= CreateTemporaryDropDirectory();
-                            try
-                            {
-                                long itemBytes = 0;
-                                string stagedFilePath = DropStagingFileOps.StagePathIntoDirectory(
-                                    fullFilePath,
-                                    temporaryDirectory,
-                                    ref itemBytes,
-                                    remainingBudgetBytes);
-                                remainingBudgetBytes = Math.Max(0, remainingBudgetBytes - itemBytes);
-                                files.Add(new DroppedFilePath(
-                                    stagedFilePath,
-                                    storageFile.Name,
-                                    ForceManagedCopy: true,
-                                    DroppedItemOriginKind.TransientArchiveOrCache));
-                            }
-                            catch (IOException ex)
-                            {
-                                App.Log($"[DragDrop] Skipped staging transient file '{fullFilePath}': {ex.Message}");
-                                skippedCount++;
-                            }
-                            continue;
-                        }
-
-                        files.Add(new DroppedFilePath(
-                            fullFilePath,
-                            storageFile.Name,
-                            ForceManagedCopy: false,
-                            DroppedItemOriginKind.RealFileSystemPath));
-                        continue;
-                    }
-
-                    temporaryDirectory ??= CreateTemporaryDropDirectory();
-                    (string? materializedPath, remainingBudgetBytes, bool budgetExceeded) =
-                        await MaterializeStorageFileWithBudgetAsync(
-                            storageFile,
-                            temporaryDirectory,
-                            remainingBudgetBytes);
-                    if (budgetExceeded)
-                    {
-                        App.Log(
-                            $"[DragDrop] Aborted virtual drop batch: payload exceeded {MaxMaterializedBytes}-byte budget.");
-                        files.Clear();
-                        DropStagingFileOps.CleanupVirtualDropBatchDirectory(temporaryDirectory);
-                        temporaryDirectory = null;
-                        skippedCount = Math.Max(1, storageItems.Count);
-                        return new DroppedFileBatch(files, temporaryDirectory: null, skippedCount);
-                    }
-
-                    if (materializedPath is null)
-                    {
-                        skippedCount++;
-                        continue;
-                    }
-
-                    files.Add(new DroppedFilePath(
-                        materializedPath,
-                        Path.GetFileName(materializedPath),
-                        ForceManagedCopy: true,
-                        DroppedItemOriginKind.MaterializedVirtualStream));
-                }
+                // A concrete selection must survive as a unit. Empty advertised
+                // formats can still fall back to a bitmap or an InternetShortcut.
+                if (storageItems.Count != 0)
+                    return await ReadStorageSelectionAsync(storageItems, hasShellIdList);
             }
             catch (Exception ex)
             {
-                App.Log($"[DragDrop] Failed to read dropped storage items: {ex.Message}");
+                App.Log($"[DragDrop] Failed to read dropped storage items hr=0x{ex.HResult:X8}");
             }
         }
 
@@ -723,7 +629,7 @@ public static class DeskBoxDragData
             catch (Exception ex)
             {
                 skippedCount++;
-                App.Log($"[DragDrop] Failed to read dropped bitmap: {ex.Message}");
+                App.Log($"[DragDrop] Failed to read dropped bitmap hr=0x{ex.HResult:X8}");
             }
         }
 
@@ -755,7 +661,118 @@ public static class DeskBoxDragData
             }
         }
 
+        if (files.Count > 0 && !await Task.Run(() => FileTransferSources.TryBind(files)).ConfigureAwait(false))
+            return new DroppedFileBatch([], temporaryDirectory, skippedCount + files.Count);
         return new DroppedFileBatch(files, temporaryDirectory, skippedCount);
+    }
+
+    private readonly record struct StorageDropPath(string Path, string Name, bool IsFolder);
+
+    // The WinRT collection and virtual streams stay with the receiving
+    // apartment. Only path and name strings go to the filesystem worker.
+    private static async Task<DroppedFileBatch> ReadStorageSelectionAsync(
+        IReadOnlyList<IStorageItem> storageItems, bool hasShellIdList)
+    {
+        int count = storageItems.Count;
+        string? directory = null;
+        try
+        {
+            var input = new StorageDropPath[count];
+            var streamSources = new StorageFile?[count];
+            for (int i = 0; i < count; i++)
+            {
+                IStorageItem item = storageItems[i];
+                if (item is not StorageFile and not StorageFolder)
+                    return new DroppedFileBatch([], null, count);
+                input[i] = new(item.Path, item.Name, item is StorageFolder);
+                streamSources[i] = item as StorageFile;
+            }
+
+            var prepared = await Task.Run(() => PrepareStoragePaths(input, hasShellIdList));
+            directory = prepared.Directory;
+            long remaining = prepared.Remaining;
+            var files = new List<DroppedFilePath>(count);
+            for (int i = 0; i < count; i++)
+            {
+                if (prepared.Files[i] is { } file)
+                {
+                    files.Add(file);
+                    continue;
+                }
+
+                // An item without a usable filesystem path may still be
+                // provided as a stream. Never use it as a move source.
+                if (streamSources[i] is not StorageFile stream || directory is null)
+                    return new DroppedFileBatch([], directory, count);
+
+                (string? path, remaining, bool exceeded) =
+                    await MaterializeStorageFileWithBudgetAsync(stream, directory, remaining);
+                if (exceeded || path is null)
+                    return new DroppedFileBatch([], directory, count);
+
+                files.Add(new DroppedFilePath(path, Path.GetFileName(path),
+                    ForceManagedCopy: true, DroppedItemOriginKind.MaterializedVirtualStream));
+            }
+
+            if (directory is not null &&
+                !await Task.Run(() => FileTransferSources.TryBind(files)).ConfigureAwait(false))
+                return new DroppedFileBatch([], directory, count);
+
+            return new DroppedFileBatch(files, directory, 0);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[DragDrop] Storage selection unavailable count={count} hr=0x{ex.HResult:X8}");
+            return new DroppedFileBatch([], directory, count);
+        }
+    }
+
+    private static (DroppedFilePath?[] Files, string? Directory, long Remaining) PrepareStoragePaths(
+        StorageDropPath[] input, bool hasShellIdList)
+    {
+        string? directory = null;
+        long remaining = MaxMaterializedBytes;
+        var files = new DroppedFilePath?[input.Length];
+        try
+        {
+            for (int i = 0; i < input.Length; i++)
+            {
+                var item = input[i];
+                if (!item.IsFolder && (string.IsNullOrWhiteSpace(item.Path) || !File.Exists(item.Path)))
+                {
+                    directory ??= CreateTemporaryDropDirectory();
+                    continue;
+                }
+                if (string.IsNullOrWhiteSpace(item.Path))
+                    throw new FileTransferSources.ChangedException();
+
+                string full = Path.GetFullPath(item.Path);
+                var identity = FileTransferSources.Entry.Read(full);
+                if (identity.IsDirectory != item.IsFolder)
+                    throw new FileTransferSources.ChangedException();
+
+                if (!DropStagingFileOps.IsExternalTransientTempDropPath(full, hasShellIdList))
+                {
+                    files[i] = new DroppedFilePath(full, item.Name, ForceManagedCopy: false)
+                        { OriginalSource = identity };
+                    continue;
+                }
+
+                directory ??= CreateTemporaryDropDirectory();
+                long bytes = 0;
+                string staged = DropStagingFileOps.StagePathIntoDirectory(full, directory, ref bytes, remaining);
+                identity.Verify(full, move: false);
+                remaining = Math.Max(0, remaining - bytes);
+                files[i] = new DroppedFilePath(staged, item.Name, ForceManagedCopy: true,
+                    DroppedItemOriginKind.TransientArchiveOrCache);
+            }
+            return (files, directory, remaining);
+        }
+        catch
+        {
+            DropStagingFileOps.CleanupVirtualDropBatchDirectory(directory);
+            throw;
+        }
     }
 
     internal static IEnumerable<string> GetRawInternalSourcePaths(
@@ -779,7 +796,7 @@ public static class DeskBoxDragData
 
     public static IReadOnlyList<DroppedFilePath> GetInternalDroppedFiles(
         DataPackageView dataView) =>
-        ResolveDropPaths(GetRawInternalSourcePaths(dataView).ToArray()).Files;
+        ResolveDropPaths(GetRawInternalSourcePaths(dataView).ToArray(), captureSources: false).Files;
 
     // Paths supplied as a batch are a single selection. Validate before
     // transferring anything. Virtual streams record their own materialization
@@ -787,7 +804,8 @@ public static class DeskBoxDragData
     internal static DroppedFileBatch ResolveDropPaths(
         IReadOnlyList<string> paths,
         bool containsTemporaryFiles = false,
-        IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null)
+        IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null,
+        bool captureSources = true)
     {
         var files = new List<DroppedFilePath>(paths.Count);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -812,7 +830,9 @@ public static class DeskBoxDragData
                 continue;
             }
 
-            if (!seen.Add(fullPath) || (!File.Exists(fullPath) && !Directory.Exists(fullPath)))
+            // TryBind opens each entry below. Keep the separate existence
+            // check only for preview callers which do not bind identities.
+            if (!seen.Add(fullPath) || (!captureSources && !File.Exists(fullPath) && !Directory.Exists(fullPath)))
                 continue;
 
             DroppedItemOriginKind origin = itemOrigins is not null && i < itemOrigins.Count
@@ -825,7 +845,7 @@ public static class DeskBoxDragData
         }
 
         int requested = seen.Count + invalid;
-        return files.Count == requested
+        return files.Count == requested && (!captureSources || FileTransferSources.TryBind(files))
             ? new DroppedFileBatch(files, null, 0)
             : new DroppedFileBatch([], null, requested);
     }
@@ -847,7 +867,7 @@ public static class DeskBoxDragData
         }
         catch (Exception ex)
         {
-            App.Log($"[DragDrop] Failed to read DeskBox internal text: {ex.Message}");
+            App.Log($"[DragDrop] Failed to read DeskBox internal text hr=0x{ex.HResult:X8}");
         }
 
         return null;
@@ -887,7 +907,7 @@ public static class DeskBoxDragData
             }
             catch (Exception ex)
             {
-                App.Log($"[DragDrop] Failed to read dropped web link: {ex.Message}");
+                App.Log($"[DragDrop] Failed to read dropped web link hr=0x{ex.HResult:X8}");
             }
         }
 
@@ -906,7 +926,7 @@ public static class DeskBoxDragData
         }
         catch (Exception ex)
         {
-            App.Log($"[DragDrop] Failed to read dropped text: {ex.Message}");
+            App.Log($"[DragDrop] Failed to read dropped text hr=0x{ex.HResult:X8}");
             return null;
         }
     }
@@ -984,13 +1004,12 @@ public static class DeskBoxDragData
                 shortcutContent,
                 new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             ZoneIdentifierWriter.TryMarkFile(destinationPath, safeUrl);
-            App.Log(
-                $"[DragDrop] Created web InternetShortcut url='{safeUrl}' path='{destinationPath}'");
+            App.Log("[DragDrop] Created web InternetShortcut.");
             return destinationPath;
         }
         catch (Exception ex)
         {
-            App.Log($"[DragDrop] Failed to create web InternetShortcut '{safeUrl}': {ex.Message}");
+            App.Log($"[DragDrop] Failed to create web InternetShortcut: {ex.GetType().Name}");
             return null;
         }
     }
@@ -1028,14 +1047,14 @@ public static class DeskBoxDragData
                 remainingBudgetBytes);
             return (path, updatedRemaining, false);
         }
-        catch (VirtualDropBudgetExceededException ex)
+        catch (VirtualDropBudgetExceededException)
         {
-            App.Log($"[DragDrop] Virtual file '{storageFile.Name}' exceeded budget: {ex.Message}");
+            App.Log("[DragDrop] Virtual file exceeded the materialization budget.");
             return (null, 0, true);
         }
         catch (Exception ex)
         {
-            App.Log($"[DragDrop] Failed to materialize virtual file '{storageFile.Name}': {ex.Message}");
+            App.Log($"[DragDrop] Failed to materialize virtual file hr=0x{ex.HResult:X8}");
             return (null, remainingBudgetBytes, false);
         }
     }
@@ -1152,6 +1171,9 @@ public sealed record DroppedFilePath(
     bool ForceManagedCopy,
     DroppedItemOriginKind OriginKind = DroppedItemOriginKind.RealFileSystemPath)
 {
+    internal FileTransferSources.Entry? OriginalSource { get; init; }
+    internal QuickCapturePasteFile? OwnedPasteFile { get; init; }
+
     public bool IsProviderTemporary =>
         ForceManagedCopy || OriginKind != DroppedItemOriginKind.RealFileSystemPath;
 }
@@ -1159,6 +1181,7 @@ public sealed record DroppedFilePath(
 public sealed class DroppedFileBatch : IDisposable
 {
     private readonly string? _temporaryDirectory;
+    private bool _retainedForLaunch;
 
     internal DroppedFileBatch(
         IReadOnlyList<DroppedFilePath> files,
@@ -1174,9 +1197,19 @@ public sealed class DroppedFileBatch : IDisposable
 
     public int SkippedCount { get; }
 
+    internal Task RetainForLaunchAsync()
+    {
+        if (!Files.Any(static file => file.IsProviderTemporary)) return Task.CompletedTask;
+        // An external editor may not open its arguments until after the
+        // launch call returns. Use the native drop path's existing expiry.
+        _retainedForLaunch = true;
+        return Task.Run(() => DropStagingFileOps.MarkStagingBatchLaunchedRetention(
+            Files.Where(static file => file.IsProviderTemporary).Select(static file => file.Path)));
+    }
+
     public void Dispose()
     {
-        if (string.IsNullOrWhiteSpace(_temporaryDirectory) ||
+        if (_retainedForLaunch || string.IsNullOrWhiteSpace(_temporaryDirectory) ||
             !Directory.Exists(_temporaryDirectory))
         {
             return;
@@ -1188,7 +1221,7 @@ public sealed class DroppedFileBatch : IDisposable
         }
         catch (Exception ex)
         {
-            App.Log($"[DragDrop] Failed to clean temporary drop files: {ex.Message}");
+            App.Log($"[DragDrop] Failed to clean temporary drop files hr=0x{ex.HResult:X8}");
         }
     }
 }

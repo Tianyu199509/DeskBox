@@ -854,7 +854,7 @@ public sealed class FileSurfaceParityContractTests
             StringComparison.Ordinal);
         Assert.Contains(
             "ApplyStackFolderPreviewMode(border)",
-            itemVisuals,
+            File.ReadAllText(Path.Combine(root, "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPreview.cs")),
             StringComparison.Ordinal);
         Assert.Contains(
             "StackFolderPreviewMetricsCalculator.Calculate(",
@@ -1154,7 +1154,7 @@ public sealed class FileSurfaceParityContractTests
             stackPopover,
             StringComparison.Ordinal);
         Assert.Contains(
-            "UpdateStackPopoverScrollPolicy(_stackPopoverMembers.Length)",
+            "UpdateStackPopoverScrollPolicy(_stackPopoverMembers.Count)",
             stackPopover,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -1430,6 +1430,11 @@ public sealed class FileSurfaceParityContractTests
             "args.ItemContainer.DragStarting += Items_DragStarting;",
             source,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "HoldDragCompletionUntilRelease(args.ItemContainer)",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains("element.DropCompleted -= Items_DropCompleted;", source);
         Assert.Contains(
             "args.ItemContainer.DropCompleted += Items_DropCompleted;",
             source,

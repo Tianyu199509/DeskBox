@@ -10,6 +10,7 @@ public static partial class WidgetLayerService
         IntPtr view, IntPtr host, bool promoted, IReadOnlyList<ShowDesktopWidget> displaced)
     {
         if (displaced.Count == 0 || Volatile.Read(ref s_startupDesktopLayerAttachmentDeferred) ||
+            displaced.Any(w => !w.CanRepair || !IsVisiblePeer(w.Handle)) ||
             Win32Helper.GetAncestor(view, Win32Helper.GA_ROOT) != host ||
             Win32Helper.IsWindowTopMost(host) != promoted)
         {
@@ -22,8 +23,7 @@ public static partial class WidgetLayerService
             {
                 // An owner alone does not guarantee order. Even if Explorer
                 // refuses the attachment, still attempt nonactivating placement.
-                _ = TryAttachToDesktopIconView(widget.Handle, view,
-                    placeAtBottom: false, showWindow: false, preserveTopMost: true);
+                _ = TryAttachToDesktopIconView(widget.Handle, view, preserveTopMost: true);
             }
         }
 
@@ -36,18 +36,92 @@ public static partial class WidgetLayerService
             return;
         }
 
-        // Insert the whole displaced subset in a single transaction directly
-        // above the host, below any unaffected peers or other applications.
-        var handles = displaced.Select(w => w.Handle).ToList();
-        IntPtr previous = Win32Helper.GetWindow(host, Win32Helper.GW_HWNDPREV);
-        for (int i = 0; i < handles.Count && handles.Contains(previous); i++)
+        _ = PlaceAboveNormalDesktopHost(displaced.Select(w => w.Handle).ToList(),
+            view, host, showWindow: false, "show-desktop", attempts: 1);
+    }
+
+    // The single-window click restore and the sibling/group restore share the
+    // same boundary. A failed placement must never fall through to HWND_BOTTOM
+    // while Explorer owns the desktop (#783).
+    internal static bool RestoreDesktopIconLayer(
+        IReadOnlyList<IntPtr> handles, IntPtr view, bool showWindow, string reason, out bool moved)
+    {
+        var result = PlaceDesktopMembers(handles, view, showWindow, reason, attach: true);
+        moved = result == DesktopPlacement.Positioned;
+        return result.Settled();
+    }
+
+    internal static DesktopPlacement PlaceDesktopMembers(
+        IReadOnlyList<IntPtr> handles, IntPtr view, bool showWindow, string reason, bool attach)
+    {
+        if (handles.Count == 0) return DesktopPlacement.Unchanged;
+        if (Volatile.Read(ref s_startupDesktopLayerAttachmentDeferred))
+            return DesktopPlacement.Deferred;
+        IntPtr host = Win32Helper.GetAncestor(view, Win32Helper.GA_ROOT);
+        if (host == IntPtr.Zero || !Win32Helper.IsWindow(host)) return DesktopPlacement.HostChanged;
+        if (Win32Helper.IsWindowTopMost(host))
         {
-            previous = Win32Helper.GetWindow(previous, Win32Helper.GW_HWNDPREV);
+            // Explicit Dynamic opt-out: keep the windows detached and let
+            // Explorer minimize them. Never grant a Win+D lift here.
+            return attach ? RestorePromotedOrder(handles, host, showWindow, view)
+                : DesktopPlacement.Deferred;
         }
-        if (handles.Contains(previous) || !Win32Helper.IsWindow(host) || Win32Helper.IsWindowTopMost(host)) return;
-        IntPtr anchor = previous == IntPtr.Zero || Win32Helper.IsWindowTopMost(previous)
-            ? Win32Helper.HWND_TOP : previous;
-        _ = ApplyWindowOrderHighestToLowest(handles, anchor, "show-desktop");
+
+        bool attached = true;
+        foreach (IntPtr handle in handles)
+        {
+            if (!Win32Helper.IsWindowInCurrentProcess(handle)) return DesktopPlacement.Failed;
+            if (attach)
+                attached &= TryAttachToDesktopIconView(handle, view, preserveTopMost: false);
+            else
+            {
+                DetachFromDesktopIconLayerIfNeeded(handle);
+                if (Win32Helper.IsWindowTopMost(handle)) Win32Helper.ClearWindowTopMost(handle);
+            }
+        }
+
+        if (Win32Helper.GetAncestor(view, Win32Helper.GA_ROOT) != host ||
+            Win32Helper.IsWindowTopMost(host)) return DesktopPlacement.HostChanged;
+        if (attached && IsRestingDesktopOrder(handles, host, showWindow)) return DesktopPlacement.Unchanged;
+        bool placed = PlaceAboveNormalDesktopHost(handles, view, host, showWindow, reason);
+        if (Win32Helper.GetAncestor(view, Win32Helper.GA_ROOT) != host ||
+            Win32Helper.IsWindowTopMost(host)) return DesktopPlacement.HostChanged;
+        if (!placed || !attached || (attach && handles.Any(h =>
+                Win32Helper.GetWindowLongPtr(h, Win32Helper.GWLP_HWNDPARENT) != view)))
+            return DesktopPlacement.Failed;
+        return DesktopPlacement.Positioned;
+    }
+
+    private static bool PlaceAboveNormalDesktopHost(
+        IReadOnlyList<IntPtr> handles, IntPtr view, IntPtr host, bool showWindow, string reason, int attempts = 2)
+    {
+        // Explorer can adjust a successful positioning request. Verify the
+        // committed order and recompute the predecessor once in this turn.
+        for (int attempt = 0; attempt < attempts; attempt++)
+        {
+            if (attempt > 0 && handles.Any(h =>
+                    (!showWindow && !Win32Helper.IsWindowVisible(h)) ||
+                    MonitorAndBackdropInterop.IsIconic(h) != 0 || Win32Helper.IsWindowCloaked(h) ||
+                    App.Current?.WidgetManager?.FindWidgetWindowByHandle(h) is { IsDesktopLayerRepairBlocked: true }))
+                return false;
+            IntPtr previous = Win32Helper.GetWindow(host, Win32Helper.GW_HWNDPREV);
+            for (int i = 0; i < handles.Count && handles.Contains(previous); i++)
+            {
+                previous = Win32Helper.GetWindow(previous, Win32Helper.GW_HWNDPREV);
+            }
+            if (handles.Contains(previous) || handles.Any(h => !Win32Helper.IsWindowInCurrentProcess(h)) ||
+                Win32Helper.GetAncestor(view, Win32Helper.GA_ROOT) != host ||
+                !Win32Helper.IsWindow(host) || Win32Helper.IsWindowTopMost(host)) return false;
+            IntPtr anchor = previous == IntPtr.Zero || Win32Helper.IsWindowTopMost(previous)
+                ? Win32Helper.HWND_TOP : previous;
+            bool applied = ApplyWindowOrderHighestToLowest(handles, anchor, reason, showWindow);
+            if (Win32Helper.GetAncestor(view, Win32Helper.GA_ROOT) != host) return false;
+            if (IsRestingDesktopOrder(handles, host, showWindow)) return true;
+            App.LogVerbose(
+                $"[ZOrder] Desktop placement verification failed reason={reason} applied={applied} " +
+                $"attempt={attempt + 1} highest=0x{handles[0]:X} host=0x{host:X} anchor=0x{anchor:X}");
+        }
+        return false;
     }
 
     // A peer preference only changes overlap *inside* the current widget
@@ -55,16 +129,15 @@ public static partial class WidgetLayerService
     // One nonactivating move keeps unrelated siblings in their existing order.
     internal static bool RestoreOverlappingPeerOrder(IntPtr preferred, IReadOnlySet<IntPtr> peers)
     {
-        if (!peers.Contains(preferred) || !Win32Helper.IsWindowInCurrentProcess(preferred) ||
-            !Win32Helper.IsWindowVisible(preferred) || MonitorAndBackdropInterop.IsIconic(preferred) != 0 ||
-            Win32Helper.IsWindowCloaked(preferred) || Win32Helper.IsWindowTopMost(preferred) ||
+        if (!peers.Contains(preferred) || !IsVisiblePeer(preferred) ||
             !Win32Helper.GetWindowRect(preferred, out var bounds)) return false;
 
+        bool topMost = Win32Helper.IsWindowTopMost(preferred);
         IntPtr highest = IntPtr.Zero;
-        IntPtr previous = Win32Helper.GetWindow(preferred, Win32Helper.GW_HWNDPREV);
-        for (int i = 0; i < MaxBeddingWalkWindows && previous != IntPtr.Zero; i++)
+        foreach (var previous in WalkBeddingOrder(
+            Win32Helper.GetWindow(preferred, Win32Helper.GW_HWNDPREV), upwards: true))
         {
-            if (Win32Helper.IsWindowTopMost(previous)) break;
+            if (Win32Helper.IsWindowTopMost(previous) != topMost) break;
             if (Win32Helper.IsWindowVisible(previous) && MonitorAndBackdropInterop.IsIconic(previous) == 0 &&
                 !Win32Helper.IsWindowCloaked(previous))
             {
@@ -72,61 +145,57 @@ public static partial class WidgetLayerService
                 if (Win32Helper.GetWindowRect(previous, out var peerBounds) && RectsIntersect(bounds, peerBounds))
                     highest = previous;
             }
-            previous = Win32Helper.GetWindow(previous, Win32Helper.GW_HWNDPREV);
         }
         if (highest == IntPtr.Zero) return false;
         IntPtr anchor = Win32Helper.GetWindow(highest, Win32Helper.GW_HWNDPREV);
-        if (anchor == IntPtr.Zero || Win32Helper.IsWindowTopMost(anchor)) anchor = Win32Helper.HWND_TOP;
+        if (!IsVisiblePeer(preferred) || !IsVisiblePeer(highest) ||
+            Win32Helper.IsWindowTopMost(preferred) != topMost || Win32Helper.IsWindowTopMost(highest) != topMost)
+            return false;
+        if (anchor == IntPtr.Zero || Win32Helper.IsWindowTopMost(anchor) != topMost)
+            anchor = topMost ? Win32Helper.HWND_TOPMOST : Win32Helper.HWND_TOP;
         return Win32Helper.SetWindowPos(preferred, anchor, 0, 0, 0, 0,
             Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE |
             Win32Helper.SWP_NOOWNERZORDER);
     }
 
-    private static readonly HashSet<IntPtr> s_showDesktopLiftedWindows = [];
+    private static readonly Dictionary<IntPtr, IntPtr> s_showDesktopLiftedWindows = [];
 
-    private static IntPtr GetPromotedDesktopHost(IntPtr windowHandle)
+    internal static void RecordShowDesktopLift(IntPtr window, IntPtr owner)
     {
-        if (!ShouldAttachRestingWindowToDesktop()) return IntPtr.Zero;
-        IntPtr view = ResolveDesktopIconView(windowHandle);
-        IntPtr root = Win32Helper.GetAncestor(view, Win32Helper.GA_ROOT);
-        return root != IntPtr.Zero && Win32Helper.IsWindowTopMost(root) ? root : IntPtr.Zero;
+        lock (s_desktopLayerLock) s_showDesktopLiftedWindows[window] = owner;
     }
 
-    private static bool RestoreAboveShowDesktopHost(
-        IReadOnlyList<IntPtr> handles, IntPtr host, bool showWindow) =>
-        RestoreAboveShowDesktopHost(handles, host, showWindow, FindDesktopIconView());
-
     internal static bool RestoreAboveShowDesktopHost(
-        IReadOnlyList<IntPtr> handles, IntPtr host, bool showWindow, IntPtr desktopIconView)
+        IReadOnlyList<IntPtr> handles, IntPtr host, bool showWindow, IntPtr desktopIconView) =>
+        RestorePromotedOrder(handles, host, showWindow, desktopIconView).Settled();
+
+    private static DesktopPlacement RestorePromotedOrder(
+        IReadOnlyList<IntPtr> handles, IntPtr host, bool showWindow, IntPtr view)
     {
-        if (Volatile.Read(ref s_startupDesktopLayerAttachmentDeferred) || desktopIconView == IntPtr.Zero ||
-            Win32Helper.GetAncestor(desktopIconView, Win32Helper.GA_ROOT) != host ||
-            !Win32Helper.IsWindowTopMost(host))
+        if (Volatile.Read(ref s_startupDesktopLayerAttachmentDeferred)) return DesktopPlacement.Deferred;
+        if (view == IntPtr.Zero || Win32Helper.GetAncestor(view, Win32Helper.GA_ROOT) != host ||
+            !Win32Helper.IsWindowTopMost(host)) return DesktopPlacement.HostChanged;
+
+        var visible = handles.Where(h => showWindow || Win32Helper.IsWindowVisible(h)).ToList();
+        if (visible.Count == 0) return DesktopPlacement.Unchanged;
+        if (visible.Any(h => !Win32Helper.IsWindowInCurrentProcess(h))) return DesktopPlacement.Failed;
+        if (IsPromotedDesktopOrder(visible, host, showWindow, view)) return DesktopPlacement.Unchanged;
+
+        foreach (IntPtr handle in visible)
         {
-            return false;
+            if (!TryAttachToDesktopIconView(handle, view, preserveTopMost: true) ||
+                !PlaceAboveShowDesktopHost(handle, host, showWindow))
+                return DesktopPlacement.Failed;
         }
 
-        bool applied = true;
-        // Inserting each peer immediately before the host preserves highest-first order.
-        foreach (IntPtr handle in handles)
-        {
-            if (!showWindow && !Win32Helper.IsWindowVisible(handle))
-            {
-                continue;
-            }
-
-            applied &= TryAttachToDesktopIconView(
-                handle, desktopIconView, placeAtBottom: false, showWindow: false, preserveTopMost: true) &&
-                PlaceAboveShowDesktopHost(handle, host, showWindow);
-        }
-
-        return applied;
+        return IsPromotedDesktopOrder(visible, host, showWindow, view)
+            ? DesktopPlacement.Positioned : DesktopPlacement.Failed;
     }
 
     internal static bool PlaceAboveShowDesktopHost(
         IntPtr window, IntPtr host, bool showWindow, bool raiseAbovePeers = false)
     {
-        if (!Win32Helper.IsWindowTopMost(host) || !Win32Helper.IsWindow(window) ||
+        if (host == window || !Win32Helper.IsWindowTopMost(host) || !Win32Helper.IsWindowInCurrentProcess(window) ||
             (!showWindow && !Win32Helper.IsWindowVisible(window)))
         {
             return false;
@@ -162,11 +231,13 @@ public static partial class WidgetLayerService
             flags |= Win32Helper.SWP_SHOWWINDOW;
         }
 
-        if (!Win32Helper.SetWindowPos(window, anchor, 0, 0, 0, 0, flags))
+        if (!Win32Helper.IsWindowInCurrentProcess(window) || !Win32Helper.IsWindowTopMost(host) ||
+            !Win32Helper.SetWindowPos(window, anchor, 0, 0, 0, 0, flags))
         {
             return false;
         }
 
+        if (!Win32Helper.IsWindowInCurrentProcess(window)) return false;
         bool topMost = Win32Helper.IsWindowTopMost(window);
         // Explorer's owner rules may adjust the requested insertion point.
         bool aboveHost = topMost && Win32Helper.IsWindowTopMost(host) &&
@@ -179,10 +250,7 @@ public static partial class WidgetLayerService
                 return false;
             }
 
-            lock (s_desktopLayerLock)
-            {
-                s_showDesktopLiftedWindows.Add(window);
-            }
+            RecordShowDesktopLift(window, Win32Helper.GetWindowLongPtr(window, Win32Helper.GWLP_HWNDPARENT));
         }
 
         return aboveHost;
@@ -194,7 +262,7 @@ public static partial class WidgetLayerService
         lock (s_desktopLayerLock)
         {
             if (s_showDesktopLiftedWindows.Count == 0) return null;
-            lifted = [.. s_showDesktopLiftedWindows];
+            lifted = [.. s_showDesktopLiftedWindows.Keys];
         }
 
         foreach (IntPtr hwnd in lifted) ClearShowDesktopLift(hwnd);
@@ -207,9 +275,10 @@ public static partial class WidgetLayerService
     /// </summary>
     internal static void ClearShowDesktopLift(IntPtr windowHandle)
     {
+        IntPtr liftOwner;
         lock (s_desktopLayerLock)
         {
-            if (!s_showDesktopLiftedWindows.Remove(windowHandle))
+            if (!s_showDesktopLiftedWindows.Remove(windowHandle, out liftOwner))
             {
                 return;
             }
@@ -217,7 +286,9 @@ public static partial class WidgetLayerService
 
         if (Win32Helper.IsWindowInCurrentProcess(windowHandle) && Win32Helper.IsWindowTopMost(windowHandle))
         {
-            Win32Helper.ClearWindowTopMost(windowHandle);
+            IntPtr owner = Win32Helper.GetWindowLongPtr(windowHandle, Win32Helper.GWLP_HWNDPARENT);
+            if (owner == IntPtr.Zero || owner == liftOwner)
+                Win32Helper.ClearWindowTopMost(windowHandle);
         }
     }
 }

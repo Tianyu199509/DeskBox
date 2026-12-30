@@ -22,8 +22,6 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
     private const double AlbumArtHoverOffset = 3.0;
     private const int LyricsSingleTapExitDelayMs = 230;
     private const long LyricsDoubleTapSuppressMs = 340;
-    private const int ArtworkTransitionDurationMs =
-        WidgetMotion.SpatialMilliseconds;
     private const double MinimumResponsiveWidth = 180.0;
     private const double WideResponsiveWidth = 320.0;
     private const double MinimumResponsiveHeight = 180.0;
@@ -48,7 +46,6 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
     private bool _isInlineVolumeReadyForUserInput;
     private bool _hasInlineSystemVolumeSnapshot;
     private int _inlineVolumeOpenGeneration;
-    private int _artworkTransitionVersion;
     private const double TonearmCanvasWidth = 64.0;
     private const double TonearmCanvasHeight = 166.0;
     private const double TonearmCanvasLeft = 40.0;
@@ -270,6 +267,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         }
 
         DetachLyricsScrollViewer();
+        UpdateLyricsAction();
         ApplyAlbumArtCornerRadius();
         EnsureLyricsScrollViewerAttached();
         UpdateLyricsItemHighlighting();
@@ -417,6 +415,15 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         HideInlineVolumePanelIfLoaded();
         CloseSourceFlyout();
         ViewModel.ToggleLyricsView();
+        if (IsLyricsOverlayActive)
+        {
+            DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(this, "music-lyrics", expectTextInput: false);
+            _ = DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_isDisposed && IsLyricsOverlayActive && _isHostWindowVisible)
+                    LyricsMore?.Focus(FocusState.Programmatic);
+            });
+        }
         e.Handled = true;
     }
 
@@ -461,6 +468,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             return;
         }
 
+        if (IsInsideLyricsAction(e.OriginalSource as DependencyObject)) return;
         LrcLine? tappedLine = FindTappedLyricLine(e.OriginalSource as DependencyObject);
         if (tappedLine is null || !ViewModel.CanInteractWithProgress)
         {
@@ -489,7 +497,9 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
 
         if (ViewModel is not null && (sender as FrameworkElement)?.DataContext is LrcLine clickedLine)
         {
+            ResetLyricsBrowsing();
             await ViewModel.SeekToLyricLineAsync(clickedLine);
+            ScrollActiveLyricIntoView();
         }
     }
 
@@ -646,6 +656,10 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         SyncInlineVolumeSlidersFromViewModel();
     }
 
+    internal enum VolumeWheelRow { None, Player, System }
+    internal static VolumeWheelRow ResolveVolumeWheelRow(bool playerHit, bool systemHit) =>
+        playerHit ? VolumeWheelRow.Player : systemHit ? VolumeWheelRow.System : VolumeWheelRow.None;
+
     private async void InlineVolumePanel_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
         if (ViewModel is null || !_isInlineVolumeOpen || !_isInlineVolumeReadyForUserInput)
@@ -661,9 +675,10 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
 
         e.Handled = true;
         double step = Math.Sign(delta) * 0.02;
-        if (ViewModel.HasSessionVolume &&
-            InlineSessionVolumeSlider is not null &&
-            IsPointerPointInside(e, InlineSessionVolumeSlider))
+        var targetRow = ResolveVolumeWheelRow(
+            ViewModel.HasSessionVolume && MusicVolumeRow is not null && IsPointerPointInside(e, MusicVolumeRow),
+            _hasInlineSystemVolumeSnapshot && SystemVolumeRow is not null && IsPointerPointInside(e, SystemVolumeRow));
+        if (targetRow == VolumeWheelRow.Player)
         {
             double sessionTarget = Math.Clamp(ViewModel.SessionVolume + step, 0.0, 1.0);
             await ViewModel.SetSessionVolumeAsync(sessionTarget);
@@ -671,7 +686,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             return;
         }
 
-        if (!_hasInlineSystemVolumeSnapshot)
+        if (targetRow != VolumeWheelRow.System)
         {
             return;
         }
@@ -771,6 +786,9 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
     private void MusicWidgetContent_Loaded(object sender, RoutedEventArgs e)
     {
         _isLayoutHostReady = true;
+        _lastArtwork = ViewModel?.ThumbnailImage;
+        _lastBackdrop = ViewModel?.ArtworkBackdropStartColor;
+        _lastInline = ViewModel?.InlineLyricText ?? "";
         AttachCompositorPressureTracking();
         double width = ActualWidth > 0 ? ActualWidth : (RootGrid?.ActualWidth ?? 0);
         double height = ActualHeight > 0 ? ActualHeight : (RootGrid?.ActualHeight ?? 0);
@@ -835,7 +853,8 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         _volumeAnchorButton = null;
         InvalidateAllTextMarqueeVersions();
         ++_lyricsTapVersion;
-        ++_artworkTransitionVersion;
+        ClearMusicTransitions();
+        ResetLyricsBrowsing();
         Loaded -= MusicWidgetContent_Loaded;
         Unloaded -= MusicWidgetContent_Unloaded;
         SizeChanged -= MusicWidgetContent_SizeChanged;
@@ -895,6 +914,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
     public void OnWindowVisibilityChanged(bool visible)
     {
         _isHostWindowVisible = visible;
+        if (!visible) ResetLyricsBrowsing();
         ReconcileCompositorPressureState(resyncVisualsIfUnparked: false);
         if (visible && !_isHostCompactCollapsed)
         {
@@ -1304,9 +1324,8 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
 
     private void ApplyMinimalLayoutSizing(double width, double height)
     {
-        bool hasPlayableMedia = ViewModel?.HasPlayableMedia == true;
         MusicSpectrumMode mode = MusicSpectrumMode.SymmetricWave;
-        bool hasSpectrum = hasPlayableMedia &&
+        bool hasSpectrum = HasSpectrumContent(MinimalSpectrumBar, MinimalRadialHalo) &&
             width >= 116 &&
             AreSystemAnimationsEnabled() &&
             TryResolveSpectrumMode(
@@ -1453,7 +1472,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         }
 
         MusicSpectrumMode controlsSpectrumMode = MusicSpectrumMode.AuroraSilk;
-        bool hasControlsSpectrum = ViewModel?.HasPlayableMedia == true &&
+        bool hasControlsSpectrum = HasSpectrumContent(ControlsSpectrumBar, ControlsArtworkHalo) &&
             AreSystemAnimationsEnabled() &&
             TryResolveSpectrumMode(
                 ViewModel?.SpectrumStyle,
@@ -1704,7 +1723,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         RecordProgressHost.Height = compactHeight ? 18 : 24;
 
         MusicSpectrumMode recordSpectrumMode = MusicSpectrumMode.VinylRadialHalo;
-        bool hasRecordSpectrum = ViewModel?.HasPlayableMedia == true &&
+        bool hasRecordSpectrum = HasSpectrumContent(RecordSpectrumBar, RecordVinylHalo) &&
             width >= 132 &&
             AreSystemAnimationsEnabled() &&
             TryResolveSpectrumMode(
@@ -1880,7 +1899,8 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             ViewModel?.IsPlaying == true &&
             VinylRotationAnimationsEnabled() &&
             AreSystemAnimationsEnabled();
-        RecordVinylDisc.SetRotating(shouldRotate);
+        RecordVinylDisc.SetPlaybackRotation(shouldRotate, CanTransition && !IsLyricsOverlayActive &&
+            RecordLayout?.Visibility == Visibility.Visible && VinylRotationAnimationsEnabled());
     }
 
     private void StopRecordVinylRotation()
@@ -1970,7 +1990,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             ViewModel?.SpectrumStyle,
             SettingsService.MusicSpectrumStylePeakHoldBars,
             out horizSpectrumMode);
-        bool hasHorizSpectrum = ViewModel?.HasPlayableMedia == true &&
+        bool hasHorizSpectrum = HasSpectrumContent(RecordHorizontalSpectrumBar, RecordHorizontalVinylHalo) &&
             AreSystemAnimationsEnabled() &&
             horizSpectrumConfigured;
         bool useHorizHalo = hasHorizSpectrum && horizSpectrumMode == MusicSpectrumMode.VinylRadialHalo;
@@ -2073,7 +2093,8 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             ViewModel?.IsPlaying == true &&
             VinylRotationAnimationsEnabled() &&
             AreSystemAnimationsEnabled();
-        RecordHorizontalVinylDisc.SetRotating(shouldRotate);
+        RecordHorizontalVinylDisc.SetPlaybackRotation(shouldRotate, CanTransition && !IsLyricsOverlayActive &&
+            RecordHorizontalLayout?.Visibility == Visibility.Visible && VinylRotationAnimationsEnabled());
     }
 
     private void StopRecordHorizontalVinylRotation()
@@ -2081,88 +2102,64 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         RecordHorizontalVinylDisc?.SetRotating(false);
     }
 
+    private bool HasSpectrumContent(MusicSpectrumControl? strip, MusicSpectrumControl? halo) =>
+        ViewModel?.HasPlayableMedia == true || strip?.IsFadingOut == true || halo?.IsFadingOut == true;
+
     private void UpdateSpectrumVisuals(bool immediate = false)
     {
-        string normalizedStyle = SettingsService.NormalizeMusicSpectrumStyle(ViewModel?.SpectrumStyle);
-        bool canAnimateBase = !_isDisposed &&
+        var vm = ViewModel;
+        bool canRender = !_isDisposed &&
             !IsParkedForCompositorPressure &&
-            normalizedStyle != SettingsService.MusicSpectrumStyleOff &&
-            IsLoaded &&
-            _isHostWindowVisible &&
-            !_isHostCompactCollapsed &&
-            !IsLyricsOverlayActive &&
-            ViewModel?.HasPlayableMedia == true &&
-            ViewModel.IsPlaying &&
-            AreSystemAnimationsEnabled();
+            vm is not null && vm.SpectrumStyle != SettingsService.MusicSpectrumStyleOff &&
+            IsLoaded && ActualWidth > 0 && ActualHeight > 0 &&
+            _isHostWindowVisible && !_isHostCompactCollapsed &&
+            !IsLyricsOverlayActive && AreSystemAnimationsEnabled();
+        bool hasMedia = vm?.HasPlayableMedia == true;
+        bool isPlaying = hasMedia && vm!.IsPlaying;
 
-        string? sourceAppId = ViewModel?.SourceAppUserModelId;
-        string? sourceDisplayName = ViewModel?.RawSourceDisplayName;
-        bool enableLiveAudioCapture = ViewModel?.SpectrumLiveAudioCapture == true;
-        bool isRecord = _isRecordLayout || _isRecordHorizontalLayout;
+        void Update(MusicSpectrumControl? spectrum, bool layoutVisible)
+        {
+            if (spectrum is null) return;
+            bool visible = canRender && layoutVisible && spectrum.Visibility == Visibility.Visible;
+            // Playback loss releases loopback immediately. Only the visible surface
+            // gets to finish its motion, including when SMTC clears the session.
+            spectrum.SetIntensity(vm?.SpectrumIntensity);
+            spectrum.SetPlaybackState(
+                visible && isPlaying,
+                vm?.SourceAppUserModelId,
+                vm?.RawSourceDisplayName,
+                immediate || !visible,
+                vm?.SpectrumLiveAudioCapture == true,
+                vm?.TrackIdentity,
+                visible && !hasMedia && !immediate ? OnSpectrumFadedOut : null);
+        }
 
-        bool minimalActive = canAnimateBase && !isRecord && _isMinimalLayout &&
-            MinimalLayout?.Visibility == Visibility.Visible;
-        MinimalSpectrumBar?.SetPlaybackState(
-            minimalActive && MinimalSpectrumBar.Visibility == Visibility.Visible,
-            sourceAppId,
-            sourceDisplayName,
-            immediate || !minimalActive,
-            enableLiveAudioCapture);
-        MinimalRadialHalo?.SetPlaybackState(
-            minimalActive && MinimalRadialHalo.Visibility == Visibility.Visible,
-            sourceAppId,
-            sourceDisplayName,
-            immediate || !minimalActive,
-            enableLiveAudioCapture);
+        bool minimal = IsMinimalLayoutLoaded && MinimalLayout?.Visibility == Visibility.Visible;
+        Update(MinimalSpectrumBar, minimal);
+        Update(MinimalRadialHalo, minimal);
+        bool controls = IsStandardControlsLayoutLoaded && ContentGrid?.Visibility == Visibility.Visible;
+        Update(ControlsSpectrumBar, controls);
+        Update(ControlsArtworkHalo, controls);
+        bool vertical = IsRecordLayoutLoaded && RecordLayout?.Visibility == Visibility.Visible;
+        Update(RecordVinylHalo, vertical);
+        Update(RecordSpectrumBar, vertical);
+        bool horizontal = IsRecordHorizontalLayoutLoaded && RecordHorizontalLayout?.Visibility == Visibility.Visible;
+        Update(RecordHorizontalSpectrumBar, horizontal);
+        Update(RecordHorizontalVinylHalo, horizontal);
+        UpdateLyricPulse();
+    }
 
-        bool controlsActive = canAnimateBase && !isRecord && !_isMinimalLayout &&
-            ContentGrid?.Visibility == Visibility.Visible;
-        ControlsSpectrumBar?.SetPlaybackState(
-            controlsActive && ControlsSpectrumBar.Visibility == Visibility.Visible,
-            sourceAppId,
-            sourceDisplayName,
-            immediate || !controlsActive,
-            enableLiveAudioCapture);
-        ControlsArtworkHalo?.SetPlaybackState(
-            controlsActive && ControlsArtworkHalo.Visibility == Visibility.Visible,
-            sourceAppId,
-            sourceDisplayName,
-            immediate || !controlsActive,
-            enableLiveAudioCapture);
-
-        bool recordVertActive = canAnimateBase && _isRecordLayout &&
-            RecordLayout?.Visibility == Visibility.Visible;
-        RecordVinylHalo?.SetPlaybackState(
-            recordVertActive && RecordVinylHalo.Visibility == Visibility.Visible,
-            sourceAppId,
-            sourceDisplayName,
-            immediate || !recordVertActive,
-            enableLiveAudioCapture);
-        RecordSpectrumBar?.SetPlaybackState(
-            recordVertActive && RecordSpectrumBar.Visibility == Visibility.Visible,
-            sourceAppId,
-            sourceDisplayName,
-            immediate || !recordVertActive,
-            enableLiveAudioCapture);
-
-        bool recordHorizActive = canAnimateBase && _isRecordHorizontalLayout &&
-            RecordHorizontalLayout?.Visibility == Visibility.Visible;
-        RecordHorizontalSpectrumBar?.SetPlaybackState(
-            recordHorizActive && RecordHorizontalSpectrumBar.Visibility == Visibility.Visible,
-            sourceAppId,
-            sourceDisplayName,
-            immediate || !recordHorizActive,
-            enableLiveAudioCapture);
-        RecordHorizontalVinylHalo?.SetPlaybackState(
-            recordHorizActive && RecordHorizontalVinylHalo.Visibility == Visibility.Visible,
-            sourceAppId,
-            sourceDisplayName,
-            immediate || !recordHorizActive,
-            enableLiveAudioCapture);
+    private void OnSpectrumFadedOut()
+    {
+        if (!_isDisposed && ViewModel?.HasPlayableMedia != true)
+        {
+            ApplyResponsiveLayout();
+        }
     }
 
     private void StopSpectrumVisuals(bool immediate = true)
     {
+        ClearMusicTransitions();
         MinimalSpectrumBar?.SetPlaybackState(false, null, null, immediate);
         MinimalRadialHalo?.SetPlaybackState(false, null, null, immediate);
         ControlsSpectrumBar?.SetPlaybackState(false, null, null, immediate);
@@ -2439,6 +2436,12 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         };
         string groupName = $"MusicPlaybackSource_{GetHashCode()}_{_sourceFlyoutGeneration}";
 
+        var smart = new RadioMenuFlyoutItem
+        {
+            Text = viewModel.Text("Music.SmartSource"), GroupName = groupName, IsChecked = viewModel.IsSmartSource
+        };
+        smart.Click += (_, _) => BeginSourceSelection(flyout, viewModel, MusicWidgetViewModel.SmartSelection);
+        flyout.Items.Add(smart);
         var followSystemItem = new RadioMenuFlyoutItem
         {
             Text = viewModel.FollowSystemSourceLabel,
@@ -2450,6 +2453,10 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         flyout.Items.Add(followSystemItem);
         flyout.Items.Add(new MenuFlyoutSeparator());
 
+        if (viewModel.PinnedApp.Length > 0 && !options.Any(o => string.Equals(
+                o.SourceAppUserModelId, viewModel.PinnedApp, StringComparison.OrdinalIgnoreCase)))
+            flyout.Items.Add(new MenuFlyoutItem { IsEnabled = false, Text = viewModel.Text("Music.WaitingSource") +
+                " · " + MusicSessionService.GetSourceDisplayName(viewModel.PinnedApp) });
         if (options.Count == 0)
         {
             flyout.Items.Add(new MenuFlyoutItem
@@ -2465,9 +2472,11 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         {
             var item = new RadioMenuFlyoutItem
             {
-                Text = option.SourceDisplayName,
+                Text = (option.PlaybackState == MusicPlaybackState.Playing ? "▶ " :
+                    option.PlaybackState == MusicPlaybackState.Paused ? "Ⅱ " : "") + option.SourceDisplayName +
+                    (string.IsNullOrWhiteSpace(option.Title) ? "" : " · " + option.Title),
                 GroupName = groupName,
-                IsChecked = string.Equals(
+                IsChecked = viewModel.PinnedApp.Length > 0 && string.Equals(
                     option.SessionId,
                     viewModel.PreferredSessionId,
                     StringComparison.Ordinal)
@@ -2705,10 +2714,12 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             InlineSessionVolumeSlider?.PointerCaptures is { Count: > 0 } ||
             InlineSystemVolumeSlider?.PointerCaptures is { Count: > 0 })
         {
+            _volumeRefreshAfterDrag = _isInlineVolumeOpen;
             return;
         }
 
-        int generation = _inlineVolumeOpenGeneration;
+        _volumeRefreshAfterDrag = false;
+        int generation = ++_inlineVolumeOpenGeneration;
         try
         {
             bool hasSystemVolume = await RefreshInlineVolumeAsync();
@@ -2721,6 +2732,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             }
 
             _hasInlineSystemVolumeSnapshot = hasSystemVolume;
+            _isInlineVolumeReadyForUserInput = true;
             if (InlineSystemVolumeSlider is not null)
             {
                 InlineSystemVolumeSlider.IsEnabled = hasSystemVolume;
@@ -2977,6 +2989,10 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         {
             _lyricsScrollViewer = viewer;
             viewer.ViewChanged += LyricsScrollViewer_ViewChanged;
+            _lyricsWheel ??= (_, _) => BeginLyricsBrowsing();
+            viewer.AddHandler(UIElement.PointerWheelChangedEvent, _lyricsWheel, true);
+            viewer.DirectManipulationStarted += LyricsManipulationStarted;
+            viewer.DirectManipulationCompleted += LyricsManipulationCompleted;
         }
 
         return viewer;
@@ -2987,6 +3003,10 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         if (_lyricsScrollViewer is { } viewer)
         {
             viewer.ViewChanged -= LyricsScrollViewer_ViewChanged;
+            if (_lyricsWheel is not null) viewer.RemoveHandler(UIElement.PointerWheelChangedEvent, _lyricsWheel);
+            viewer.DirectManipulationStarted -= LyricsManipulationStarted;
+            viewer.DirectManipulationCompleted -= LyricsManipulationCompleted;
+            ResetLyricsBrowsing();
             _lyricsScrollViewer = null;
         }
     }
@@ -3007,12 +3027,12 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
         }
 
         int activeIndex = ViewModel?.ActiveLyricIndex ?? -1;
-        int count = LyricsListView.Items.Count;
-        for (int i = 0; i < count; i++)
+        var (first, last) = RealizedLyricRange();
+        for (int i = first; i <= last; i++)
         {
             if (LyricsListView.ContainerFromIndex(i) is ListViewItem container)
             {
-                double baseOpacity = ComputeBaseLyricDistanceOpacity(i, activeIndex);
+                double baseOpacity = LyricOpacity(i, activeIndex);
                 container.Opacity = baseOpacity * ComputeViewportEdgeFactor(container, viewer);
             }
         }
@@ -3065,8 +3085,8 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
     {
         if (e.PropertyName == nameof(MusicWidgetViewModel.HasPlayableMedia) && ViewModel?.HasPlayableMedia != true)
         {
-            // Resource teardown must also run while the host is between layouts or has zero size.
-            StopSpectrumVisuals(immediate: true);
+            // Release capture before layout can collapse the outgoing strip or halo.
+            UpdateSpectrumVisuals();
         }
 
         if (e.PropertyName is nameof(MusicWidgetViewModel.SeekValue) or
@@ -3110,6 +3130,9 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             UpdateLyricsItemHighlighting();
         }
 
+        if (e.PropertyName == nameof(MusicWidgetViewModel.ArtworkBackdropStartColor)) TransitionBackdrop();
+        if (e.PropertyName == nameof(MusicWidgetViewModel.InlineLyricText)) TransitionLyric();
+        if (e.PropertyName == nameof(MusicWidgetViewModel.InlineLyricOpacity)) UpdateLyricPulse();
         if (e.PropertyName == nameof(MusicWidgetViewModel.ThumbnailImage))
         {
             QueueArtworkTransition();
@@ -3134,6 +3157,14 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             ApplyResponsiveLayout();
         }
 
+        if (e.PropertyName == nameof(MusicWidgetViewModel.SpectrumIntensity)) UpdateSpectrumVisuals();
+        if (e.PropertyName == nameof(MusicWidgetViewModel.TrackIdentity))
+        {
+            ResetLyricsBrowsing();
+            TransitionText();
+            UpdateSpectrumVisuals();
+        }
+
         if (e.PropertyName is nameof(MusicWidgetViewModel.SourceAppUserModelId) or
             nameof(MusicWidgetViewModel.SourceDisplayName) or
             nameof(MusicWidgetViewModel.SpectrumLiveAudioCapture))
@@ -3156,6 +3187,7 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
             UpdateLyricsOverlayState();
         }
 
+        if (e.PropertyName == nameof(MusicWidgetViewModel.LyricsPlaceholderText)) UpdateLyricsAction();
         if (e.PropertyName == nameof(MusicWidgetViewModel.LyricsListVisibility))
         {
             UpdateLyricsItemHighlighting();
@@ -3220,107 +3252,6 @@ public sealed partial class MusicWidgetContent : UserControl, IDisposable
                 StopAllTextMarquees();
             }
         }
-    }
-
-    private void QueueArtworkTransition()
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            _ = DispatcherQueue.TryEnqueue(QueueArtworkTransition);
-            return;
-        }
-
-        int version = ++_artworkTransitionVersion;
-        if (!_isHostWindowVisible || _isHostCompactCollapsed ||
-            ViewModel?.ThumbnailImage is null ||
-            !AreSystemAnimationsEnabled())
-        {
-            if (MinimalArtworkImage is not null)
-            {
-                ResetArtworkVisual(MinimalArtworkImage);
-            }
-
-            if (AlbumArtworkImage is not null)
-            {
-                ResetArtworkVisual(AlbumArtworkImage);
-            }
-
-            return;
-        }
-
-        if (MinimalArtworkImage is not null)
-        {
-            PrepareArtworkVisual(MinimalArtworkImage);
-        }
-
-        if (AlbumArtworkImage is not null)
-        {
-            PrepareArtworkVisual(AlbumArtworkImage);
-        }
-
-        _ = DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_isDisposed || version != _artworkTransitionVersion || ViewModel?.ThumbnailImage is null)
-            {
-                return;
-            }
-
-            if (MinimalArtworkImage is not null)
-            {
-                StartArtworkTransition(MinimalArtworkImage);
-            }
-
-            if (AlbumArtworkImage is not null)
-            {
-                StartArtworkTransition(AlbumArtworkImage);
-            }
-        });
-    }
-
-    private static void PrepareArtworkVisual(FrameworkElement image)
-    {
-        Visual visual = ElementCompositionPreview.GetElementVisual(image);
-        visual.StopAnimation("Opacity");
-        visual.StopAnimation("Scale");
-        visual.CenterPoint = new Vector3(
-            (float)(image.ActualWidth / 2),
-            (float)(image.ActualHeight / 2),
-            0);
-        visual.Opacity = 0;
-        visual.Scale = new Vector3(0.975f, 0.975f, 1);
-    }
-
-    private static void StartArtworkTransition(FrameworkElement image)
-    {
-        Visual visual = ElementCompositionPreview.GetElementVisual(image);
-        Compositor compositor = visual.Compositor;
-        CubicBezierEasingFunction easing = compositor.CreateCubicBezierEasingFunction(
-            new Vector2(0.2f, 0),
-            new Vector2(0, 1));
-
-        ScalarKeyFrameAnimation opacityAnimation = compositor.CreateScalarKeyFrameAnimation();
-        opacityAnimation.Duration = TimeSpan.FromMilliseconds(ArtworkTransitionDurationMs);
-        opacityAnimation.InsertKeyFrame(0, 0);
-        opacityAnimation.InsertKeyFrame(1, 1, easing);
-
-        Vector3KeyFrameAnimation scaleAnimation = compositor.CreateVector3KeyFrameAnimation();
-        scaleAnimation.Duration = TimeSpan.FromMilliseconds(ArtworkTransitionDurationMs);
-        scaleAnimation.InsertKeyFrame(0, new Vector3(0.975f, 0.975f, 1));
-        scaleAnimation.InsertKeyFrame(1, Vector3.One, easing);
-
-        visual.Opacity = 1;
-        visual.Scale = Vector3.One;
-        visual.StartAnimation("Opacity", opacityAnimation);
-        visual.StartAnimation("Scale", scaleAnimation);
-    }
-
-    private static void ResetArtworkVisual(FrameworkElement image)
-    {
-        Visual visual = ElementCompositionPreview.GetElementVisual(image);
-        visual.StopAnimation("Opacity");
-        visual.StopAnimation("Scale");
-        visual.Opacity = 1;
-        visual.Scale = Vector3.One;
     }
 
     private static bool AreSystemAnimationsEnabled()

@@ -31,14 +31,43 @@ public sealed class InternalArrangementProtocolContractTests
         DataPackageOperation preferred = FileItemDragPackage.ResolveDragOutPreferredOperation(
             action,
             sourcePaths: null,
-            isProtectedCopyOnly: isProtectedCopyOnly);
+            isProtectedCopyOnly: isProtectedCopyOnly,
+            isWindows11OrLater: isWindows11OrNewer);
 
+        if (!isWindows11OrNewer) Assert.Equal(allowed, preferred);
         Assert.NotEqual(winUiUnsetSentinel, allowed);
         Assert.NotEqual(DataPackageOperation.None, allowed);
         if (preferred != DataPackageOperation.None)
         {
             Assert.NotEqual(DataPackageOperation.None, allowed & preferred);
         }
+    }
+
+    [Theory]
+    [InlineData("FollowWindows", false, false, false, false, DataPackageOperation.Copy)]
+    [InlineData("unknown", false, false, false, false, DataPackageOperation.Copy)]
+    [InlineData(null, false, false, false, false, DataPackageOperation.Copy)]
+    [InlineData("Copy", false, false, false, false, DataPackageOperation.Copy)]
+    [InlineData("Move", false, false, false, false, DataPackageOperation.Move)]
+    [InlineData("Move", true, false, false, false, DataPackageOperation.Copy)]
+    [InlineData("Move", false, true, false, false, DataPackageOperation.Copy)]
+    [InlineData("Move", false, false, true, false, DataPackageOperation.Copy)]
+    [InlineData("Move", false, false, false, true, DataPackageOperation.Link)]
+    public void Win10WinUi_RequestsExactlyTheSingleAdvertisedOperation(
+        string? action, bool ctrl, bool retry, bool external, bool alias, DataPackageOperation expected)
+    {
+        string[] files = [@"C:\samples\example.exe"];
+        DataPackageOperation allowed = FileItemDragPackage.ResolveDragOutAllowedOperations(
+            action, isWindows11OrLater: false, sourcePaths: files, isProtectedCopyOnly: false,
+            appExecLinkProbe: _ => alias, controlPressed: ctrl, oneShotCopyFallback: retry,
+            isDefaultCopySpecialMedia: external);
+        DataPackageOperation requested = FileItemDragPackage.ResolveDragOutPreferredOperation(
+            action, sourcePaths: files, isProtectedCopyOnly: false, appExecLinkProbe: _ => alias,
+            controlPressed: ctrl, oneShotCopyFallback: retry, isDefaultCopySpecialMedia: external,
+            isWindows11OrLater: false);
+
+        Assert.Equal(expected, allowed);
+        Assert.Equal(expected, requested);
     }
 
     [Fact]

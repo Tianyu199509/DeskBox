@@ -354,6 +354,25 @@ public sealed class NeutralInteractionPaletteContractTests
         Assert.Equal(expected, actual);
     }
 
+    [Fact]
+    public void DesktopSearch_ResolvesDynamicBrushesInTheAttachedThemeAndRefreshesOnThemeChanges()
+    {
+        var source = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Controls/WidgetContents/SearchWidgetContent.xaml.cs"));
+        Assert.Contains("Loaded += SearchWidgetContent_Loaded;", source, StringComparison.Ordinal);
+        Assert.Contains("Loaded -= SearchWidgetContent_Loaded;", source, StringComparison.Ordinal);
+        Assert.Contains("ActualThemeChanged += SearchWidgetContent_ActualThemeChanged;", source, StringComparison.Ordinal);
+        Assert.Contains("ActualThemeChanged -= SearchWidgetContent_ActualThemeChanged;", source, StringComparison.Ordinal);
+        int resolver = source.IndexOf("private Brush ResolveThemeBrush(", StringComparison.Ordinal);
+        int scoped = source.IndexOf("NeutralInteractionBrush.ResolveThemedResource(key, this)", resolver, StringComparison.Ordinal);
+        Assert.True(scoped > resolver);
+        Assert.True(source.IndexOf("Application.Current?.Resources", resolver, StringComparison.Ordinal) > scoped);
+        Assert.Contains("!WindowsCompatibilityService.IsHighContrast", source[resolver..scoped], StringComparison.Ordinal);
+        var inline = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Controls/WidgetContents/SearchWidgetContent.Inline.cs"));
+        Assert.Contains("Style = (Style)Resources[\"InlineResultDetailStyle\"]", inline, StringComparison.Ordinal);
+    }
+
     private static string Read(string relativePath) =>
         File.ReadAllText(Path.Combine(FindRepositoryRoot(), relativePath));
 

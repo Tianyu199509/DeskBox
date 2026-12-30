@@ -4,7 +4,18 @@
   "name": "${$i18n.widgetName}",
   "description": "${$i18n.widgetDescription}",
   "icon": "🌍",
-  "version": "1.0.1",
+  "design": {
+    "accent": "indigo",
+    "corners": "soft",
+    "typography": "numeric",
+    "motion": "system"
+  },
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
+  "requiredFeatures": [
+    "clock.transitions",
+    "design"
+  ],
   "author": "DeskBox",
   "origin": "official",
   "capabilities": [
@@ -24,7 +35,7 @@
   },
   "script": {
     "entry": "logic.js",
-    "tickIntervalMs": 0
+    "tickIntervalMs": 60000
   },
   "sources": [
     {
@@ -138,7 +149,7 @@
         },
         {
           "value": "UTC",
-          "label": "UTC"
+          "label": "${$i18n.utcLabel}"
         }
       ]
     },
@@ -231,15 +242,17 @@
   "state": {
     "focusSlot": "local",
     "focusZone": "local",
-    "scrubHours": 0
+    "scrubHours": 0,
+    "meetingMinutes": 60,
+    "meetingUnix": 0
   },
   "capsule": {
-    "title": "${$settings.hourFormat == '12h' ? tz(state.focusZone, 'h:mm tt', state.scrubHours) : tz(state.focusZone, 'HH:mm', state.scrubHours)} ${state.focusSlot == 'local' ? $i18n.localShort : tzCity(state.focusZone)}",
-    "summary": "${tzCity($settings.city3)} ${tz($settings.city3, 'HH:mm', state.scrubHours)} · ${tzCity($settings.city2)} ${tz($settings.city2, 'HH:mm', state.scrubHours)}",
+    "title": "${$settings.hourFormat == '12h' ? tz(state.focusZone, 'h:mm tt') : tz(state.focusZone, 'HH:mm')} ${state.focusSlot == 'local' ? $i18n.localShort : tzCity(state.focusZone)}",
+    "summary": "${state.focusSlot == 'local' ? tzCity($settings.city3) : $i18n.localShort} ${tz(state.focusSlot == 'local' ? $settings.city3 : 'local', $settings.hourFormat == '12h' ? 'h:mm tt' : 'HH:mm')} · ${state.focusSlot == 'local' ? tzCity($settings.city2) + ' ' + tz($settings.city2, $settings.hourFormat == '12h' ? 'h:mm tt' : 'HH:mm') : tzShortDiff(state.focusZone)}",
     "glyph": "🌍",
-    "badge": "${$computed.shortUtcBadge}",
-    "badgeIsWarning": "${state.scrubHours > 0}",
-    "progress": "${tzHourFloat(state.focusZone, state.scrubHours) * 100 / 24}"
+    "badge": "${$i18n.utcLabel}${tz(state.focusZone, 'zzz')}",
+    "badgeIsWarning": false,
+    "progress": "${tzHourFloat(state.focusZone) * 100 / 24}"
   },
   "root": "main",
   "popovers": {
@@ -257,8 +270,8 @@
   "elements": {
     "main": {
       "type": "Stack",
-      "padding": "10,10,10,8",
-      "spacing": 7,
+      "padding": "9,9,9,8",
+      "spacing": 6,
       "children": [
         "hero_clock_card",
         "grid_world_cities",
@@ -267,9 +280,9 @@
     },
     "hero_clock_card": {
       "type": "Card",
-      "tone": "${tzDayPhase(state.focusZone, state.scrubHours) == 'night' ? 'subtle' : 'default'}",
-      "padding": "11,8,11,8",
-      "spacing": 5,
+      "tone": "${tzDayPhase(state.focusZone) == 'night' ? 'night' : 'day'}",
+      "padding": "10,6",
+      "spacing": 3,
       "children": [
         "hero_clock_header_grid",
         "hero_clock_body_grid"
@@ -277,11 +290,10 @@
     },
     "hero_clock_header_grid": {
       "type": "Grid",
-      "columns": "*,Auto,Auto,Auto,Auto",
+      "columns": "*,Auto,Auto,Auto",
       "columnSpacing": 4,
       "children": [
         "btn_focus_local",
-        "btn_reset_scrub_offset",
         "badge_day_work_state",
         "btn_open_meeting_planner",
         "btn_open_clock_tools"
@@ -295,7 +307,7 @@
       "variant": "subtle",
       "padding": "5,1,5,1",
       "horizontalAlignment": "left",
-      "tooltip": "${$i18n.backLocal}",
+      "tooltip": "${state.focusSlot == 'local' ? $i18n.localNow : $i18n.backLocal}",
       "onClick": [
         {
           "type": "script.run",
@@ -304,13 +316,12 @@
       ]
     },
     "btn_reset_scrub_offset": {
-      "type": "Button",
-      "column": 1,
+      "type": "IconButton",
+      "column": 2,
       "when": "${state.scrubHours > 0}",
-      "dir": "ltr",
-      "text": "+${state.scrubHours}h ↺",
+      "icon": "reset",
       "variant": "subtle",
-      "padding": "5,1,5,1",
+      "size": 24,
       "tooltip": "${$i18n.backToNow}",
       "onClick": [
         {
@@ -326,22 +337,28 @@
     },
     "badge_day_work_state": {
       "type": "Badge",
-      "column": 2,
-      "tone": "${tzWorkState(state.focusZone, $settings.workWindow, state.scrubHours) == 'work' ? 'emerald' : (tzWorkState(state.focusZone, $settings.workWindow, state.scrubHours) == 'sleep' ? 'subtle' : (tzHourFloat(state.focusZone, state.scrubHours) < 12 ? 'cyan' : 'warning'))}",
-      "text": "${(tzDayPhase(state.focusZone, state.scrubHours) == 'dawn' ? '🌅 ' : (tzDayPhase(state.focusZone, state.scrubHours) == 'day' ? '☀️ ' : (tzDayPhase(state.focusZone, state.scrubHours) == 'dusk' ? '🌆 ' : '🌙 ')))}${tzWorkState(state.focusZone, $settings.workWindow, state.scrubHours) == 'work' ? $i18n.stWork : (tzWorkState(state.focusZone, $settings.workWindow, state.scrubHours) == 'sleep' ? $i18n.stSleep : (tzHourFloat(state.focusZone, state.scrubHours) < 12 ? $i18n.stMorning : $i18n.stEvening))}"
+      "column": 1,
+      "tone": "${tzWorkState(state.focusZone, $settings.workWindow) == 'work' ? 'emerald' : (tzWorkState(state.focusZone, $settings.workWindow) == 'sleep' ? 'subtle' : (tzHourFloat(state.focusZone) < 12 ? 'cyan' : 'warning'))}",
+      "text": "${(tzDayPhase(state.focusZone) == 'dawn' ? '🌅 ' : (tzDayPhase(state.focusZone) == 'day' ? '☀️ ' : (tzDayPhase(state.focusZone) == 'dusk' ? '🌆 ' : '🌙 ')))}${tzWorkState(state.focusZone, $settings.workWindow) == 'work' ? $i18n.stWork : (tzWorkState(state.focusZone, $settings.workWindow) == 'sleep' ? $i18n.stSleep : (tzHourFloat(state.focusZone) < 12 ? $i18n.stMorning : $i18n.stEvening))}"
     },
     "btn_open_meeting_planner": {
       "type": "IconButton",
-      "column": 3,
+      "column": 2,
       "icon": "calendar",
       "size": 24,
       "variant": "subtle",
       "popover": "meetingPopover",
-      "tooltip": "${$i18n.tipMeeting}"
+      "tooltip": "${$i18n.tipMeeting}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "refreshPlanner"
+        }
+      ]
     },
     "btn_open_clock_tools": {
       "type": "IconButton",
-      "column": 4,
+      "column": 3,
       "icon": "settings",
       "size": 24,
       "variant": "subtle",
@@ -350,8 +367,8 @@
     },
     "hero_clock_body_grid": {
       "type": "Grid",
-      "columns": "74,*",
-      "columnSpacing": 12,
+      "columns": "62,*",
+      "columnSpacing": 10,
       "children": [
         "canvas_analog_dial",
         "hero_digital_clock_stack"
@@ -360,8 +377,8 @@
     "canvas_analog_dial": {
       "type": "Canvas",
       "column": 0,
-      "width": 72,
-      "height": 72,
+      "width": 62,
+      "height": 62,
       "verticalAlignment": "center",
       "viewBox": "0 0 100 100",
       "elementsSource": "${$computed.dialMarks}",
@@ -394,7 +411,7 @@
           "y2": "27",
           "cx": "50",
           "cy": "50",
-          "rotation": "${(tzHourFloat(state.focusZone, state.scrubHours) % 12) * 30}",
+          "rotation": "${(tzHourFloat(state.focusZone) % 12) * 30}",
           "stroke": "default",
           "strokeWidth": "${$settings.dialStyle == 'classic' ? 3.2 : 3.0}",
           "strokeCap": "round"
@@ -407,7 +424,7 @@
           "y2": "${$settings.dialStyle == 'classic' ? 15 : 16}",
           "cx": "50",
           "cy": "50",
-          "rotation": "${(tzHourFloat(state.focusZone, state.scrubHours) % 1) * 360}",
+          "rotation": "${(tzHourFloat(state.focusZone) % 1) * 360}",
           "stroke": "default",
           "strokeWidth": 2.0,
           "strokeCap": "round"
@@ -420,7 +437,7 @@
           "y2": "${$settings.dialStyle == 'classic' ? 12 : 13}",
           "cx": "50",
           "cy": "50",
-          "rotation": "${tz(state.focusZone, 'ss', state.scrubHours) * 6}",
+          "rotation": "${tz(state.focusZone, 'ss') * 6}",
           "stroke": "#0EA5E9",
           "strokeWidth": 1.2,
           "strokeCap": "round"
@@ -464,31 +481,36 @@
     },
     "txt_hero_time_main": {
       "type": "Text",
-      "text": "${$settings.hourFormat == '12h' ? tz(state.focusZone, 'h:mm', state.scrubHours) : tz(state.focusZone, 'HH:mm', state.scrubHours)}",
+      "text": "${$settings.hourFormat == '12h' ? tz(state.focusZone, $computed.isRtl ? 'h:mm tt' : 'h:mm') : tz(state.focusZone, $computed.isRtl ? 'HH:mm:ss' : 'HH:mm')}",
       "fontFamily": "mono",
-      "fontSize": 28,
+      "fontSize": "${$computed.isRtl ? 24 : 29}",
       "fontWeight": "bold",
-      "maxLines": 1
+      "maxLines": 1,
+      "dir": "ltr"
     },
     "txt_hero_time_seconds": {
       "type": "Text",
-      "when": "${$settings.hourFormat != '12h'}",
-      "text": ":${tz(state.focusZone, 'ss', state.scrubHours)}",
+      "when": "${$settings.hourFormat != '12h' && !$computed.isRtl}",
+      "text": ":${tz(state.focusZone, 'ss')}",
       "style": "mono",
       "color": "muted",
-      "margin": "0,0,0,4"
+      "margin": "0,0,0,3",
+      "verticalAlignment": "bottom",
+      "fontSize": 15,
+      "dir": "ltr"
     },
     "txt_hero_time_ampm": {
       "type": "Text",
-      "when": "${$settings.hourFormat == '12h'}",
-      "text": "${tz(state.focusZone, 'tt', state.scrubHours)}",
+      "when": "${$settings.hourFormat == '12h' && !$computed.isRtl}",
+      "text": "${tz(state.focusZone, 'tt')}",
       "style": "caption",
       "color": "secondary",
-      "margin": "0,0,0,4"
+      "margin": "0,0,0,3",
+      "verticalAlignment": "bottom"
     },
     "txt_hero_date_utc": {
       "type": "Text",
-      "text": "${tz(state.focusZone, 'M', state.scrubHours)} · ${tz(state.focusZone, 'dddd', state.scrubHours)} · UTC${tz(state.focusZone, 'zzz', state.scrubHours)}",
+      "text": "${tz(state.focusZone, 'M')} · ${tz(state.focusZone, 'ddd')} · ${$i18n.utcLabel}${tz(state.focusZone, 'zzz')}",
       "style": "caption",
       "color": "secondary",
       "maxLines": 1
@@ -497,8 +519,8 @@
       "type": "ItemsGrid",
       "items": "${$computed.cities}",
       "columns": "2",
-      "spacing": 7,
-      "minItemWidth": 120,
+      "spacing": 6,
+      "minItemWidth": 112,
       "emptyState": {
         "icon": "🌍",
         "title": "${$i18n.emptyCitiesTitle}",
@@ -508,9 +530,9 @@
     },
     "card_world_city": {
       "type": "Card",
-      "tone": "${(tzDayPhase($item.zone, state.scrubHours) == 'night' || tzDayPhase($item.zone, state.scrubHours) == 'dusk') ? 'subtle' : 'default'}",
-      "padding": "10,6,10,6",
-      "spacing": 2,
+      "tone": "${state.focusSlot == $item.slot ? 'accent' : (tzDayPhase($item.zone) == 'night' ? 'subtle' : 'default')}",
+      "padding": "8,5",
+      "spacing": 1,
       "onClick": [
         {
           "type": "script.run",
@@ -522,9 +544,11 @@
       ],
       "children": [
         "city_card_header_grid",
-        "txt_city_clock_time",
-        "txt_city_offset_human"
-      ]
+        "city_clock_row",
+        "txt_city_offset_human",
+        "city_dayline"
+      ],
+      "tooltip": "${tzCity($item.zone)} · ${$i18n.utcLabel}${tz($item.zone, 'zzz')}"
     },
     "city_card_header_grid": {
       "type": "Grid",
@@ -536,10 +560,10 @@
       ]
     },
     "city_name_row": {
-      "type": "Stack",
+      "type": "Grid",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 4,
+      "columns": "Auto,*",
+      "columnSpacing": 4,
       "verticalAlignment": "center",
       "children": [
         "txt_city_phase_emoji",
@@ -548,9 +572,10 @@
     },
     "txt_city_phase_emoji": {
       "type": "Text",
-      "text": "${tzDayPhase($item.zone, state.scrubHours) == 'dawn' ? '🌅' : (tzDayPhase($item.zone, state.scrubHours) == 'day' ? '☀️' : (tzDayPhase($item.zone, state.scrubHours) == 'dusk' ? '🌆' : '🌙'))}",
+      "text": "${tzDayPhase($item.zone) == 'dawn' ? '🌅' : (tzDayPhase($item.zone) == 'day' ? '☀️' : (tzDayPhase($item.zone) == 'dusk' ? '🌆' : '🌙'))}",
       "fontSize": 12,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 0
     },
     "txt_city_name": {
       "type": "Text",
@@ -558,40 +583,71 @@
       "style": "bodyStrong",
       "color": "${state.focusSlot == $item.slot ? 'accent' : 'default'}",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 1
     },
     "txt_city_work_state": {
       "type": "Text",
+      "when": "${tzCity($item.zone).length <= 7}",
       "column": 1,
-      "text": "${tzWorkState($item.zone, $settings.workWindow, state.scrubHours) == 'work' ? $i18n.stWork : (tzWorkState($item.zone, $settings.workWindow, state.scrubHours) == 'sleep' ? $i18n.stSleep : (tzHourFloat($item.zone, state.scrubHours) < 12 ? $i18n.stMorning : $i18n.stEvening))}",
+      "text": "${tzWorkState($item.zone, $settings.workWindow) == 'work' ? $i18n.shortWork : (tzWorkState($item.zone, $settings.workWindow) == 'sleep' ? $i18n.shortSleep : $i18n.shortEdge)}",
       "style": "caption",
-      "color": "${tzWorkState($item.zone, $settings.workWindow, state.scrubHours) == 'work' ? 'emerald' : (tzWorkState($item.zone, $settings.workWindow, state.scrubHours) == 'sleep' ? 'muted' : (tzHourFloat($item.zone, state.scrubHours) < 12 ? 'accent' : 'warning'))}",
+      "color": "${tzWorkState($item.zone, $settings.workWindow) == 'work' ? 'emerald' : (tzWorkState($item.zone, $settings.workWindow) == 'sleep' ? 'secondary' : (tzHourFloat($item.zone) < 12 ? 'accent' : 'warning'))}",
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "maxWidth": 48
+    },
+    "city_clock_row": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 4,
+      "children": [
+        "txt_city_clock_time",
+        "txt_long_city_work_state"
+      ]
+    },
+    "txt_long_city_work_state": {
+      "type": "Text",
+      "when": "${tzCity($item.zone).length > 7}",
+      "column": 1,
+      "text": "${tzWorkState($item.zone, $settings.workWindow) == 'work' ? $i18n.shortWork : (tzWorkState($item.zone, $settings.workWindow) == 'sleep' ? $i18n.shortSleep : $i18n.shortEdge)}",
+      "style": "caption",
+      "color": "${tzWorkState($item.zone, $settings.workWindow) == 'work' ? 'emerald' : (tzWorkState($item.zone, $settings.workWindow) == 'sleep' ? 'secondary' : (tzHourFloat($item.zone) < 12 ? 'accent' : 'warning'))}",
       "verticalAlignment": "center",
       "maxLines": 1
     },
     "txt_city_clock_time": {
       "type": "Text",
-      "text": "${$settings.hourFormat == '12h' ? tz($item.zone, 'h:mm tt', state.scrubHours) : tz($item.zone, 'HH:mm', state.scrubHours)}",
+      "column": 0,
+      "text": "${$settings.hourFormat == '12h' ? tz($item.zone, 'h:mm tt') : tz($item.zone, 'HH:mm')}",
       "fontFamily": "mono",
-      "fontSize": 20,
+      "fontSize": "${$settings.hourFormat == '12h' && tzCity($item.zone).length > 7 ? 16 : 19}",
       "fontWeight": "semiBold",
-      "maxLines": 1
+      "maxLines": 1,
+      "dir": "ltr"
     },
     "txt_city_offset_human": {
       "type": "Text",
-      "text": "${$item.offsetHuman}",
+      "text": "${tzShortDiff($item.zone)}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "maxLines": 1
     },
     "overlap_summary_card": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "10,6,10,6",
+      "padding": "9,6",
       "popover": "meetingPopover",
       "children": [
         "overlap_summary_grid"
-      ]
+      ],
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "refreshPlanner"
+        }
+      ],
+      "tooltip": "${$i18n.tipMeeting}"
     },
     "overlap_summary_grid": {
       "type": "Grid",
@@ -603,10 +659,10 @@
       ]
     },
     "overlap_label_row": {
-      "type": "Stack",
+      "type": "Grid",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 6,
+      "columns": "Auto,*",
+      "columnSpacing": 6,
       "verticalAlignment": "center",
       "children": [
         "txt_overlap_emoji",
@@ -617,16 +673,18 @@
       "type": "Text",
       "text": "🤝",
       "style": "caption",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 0
     },
     "txt_overlap_range_label": {
       "type": "Text",
-      "text": "${$i18n.overlapBarLabel} ${$computed.bestOverlapRange}",
+      "text": "${$i18n.overlapBarLabel} ${$computed.bestOverlapWhen}",
       "style": "caption",
       "color": "secondary",
       "fontWeight": "semiBold",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 1
     },
     "txt_overlap_summary": {
       "type": "Text",
@@ -634,11 +692,12 @@
       "text": "${$computed.bestOverlapSummary} ›",
       "style": "caption",
       "color": "accent",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1
     },
     "pop_meeting_planner_body": {
       "type": "Stack",
-      "spacing": 10,
+      "spacing": 8,
       "children": [
         "overlap_timeline_card",
         "time_scrubber_stack",
@@ -654,6 +713,7 @@
       "children": [
         "overlap_timeline_header_grid",
         "canvas_overlap_timeline",
+        "meeting_duration_grid",
         "btn_jump_golden_window"
       ]
     },
@@ -671,67 +731,77 @@
       "column": 0,
       "text": "${$i18n.overlapTitle}",
       "style": "caption",
-      "color": "secondary"
+      "color": "secondary",
+      "maxLines": 1
     },
     "txt_overlap_timeline_best": {
       "type": "Text",
       "column": 1,
-      "text": "${$computed.bestOverlapRange} · ${$computed.bestOverlapSummary}",
+      "text": "${$computed.bestOverlapSummary}",
       "style": "caption",
       "fontWeight": "semiBold",
       "color": "accent"
     },
     "canvas_overlap_timeline": {
       "type": "Canvas",
-      "height": 34,
+      "height": 44,
       "stretch": "fill",
-      "viewBox": "0 0 280 34",
+      "viewBox": "0 0 280 44",
       "elementsSource": "${$computed.overlapBars}",
       "elements": [
         {
           "type": "rect",
-          "x": "${4 + tzFloorHour('local', state.scrubHours) * 11.25}",
+          "x": "${4 + $computed.selectedIndex * 11.25}",
           "y": "1",
-          "width": "10.4",
+          "width": "10.5",
           "height": "26",
           "rx": "3",
-          "fill": "#0EA5E9",
-          "opacity": 0.16,
+          "fill": "transparent",
+          "opacity": "${state.scrubHours > 0 ? 1 : 0}",
           "stroke": "accent",
-          "strokeWidth": 1.4
+          "strokeWidth": 1.5
         },
         {
           "type": "text",
-          "x": "9.5",
-          "y": "30",
-          "text": "00",
+          "x": "17",
+          "y": "35",
+          "text": "${state.scrubHours > 0 && $computed.selectedIndex < 3 ? '' : $computed.axisStart}",
           "align": "center",
-          "fontSize": 7.5,
+          "fontSize": 9,
           "fill": "secondary"
         },
         {
           "type": "text",
-          "x": "140",
-          "y": "30",
-          "text": "12",
+          "x": "${state.scrubHours > 0 ? $computed.selectedAxisX : 144}",
+          "y": "35",
+          "text": "${state.scrubHours > 0 ? $computed.selectedClock : $computed.axisMid}",
           "align": "center",
-          "fontSize": 7.5,
-          "fill": "secondary"
+          "fontSize": 10,
+          "fill": "accent",
+          "fontWeight": "semiBold"
         },
         {
           "type": "text",
-          "x": "273",
-          "y": "30",
-          "text": "23",
-          "align": "right",
-          "fontSize": 7.5,
+          "x": "263",
+          "y": "35",
+          "text": "${state.scrubHours > 0 && $computed.selectedIndex > 20 ? '' : $computed.axisEnd}",
+          "align": "center",
+          "fontSize": 9,
           "fill": "secondary"
         }
-      ]
+      ],
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "chooseHour"
+        }
+      ],
+      "tooltip": "${$i18n.chooseHourTip}"
     },
     "btn_jump_golden_window": {
       "type": "Button",
-      "text": "${$i18n.jumpGolden} · ${$computed.bestOverlapRange}",
+      "text": "${$i18n.overlapBarLabel} · ${$computed.bestOverlapWhen}",
+      "tooltip": "${$i18n.jumpGolden}",
       "icon": "target",
       "variant": "standard",
       "horizontalAlignment": "stretch",
@@ -740,7 +810,8 @@
           "type": "script.run",
           "fn": "jumpBestOverlap"
         }
-      ]
+      ],
+      "padding": "4,5"
     },
     "time_scrubber_stack": {
       "type": "Stack",
@@ -753,19 +824,22 @@
     },
     "scrubber_status_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
-      "columnSpacing": 8,
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 4,
       "children": [
         "txt_scrubber_local_time",
         "badge_scrubber_live",
-        "badge_scrubber_offset"
+        "badge_scrubber_offset",
+        "btn_reset_scrub_offset"
       ]
     },
     "txt_scrubber_local_time": {
       "type": "Text",
       "column": 0,
-      "text": "${$i18n.localNow} ${$settings.hourFormat == '12h' ? tz('local', 'h:mm tt', state.scrubHours) : tz('local', 'HH:mm', state.scrubHours)}",
-      "style": "bodyStrong"
+      "text": "${$i18n.localShort} ${$computed.localRange}",
+      "style": "bodyStrong",
+      "maxLines": 2,
+      "verticalAlignment": "center"
     },
     "badge_scrubber_live": {
       "type": "Badge",
@@ -779,8 +853,8 @@
       "column": 1,
       "when": "${state.scrubHours > 0}",
       "dir": "ltr",
-      "tone": "warning",
-      "text": "+${state.scrubHours}h"
+      "tone": "subtle",
+      "text": "${$computed.localOffset}"
     },
     "slider_scrub_hours": {
       "type": "Slider",
@@ -811,7 +885,7 @@
       "type": "Button",
       "column": 0,
       "text": "${$i18n.backToNow}",
-      "variant": "subtle",
+      "variant": "${state.scrubHours == 0 ? 'standard' : 'subtle'}",
       "onClick": [
         {
           "type": "state.set",
@@ -822,12 +896,14 @@
           "type": "script.run",
           "fn": "refreshScrub"
         }
-      ]
+      ],
+      "horizontalAlignment": "stretch",
+      "padding": "3,3"
     },
     "btn_scrub_one_hour": {
       "type": "Button",
       "column": 1,
-      "text": "+1h",
+      "text": "${t('jumpHours', '1')}",
       "variant": "subtle",
       "onClick": [
         {
@@ -839,12 +915,14 @@
           "type": "script.run",
           "fn": "refreshScrub"
         }
-      ]
+      ],
+      "horizontalAlignment": "stretch",
+      "padding": "3,3"
     },
     "btn_scrub_three_hours": {
       "type": "Button",
       "column": 2,
-      "text": "+3h",
+      "text": "${t('jumpHours', '3')}",
       "variant": "subtle",
       "onClick": [
         {
@@ -856,12 +934,14 @@
           "type": "script.run",
           "fn": "refreshScrub"
         }
-      ]
+      ],
+      "horizontalAlignment": "stretch",
+      "padding": "3,3"
     },
     "btn_scrub_eight_hours": {
       "type": "Button",
       "column": 3,
-      "text": "+8h",
+      "text": "${t('jumpHours', '8')}",
       "variant": "subtle",
       "onClick": [
         {
@@ -873,12 +953,14 @@
           "type": "script.run",
           "fn": "refreshScrub"
         }
-      ]
+      ],
+      "horizontalAlignment": "stretch",
+      "padding": "3,3"
     },
     "meeting_city_preview_card": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "10,8,10,8",
+      "padding": "9,7",
       "spacing": 5,
       "children": [
         "txt_meeting_preview_title",
@@ -906,7 +988,7 @@
     "row_meeting_city_item": {
       "type": "Grid",
       "columns": "*,Auto,Auto",
-      "columnSpacing": 8,
+      "columnSpacing": 7,
       "children": [
         "txt_meeting_city_name",
         "txt_meeting_city_time",
@@ -918,25 +1000,33 @@
       "column": 0,
       "text": "${tzCity($item.zone)}",
       "style": "body",
-      "maxLines": 1
+      "maxLines": 1,
+      "tooltip": "${$item.utc}",
+      "verticalAlignment": "center"
     },
     "txt_meeting_city_time": {
       "type": "Text",
       "column": 1,
-      "text": "${$settings.hourFormat == '12h' ? tz($item.zone, 'h:mm tt', state.scrubHours) : tz($item.zone, 'HH:mm', state.scrubHours)}",
-      "style": "mono"
+      "text": "${$item.date}  ${$item.time}",
+      "style": "mono",
+      "tooltip": "${$item.utc}",
+      "color": "${$item.nextDay ? 'accent' : 'default'}",
+      "dir": "ltr",
+      "verticalAlignment": "center",
+      "fontSize": 11
     },
     "badge_meeting_city_state": {
       "type": "Badge",
       "column": 2,
-      "tone": "${tzWorkState($item.zone, $settings.workWindow, state.scrubHours) == 'work' ? 'success' : tzWorkState($item.zone, $settings.workWindow, state.scrubHours) == 'edge' ? 'warning' : 'subtle'}",
-      "text": "${tzWorkState($item.zone, $settings.workWindow, state.scrubHours) == 'work' ? $i18n.stWork : (tzWorkState($item.zone, $settings.workWindow, state.scrubHours) == 'sleep' ? $i18n.stSleep : (tzHourFloat($item.zone, state.scrubHours) < 12 ? $i18n.stMorning : $i18n.stEvening))}"
+      "tone": "${$item.level == 2 ? 'emerald' : ($item.level == 1 ? 'warning' : 'subtle')}",
+      "text": "${$item.level == 2 ? $i18n.shortWork : ($item.level == 1 ? $i18n.shortEdge : $i18n.shortSleep)}",
+      "textColor": "default"
     },
     "btn_copy_meeting_times": {
       "type": "Button",
       "text": "${$i18n.copyTimes}",
       "icon": "copy",
-      "variant": "standard",
+      "variant": "accent",
       "horizontalAlignment": "stretch",
       "onClick": [
         {
@@ -1068,38 +1158,129 @@
     "grid_dev_timestamps": {
       "type": "ItemsGrid",
       "items": "${$computed.devTimestamps}",
-      "columns": "2",
-      "spacing": 6,
+      "columns": "1",
+      "spacing": 3,
       "minItemWidth": 120,
       "itemTemplate": "card_dev_timestamp"
     },
     "card_dev_timestamp": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "8,5,8,5",
+      "padding": "7,4",
       "spacing": 1,
       "onClick": [
         {
           "type": "clipboard.copy",
-          "text": "${$item.value}"
+          "text": "${$item.kind == 'utcSeconds' ? $clock.utcSeconds : ($item.kind == 'unixSeconds' ? $clock.unixSeconds : ($item.kind == 'unixMs' ? $clock.unixMs : tz('UTC', 'yyyy-MM-ddTHH:mm:ssZ')))}"
         }
       ],
       "children": [
-        "txt_dev_timestamp_label",
-        "txt_dev_timestamp_value"
+        "dev_timestamp_row"
       ]
     },
     "txt_dev_timestamp_label": {
       "type": "Text",
       "text": "${$item.label}",
       "style": "caption",
-      "color": "secondary"
+      "color": "secondary",
+      "column": 0,
+      "verticalAlignment": "center"
     },
     "txt_dev_timestamp_value": {
       "type": "Text",
-      "text": "${$item.value}",
+      "text": "${$item.kind == 'utcSeconds' ? $clock.utcSeconds : ($item.kind == 'unixSeconds' ? $clock.unixSeconds : ($item.kind == 'unixMs' ? $clock.unixMs : tz('UTC', 'yyyy-MM-ddTHH:mm:ssZ')))}",
       "style": "mono",
-      "maxLines": 1
+      "maxLines": 1,
+      "column": 1,
+      "horizontalAlignment": "right",
+      "dir": "ltr"
+    },
+    "city_dayline": {
+      "type": "Canvas",
+      "height": 6,
+      "stretch": "fill",
+      "viewBox": "0 0 120 6",
+      "elements": [
+        {
+          "type": "rect",
+          "x": "1",
+          "y": "2",
+          "width": "118",
+          "height": "2",
+          "rx": "1",
+          "fill": "secondary",
+          "opacity": 0.18
+        },
+        {
+          "type": "rect",
+          "x": "${$settings.workWindow == '08-17' ? 40 : ($settings.workWindow == '10-19' ? 50 : 45)}",
+          "y": "1.5",
+          "width": "44",
+          "height": "3",
+          "rx": "1.5",
+          "fill": "emerald",
+          "opacity": 0.58
+        },
+        {
+          "type": "circle",
+          "cx": "${3 + tzHourFloat($item.zone) * 4.75}",
+          "cy": "3",
+          "r": "2.6",
+          "fill": "${tzWorkState($item.zone, $settings.workWindow) == 'work' ? 'emerald' : 'accent'}"
+        }
+      ]
+    },
+    "meeting_duration_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "txt_duration_label",
+        "meeting_duration_picker"
+      ]
+    },
+    "txt_duration_label": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$i18n.durationTitle}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 2,
+      "verticalAlignment": "center"
+    },
+    "meeting_duration_picker": {
+      "type": "Segmented",
+      "column": 1,
+      "bind": "state.meetingMinutes",
+      "options": [
+        {
+          "value": "30",
+          "label": "30"
+        },
+        {
+          "value": "60",
+          "label": "60"
+        },
+        {
+          "value": "90",
+          "label": "90"
+        }
+      ],
+      "onChange": [
+        {
+          "type": "script.run",
+          "fn": "refreshPlanner"
+        }
+      ]
+    },
+    "dev_timestamp_row": {
+      "type": "Grid",
+      "columns": "Auto,*",
+      "columnSpacing": 6,
+      "children": [
+        "txt_dev_timestamp_label",
+        "txt_dev_timestamp_value"
+      ]
     }
   }
 }

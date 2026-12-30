@@ -45,6 +45,9 @@ public sealed partial class FileSurfaceContent
             $"widget={WidgetId} kind={kind}");
 
         bool dispatched = false;
+        bool pickerLaunched = false;
+        bool pickerFailed = false;
+        bool originalPopover = IsItemHostedInStackPopover(item);
         try
         {
             SetOpeningVisual(item, isOpening: true);
@@ -58,12 +61,27 @@ public sealed partial class FileSurfaceContent
             // block the same UI queue before the toast is painted.
             await Task.Yield();
 
-            var opening = RunWithDialogOwnerAsync(
-                item,
-                async ownerHwnd => await ViewModel.OpenItemAsync(
-                    item,
-                    ownerHwnd,
-                    _lifetimeCancellation.Token));
+            // The association lookup and its picker own one uninterrupted
+            // handoff. A late lookup cannot open a picker for a reused tab.
+            var opening = RunWithDialogOwnerAsync(item, async ownerHwnd =>
+            {
+                IntPtr initialForeground = Win32Helper.GetForegroundWindow();
+                var outcome = await ViewModel.OpenItemAsync(item, ownerHwnd, _lifetimeCancellation.Token);
+                if (outcome == FileService.OpenItemResult.RequiresOpenWithPicker &&
+                    !_isDisposed && generation == _openStateGeneration &&
+                    (!originalPopover || (stackPopoverGeneration == _stackPopoverShowGeneration &&
+                        IsItemHostedInStackPopover(item))))
+                {
+                    IntPtr current = Win32Helper.GetForegroundWindow();
+                    if (current == ownerHwnd || current == initialForeground ||
+                        WidgetLayerService.IsWindowOrOwnedByWidget(current, ownerHwnd))
+                    {
+                        (pickerLaunched, pickerFailed) = await ShellLaunchService.ShowOpenWithPickerAsync(
+                            ownerHwnd, item.Path, _lifetimeCancellation.Token);
+                    }
+                }
+                return outcome;
+            }, WidgetInteractionKind.Launch);
             if (!opening.IsCompleted)
             {
                 using var delay = new CancellationTokenSource();
@@ -127,25 +145,6 @@ public sealed partial class FileSurfaceContent
             }
             else if (result == FileService.OpenItemResult.RequiresOpenWithPicker)
             {
-                // No shell association: show the system application picker
-                // here, because every Shell dispatch path reports a dismissed
-                // picker as a silent success. The launcher reports a real
-                // launch (true) versus a user dismissal (false).
-                (bool launched, bool pickerFailed) = await RunWithDialogOwnerAsync(
-                    item,
-                    ownerHwnd => ShellLaunchService.ShowOpenWithPickerAsync(
-                        ownerHwnd,
-                        item.Path,
-                        _lifetimeCancellation.Token));
-
-                if (_isDisposed || generation != _openStateGeneration)
-                {
-                    return;
-                }
-
-                App.Log(
-                    $"[FileSurface] Open With picker launched={launched} " +
-                    $"path='{item.Path}'");
                 if (pickerFailed)
                 {
                     ShowFeedback(new WidgetFeedbackRequest(
@@ -154,9 +153,8 @@ public sealed partial class FileSurfaceContent
                         "file-open-failed"));
                 }
 
-                // A dismissed picker stays silent: the dialog APIs report a
-                // user dismissal as success, so it is not distinguishable
-                // from a real launch here.
+                if (!pickerLaunched || pickerFailed) return;
+                dispatched = true;
                 ClearOpenedItemSelectionAfterDispatch(
                     item,
                     stackPopoverGeneration,
@@ -253,14 +251,14 @@ public sealed partial class FileSurfaceContent
         // selected while Shell was busy. Do not clear a newly opened popover.
         ItemsGrid.SelectedItems.Remove(item);
         ItemsList.SelectedItems.Remove(item);
-        ClearOpenedItemPointerFeedback(ItemsGrid, item);
-        ClearOpenedItemPointerFeedback(ItemsList, item);
+        ClearItemPointerFeedback(ItemsGrid.ContainerFromItem(item), item);
+        ClearItemPointerFeedback(ItemsList.ContainerFromItem(item), item);
         if (stackPopoverGeneration == _stackPopoverShowGeneration)
         {
             _stackPopoverItemsView?.SelectedItems.Remove(item);
             if (_stackPopoverItemsView is { } popover)
             {
-                ClearOpenedItemPointerFeedback(popover, item);
+                ClearItemPointerFeedback(popover.ContainerFromItem(item), item);
             }
         }
 
@@ -268,11 +266,11 @@ public sealed partial class FileSurfaceContent
         RefreshItemSelectionVisuals();
     }
 
-    private void ClearOpenedItemPointerFeedback(ListViewBase view, WidgetItem item)
+    private void ClearItemPointerFeedback(DependencyObject? container, WidgetItem? item)
     {
         // Resolve through the owning view, not the shared surface registry:
         // an old completion must not reset a later popover or recycled item.
-        if (view.ContainerFromItem(item) is not SelectorItem container ||
+        if (item is null || container is not SelectorItem ||
             FindDescendantByTag(container, "InteractiveSurface") is not Border border ||
             FileItemSurface.FindOwner(border) is not { } surface ||
             !ReferenceEquals(surface.DataContext, item))
@@ -280,8 +278,8 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        surface.ClearPointerFeedbackAfterOpen();
-        // Commit the final unselected state even when pointer feedback was
+        surface.ClearPointerFeedbackForHandoff();
+        // Preserve the current selection even when pointer feedback was
         // already Normal and therefore raises no VisualStateChanged event.
         ApplyItemSurfaceVisual(border, surface.VisualState);
     }
@@ -343,6 +341,10 @@ public sealed partial class FileSurfaceContent
     {
         if (!_isDisposed && sender is FileItemSurface surface)
         {
+            // Popover cells have no parent ItemsGrid/ItemsList binding.
+            // Supply metrics before measure, not one presented frame later.
+            if (!surface.UseStackChildIndent && args.NewValue is WidgetItem)
+                surface.LayoutContext ??= ViewModel;
             ApplyOpeningStateToSurface(surface);
             // A recycled container can strand the expansion suppression: the
             // hidden label would stay hidden on whichever item inherits it.

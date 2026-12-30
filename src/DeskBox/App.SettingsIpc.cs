@@ -17,7 +17,53 @@ public partial class App
     private SettingsIpcServer? _settingsIpcServer;
     private SettingsIpcMethodRouter? _settingsIpcRouter;
     private DeskBoxAgentBridgeServer? _agentBridgeServer;
+    private Task _startupWorkspaceDocs = Task.CompletedTask;
     private readonly SemaphoreSlim _agentApprovalDialogGate = new(1, 1);
+    private int _settingsCreationQueued;
+
+    // The picker may outlive the settings process. Acknowledge queue admission
+    // once, and keep ownership of the operation on the desktop process.
+    internal bool TryQueueSettingsWidgetCreation(bool mapFolder)
+    {
+        if (IsShuttingDown || WidgetManager is null || UiDispatcherQueue is not { } queue ||
+            Interlocked.CompareExchange(ref _settingsCreationQueued, 1, 0) != 0)
+            return false;
+
+        bool queued = false;
+        try
+        {
+            queued = queue.TryEnqueue(async () =>
+            {
+                try
+                {
+                    if (IsShuttingDown || WidgetManager is not { } manager) return;
+                    if (mapFolder)
+                    {
+                        var owner = GetVisibleSettingsWindowHandle();
+                        if (owner == 0) owner = TryGetVisibleSettingsHostProcessWindowHandle();
+                        await CreateFolderWidgetFromPickerAsync(owner);
+                    }
+                    else
+                    {
+                        await manager.CreateWidgetOfKindAsync(WidgetKind.File);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log($"[Settings] Widget creation failed hr=0x{ex.HResult:X8}");
+                    if (!IsShuttingDown)
+                        TryShowTrayBalloonNotification(LocalizationService.T("Common.NewWidget"),
+                            LocalizationService.T("Common.OperationFailedRetry"), Platform.TrayBalloonIconKind.Info);
+                }
+                finally { Volatile.Write(ref _settingsCreationQueued, 0); }
+            });
+            return queued;
+        }
+        finally
+        {
+            if (!queued) Volatile.Write(ref _settingsCreationQueued, 0);
+        }
+    }
 
     private void StartSettingsIpcServer()
     {
@@ -155,7 +201,7 @@ public partial class App
                 request => ShowAgentCommitApprovalAsync(request),
                 openNote: (id, top) => OpenQuickCapturePopoutWindow(id, startAlwaysOnTop: top));
             _agentBridgeServer.Start();
-            _ = SyncAgentWorkspaceDocsOnStartupAsync();
+            _startupWorkspaceDocs = SyncAgentWorkspaceDocsOnStartupAsync();
         }
 
         Log("[SettingsIpc] Server started");

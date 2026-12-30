@@ -48,7 +48,7 @@ public sealed partial class AppUpdateService
         bool retriedConnection = false;
         Uri route = origin;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        await using var file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None,
+        await using var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
             128 * 1024, useAsync: true);
         var transfer = new InstallerTransfer(origin, manifest.Size > 0 ? manifest.Size : null,
             file, hash, progress, routes.Count > 1, cancellationToken);

@@ -67,10 +67,89 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
     private readonly Func<string, string> _localize;
     private readonly Func<IReadOnlyList<DetectedPlayerLyricsCache>>? _detectLocalLyricsCaches;
     private bool _isSyncingPresentation;
+    private string _spectrumIntensity = "Standard";
+    private string _sourceMode = MusicSourceModes.Smart;
+    private string _pinnedSource = "";
+    private LyricsLocations _locations = new("", "", "");
+
+    public IReadOnlyList<SettingsOption> IntensityOptions => new SettingsOption[]
+    {
+        new("Soft", _localize("Music.Intensity.Soft")),
+        new("Standard", _localize("Music.Intensity.Standard")),
+        new("Strong", _localize("Music.Intensity.Strong"))
+    };
+
+    public string SpectrumIntensity
+    {
+        get => _spectrumIntensity;
+        set
+        {
+            if (value is "Soft" or "Standard" or "Strong" &&
+                SetProperty(ref _spectrumIntensity, value) && !_isSyncingPresentation)
+                _settings.SetMusicSpectrumIntensity(value);
+        }
+    }
+
+    public IReadOnlyList<SettingsOption> SourceOptions
+    {
+        get
+        {
+            var options = new List<SettingsOption>
+            {
+                new(MusicSourceModes.Smart, _localize("Music.SmartSource")),
+                new(MusicSourceModes.System, _localize("Music.FollowSystemSource"))
+            };
+            if (_pinnedSource.Length > 0)
+                options.Add(new(MusicSourceModes.Pinned, _localize("Music.PinnedSource") + " · " +
+                    MusicPlayerCatalog.DisplayName(_pinnedSource)));
+            return options.ToArray();
+        }
+    }
+
+    public string SourceMode
+    {
+        get => _sourceMode;
+        set
+        {
+            if (value is not (MusicSourceModes.Smart or MusicSourceModes.System or MusicSourceModes.Pinned)) return;
+            if (SetProperty(ref _sourceMode, value) && !_isSyncingPresentation)
+                _settings.SetMusicSource(value, _pinnedSource);
+        }
+    }
+
+    public LyricsLocations Locations => _locations;
+
+    public void AddManualFolder(string path) => SaveLocations(_locations.AddManual(path));
+    public void RemoveFolder(string path) => SaveLocations(_locations.Remove(path));
+
+    public void ClearFolders()
+    {
+        var next = _locations;
+        foreach (var path in LocalLyricsFolderList.Split(next.All)) next = next.Remove(path);
+        SaveLocations(next);
+        ClearAutoDetectStatus();
+    }
+
+    private void SaveLocations(LyricsLocations next)
+    {
+        if (next == _locations) return;
+        _locations = next;
+        _settings.SetMusicLyricsLocations(next);
+        SyncPresentation();
+        ClearAutoDetectStatus();
+    }
+
+    public async Task RescanAsync(Func<bool> canApply)
+    {
+        var original = _locations;
+        var found = await Task.Run(() => _detectLocalLyricsCaches?.Invoke() ?? Array.Empty<DetectedPlayerLyricsCache>());
+        if (canApply() && _locations == original) AutoDetectLocalLyricsFolders(() => found);
+    }
+
     private string[]? _cachedDisplayModeNames;
     private string[]? _cachedSpectrumStyleNames;
     private string _displayMode = MusicDisplayModes.Auto;
-    private string _spectrumStyle = MusicSpectrumStyles.Auto;
+    private string _spectrumStyle = MusicSettingsSlice.DefaultSpectrumStyle;
     private DetectedLyricsPlayerKind[]? _lastAutoDetectedPlayers;
     private bool _lastAutoDetectFoundNone;
 
@@ -147,7 +226,9 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
     {
         if (!_isSyncingPresentation)
         {
-            _settings.SetMusicLocalLyricsFolder(value);
+            _locations = new(value, "", _locations.Ignored);
+            _settings.SetMusicLyricsLocations(_locations);
+            OnPropertyChanged(nameof(Locations));
             if (string.IsNullOrWhiteSpace(value))
             {
                 ClearAutoDetectStatus();
@@ -187,18 +268,16 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
             return 0;
         }
 
-        string merged = LocalLyricsFolder;
         var distinctPlayers = new List<DetectedLyricsPlayerKind>(3);
         for (int i = 0; i < detected.Count; i++)
         {
-            merged = LocalLyricsFolderList.Append(merged, detected[i].FolderPath);
             if (!distinctPlayers.Contains(detected[i].Player))
             {
                 distinctPlayers.Add(detected[i].Player);
             }
         }
 
-        LocalLyricsFolder = merged;
+        SaveLocations(_locations.Reconcile(detected, explicitRescan: true));
         _lastAutoDetectedPlayers = distinctPlayers.ToArray();
         _lastAutoDetectFoundNone = false;
         AutoDetectStatusText = FormatDetectedPlayersStatus(_lastAutoDetectedPlayers);
@@ -221,9 +300,16 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
             {
                 DetectedLyricsPlayerKind.QqMusic => "Settings.Music.LocalLyricsFolder.Player.QqMusic",
                 DetectedLyricsPlayerKind.KuGouMusic => "Settings.Music.LocalLyricsFolder.Player.KuGou",
-                _ => "Settings.Music.LocalLyricsFolder.Player.NetEase"
+                DetectedLyricsPlayerKind.NetEaseCloudMusic => "Settings.Music.LocalLyricsFolder.Player.NetEase",
+                DetectedLyricsPlayerKind.LocalPlayer => "Settings.Music.LocalLyricsFolder.Title",
+                _ => ""
             };
-            names[i] = _localize(key);
+            names[i] = key.Length > 0 ? _localize(key) : players[i] switch
+            {
+                DetectedLyricsPlayerKind.Foobar2000 => "foobar2000",
+                DetectedLyricsPlayerKind.MusicBee => "MusicBee",
+                _ => "AIMP"
+            };
         }
 
         string joined = string.Join(" / ", names);
@@ -294,7 +380,7 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
         !string.Equals(SpectrumStyle, MusicSpectrumStyles.Off, StringComparison.Ordinal);
 
     [ObservableProperty]
-    public partial bool SpectrumLiveAudioCapture { get; set; } = false;
+    public partial bool SpectrumLiveAudioCapture { get; set; } = MusicSettingsSlice.DefaultSpectrumLiveAudioCapture;
 
     partial void OnSpectrumLiveAudioCaptureChanged(bool value)
     {
@@ -333,12 +419,26 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
             UseArtworkBackdrop = snapshot.UseArtworkBackdrop;
             EnableCoverHoverMotion = snapshot.EnableCoverHoverMotion;
             DisplayMode = snapshot.DisplayMode;
+            SpectrumIntensity = snapshot.SpectrumIntensity;
+            if (_pinnedSource != snapshot.PinnedSourceAppId)
+            {
+                _pinnedSource = snapshot.PinnedSourceAppId;
+                OnPropertyChanged(nameof(SourceOptions));
+            }
+            SourceMode = snapshot.SourceMode;
             SpectrumStyle = snapshot.SpectrumStyle;
             SpectrumLiveAudioCapture = snapshot.SpectrumLiveAudioCapture;
             HideTimelineWhenUnavailable = snapshot.HideTimelineWhenUnavailable;
             ShowLyrics = snapshot.ShowLyrics;
             ShowCapsuleLyrics = snapshot.ShowCapsuleLyrics;
-            LocalLyricsFolder = snapshot.LocalLyricsFolder ?? string.Empty;
+            var next = new LyricsLocations(snapshot.LocalLyricsFolder ?? "", snapshot.AutoLyricsFolders, snapshot.IgnoredLyricsFolders);
+            if (_locations != next || LocalLyricsFolder != next.All)
+            {
+                _locations = next;
+                LocalLyricsFolder = next.All;
+                ClearAutoDetectStatus();
+                OnPropertyChanged(nameof(Locations));
+            }
         }
         finally
         {
@@ -367,6 +467,11 @@ public sealed partial class MusicSettingsViewModel : ObservableObject
         _isSyncingPresentation = true;
         try
         {
+            OnPropertyChanged(nameof(IntensityOptions));
+            OnPropertyChanged(nameof(SourceOptions));
+            OnPropertyChanged(nameof(SpectrumIntensity));
+            OnPropertyChanged(nameof(SourceMode));
+            OnPropertyChanged(nameof(Locations));
             OnPropertyChanged(nameof(AvailableDisplayModeOptions));
             OnPropertyChanged(nameof(AvailableSpectrumStyleOptions));
             DisplayMode = prevDisplayMode;

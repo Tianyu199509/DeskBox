@@ -22,6 +22,7 @@ internal static class ActiveDeskBoxDragRegistry
         string sessionId,
         string widgetId,
         HashSet<string> paths,
+        Dictionary<string, string>? aliases,
         bool fromStackPopover,
         DateTime registeredAtUtc,
         string? sourceStackKey = null,
@@ -30,11 +31,13 @@ internal static class ActiveDeskBoxDragRegistry
         public string SessionId { get; } = sessionId;
         public string WidgetId { get; } = widgetId;
         public HashSet<string> Paths { get; } = paths;
+        public Dictionary<string, string>? Aliases { get; } = aliases;
         public bool FromStackPopover { get; } = fromStackPopover;
         public DateTime RegisteredAtUtc { get; } = registeredAtUtc;
         public string? SourceStackKey { get; } = sourceStackKey;
         public string? StackReorderKey { get; } = stackReorderKey;
         public string? ClaimedByTargetWidgetId { get; set; }
+        public TaskCompletionSource? Released { get; set; }
     }
 
     internal readonly record struct MatchedDragEntry(
@@ -42,7 +45,12 @@ internal static class ActiveDeskBoxDragRegistry
         string WidgetId,
         bool FromStackPopover,
         string? SourceStackKey,
-        string? StackReorderKey);
+        string? StackReorderKey)
+    {
+        // A partial match still identifies the gesture for suppression and
+        // hover. It cannot grant the full selection's transfer rights.
+        public bool IncompleteSelection { get; init; }
+    }
 
     internal static void Begin(
         string sessionId,
@@ -58,18 +66,21 @@ internal static class ActiveDeskBoxDragRegistry
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => Path.GetFullPath(path))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (physicalPaths is not null)
+        Dictionary<string, string>? aliases = null;
+        if (physicalPaths is not null && physicalPaths.Count == paths.Count)
         {
-            foreach (string physicalPath in physicalPaths)
+            // Shell source resolution returns one physical path per logical
+            // path in the original order. Neither is an extra selection.
+            foreach ((string logical, string physical) in paths.Zip(physicalPaths))
             {
-                if (string.IsNullOrWhiteSpace(physicalPath))
-                {
+                if (string.IsNullOrWhiteSpace(logical) || string.IsNullOrWhiteSpace(physical))
                     continue;
-                }
 
                 try
                 {
-                    normalized.Add(Path.GetFullPath(physicalPath));
+                    string full = Path.GetFullPath(physical);
+                    if (!normalized.Contains(full))
+                        (aliases ??= new(StringComparer.OrdinalIgnoreCase)).TryAdd(full, Path.GetFullPath(logical));
                 }
                 catch
                 {
@@ -85,18 +96,18 @@ internal static class ActiveDeskBoxDragRegistry
         DateTime now = utcNow ?? DateTime.UtcNow;
         lock (Gate)
         {
-            Active.RemoveAll(
-                entry => now - entry.RegisteredAtUtc > EntryLifetime);
             // An OLE drag is modal to the pointer: when a new drag begins,
             // no earlier registration can still be in flight. Any entry
             // still present belongs to a drag whose DropCompleted was lost
             // and would otherwise misclassify this same file set as
             // self-dragged for up to EntryLifetime on its next drop.
+            foreach (Entry previous in Active) previous.Released?.TrySetResult();
             Active.Clear();
             Active.Add(new Entry(
                 sessionId,
                 widgetId,
                 normalized,
+                aliases,
                 fromStackPopover,
                 now,
                 sourceStackKey,
@@ -172,9 +183,33 @@ internal static class ActiveDeskBoxDragRegistry
                 if (Active[i].SessionId == sessionId)
                 {
                     claimedByTargetWidgetId ??= Active[i].ClaimedByTargetWidgetId;
+                    Active[i].Released?.TrySetResult();
                     Active.RemoveAt(i);
                 }
             }
+        }
+    }
+
+    private static void RetireExpired(DateTime now)
+    {
+        for (int i = Active.Count - 1; i >= 0; --i)
+        {
+            if (now - Active[i].RegisteredAtUtc <= EntryLifetime) continue;
+            Active[i].Released?.TrySetResult();
+            Active.RemoveAt(i);
+        }
+    }
+
+    // A visual handoff only. It neither claims the drop nor signals that
+    // the underlying transfer succeeded. Capture the exact registration
+    // under the same lock used for matching, including physical aliases.
+    internal static Task? GetSourceRelease(IReadOnlyCollection<string> paths)
+    {
+        lock (Gate)
+        {
+            if (!TryMatchDetailed(paths, out var match) || match.IncompleteSelection) return null;
+            Entry source = Active.Single(entry => entry.SessionId == match.SessionId);
+            return (source.Released ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
     }
 
@@ -185,8 +220,7 @@ internal static class ActiveDeskBoxDragRegistry
             DateTime now = DateTime.UtcNow;
             lock (Gate)
             {
-                Active.RemoveAll(
-                    entry => now - entry.RegisteredAtUtc > EntryLifetime);
+                RetireExpired(now);
                 return Active.Count > 0;
             }
         }
@@ -232,6 +266,15 @@ internal static class ActiveDeskBoxDragRegistry
         TryMatchDetailed(paths, out MatchedDragEntry matched, utcNow) &&
         !string.IsNullOrWhiteSpace(matched.StackReorderKey);
 
+    internal static bool IsLiveSession(string id)
+    {
+        lock (Gate)
+        {
+            var now = DateTime.UtcNow;
+            return Active.Any(entry => entry.SessionId == id && now - entry.RegisteredAtUtc <= EntryLifetime);
+        }
+    }
+
     internal static bool HasActiveDragForWidget(
         string? widgetId,
         DateTime? utcNow = null)
@@ -244,8 +287,7 @@ internal static class ActiveDeskBoxDragRegistry
         DateTime now = utcNow ?? DateTime.UtcNow;
         lock (Gate)
         {
-            Active.RemoveAll(
-                entry => now - entry.RegisteredAtUtc > EntryLifetime);
+            RetireExpired(now);
             return Active.Any(entry =>
                 string.Equals(entry.WidgetId, widgetId, StringComparison.Ordinal));
         }
@@ -265,12 +307,13 @@ internal static class ActiveDeskBoxDragRegistry
         DateTime now = utcNow ?? DateTime.UtcNow;
         lock (Gate)
         {
-            Active.RemoveAll(
-                entry => now - entry.RegisteredAtUtc > EntryLifetime);
+            RetireExpired(now);
 
             foreach (Entry entry in Active)
             {
                 bool allMatch = true;
+                HashSet<string>? matchedPaths = paths.Count == entry.Paths.Count && paths.Count > 1
+                    ? new(StringComparer.OrdinalIgnoreCase) : null;
                 foreach (string path in paths)
                 {
                     string full;
@@ -284,11 +327,14 @@ internal static class ActiveDeskBoxDragRegistry
                         break;
                     }
 
+                    if (entry.Aliases?.TryGetValue(full, out var logical) == true)
+                        full = logical;
                     if (!entry.Paths.Contains(full))
                     {
                         allMatch = false;
                         break;
                     }
+                    matchedPaths?.Add(full);
                 }
 
                 if (allMatch)
@@ -298,7 +344,11 @@ internal static class ActiveDeskBoxDragRegistry
                         entry.WidgetId,
                         entry.FromStackPopover,
                         entry.SourceStackKey,
-                        entry.StackReorderKey);
+                        entry.StackReorderKey)
+                    {
+                        IncompleteSelection = paths.Count != entry.Paths.Count ||
+                            (matchedPaths is not null && matchedPaths.Count != entry.Paths.Count)
+                    };
                     return true;
                 }
             }

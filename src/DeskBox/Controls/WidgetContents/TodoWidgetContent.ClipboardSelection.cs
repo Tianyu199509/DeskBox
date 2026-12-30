@@ -201,9 +201,11 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        foreach (var item in ViewModel.VisibleItems)
+        if (listView.ItemsPanelRoot is not Panel panel) return;
+        foreach (UIElement child in panel.Children)
         {
-            if (listView.ContainerFromItem(item) is not SelectorItem container ||
+            if (child is not SelectorItem container ||
+                listView.ItemFromContainer(container) is not TodoItemViewModel item ||
                 container.Visibility != Visibility.Visible ||
                 container.ActualWidth <= 0 ||
                 container.ActualHeight <= 0)

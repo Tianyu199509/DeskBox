@@ -44,11 +44,11 @@ public sealed class HiddenWorkingSetTrimTrackerTests
 
         Assert.Null(tracker.Observe(Hidden, enabled: true));
         Assert.True(tracker.TryConsume(request));
-        tracker.Complete(request, trimmed: true);
+        Assert.False(tracker.IsWaitingForTray);
 
         Assert.False(tracker.TryConsume(request));
         Assert.Null(tracker.Observe(Hidden, enabled: true));
-        Assert.True(tracker.TrimmedCurrentHiddenSession);
+        Assert.False(tracker.IsWaitingForTray);
     }
 
     [Fact]
@@ -61,8 +61,7 @@ public sealed class HiddenWorkingSetTrimTrackerTests
         long newRequest = tracker.Observe(Hidden, enabled: true)!.Value;
 
         Assert.False(tracker.TryConsume(oldRequest));
-        tracker.Complete(oldRequest, trimmed: true);
-        Assert.False(tracker.TrimmedCurrentHiddenSession);
+        Assert.True(tracker.IsWaitingForTray);
         Assert.True(tracker.TryConsume(newRequest));
     }
 
@@ -87,7 +86,7 @@ public sealed class HiddenWorkingSetTrimTrackerTests
 
         Assert.Null(tracker.Observe(Hidden, enabled: false));
         Assert.Null(tracker.Observe(Hidden, enabled: true));
-        Assert.False(tracker.TrimmedCurrentHiddenSession);
+        Assert.False(tracker.IsWaitingForTray);
 
         tracker.Observe(Visible, enabled: true);
         Assert.NotNull(tracker.Observe(Hidden, enabled: true));
@@ -105,21 +104,18 @@ public sealed class HiddenWorkingSetTrimTrackerTests
     [Fact]
     public void OnlySuccessfulTrim_SuppressesLaterTrimInTheSameHiddenSession()
     {
-        var tracker = new HiddenWorkingSetTrimTracker();
-        tracker.Observe(Visible, enabled: true);
-        long request = tracker.Observe(Hidden, enabled: true)!.Value;
-        Assert.True(tracker.TryConsume(request));
-        tracker.Complete(request, trimmed: false);
-        Assert.False(tracker.TrimmedCurrentHiddenSession);
-
-        tracker.Observe(Visible, enabled: true);
-        request = tracker.Observe(Hidden, enabled: true)!.Value;
-        Assert.True(tracker.TryConsume(request));
-        tracker.Complete(request, trimmed: true);
-        Assert.True(tracker.TrimmedCurrentHiddenSession);
-
-        tracker.Observe(Visible, enabled: true);
-        Assert.False(tracker.TrimmedCurrentHiddenSession);
+        var timer = new QuiescenceWorkingSetTrimTracker();
+        var hidden = new QuiescenceTrimActivitySnapshot();
+        var start = DateTimeOffset.UtcNow;
+        var due = start + QuiescenceWorkingSetTrimTracker.HiddenQuietDuration;
+        timer.Observe(start, hidden, () => 120L << 20);
+        Assert.True(timer.Observe(due, hidden, () => 120L << 20).ShouldTrim);
+        Assert.False(timer.IsHiddenSessionSettled);
+        Assert.True(timer.Observe(due.AddSeconds(5), hidden, () => 120L << 20).ShouldTrim);
+        timer.CommitTrim(due.AddSeconds(5));
+        Assert.True(timer.IsHiddenSessionSettled);
+        timer.NoteActivity();
+        Assert.False(timer.IsHiddenSessionSettled);
     }
 
     [Fact]

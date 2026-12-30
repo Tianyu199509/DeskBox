@@ -137,7 +137,7 @@ internal static class StoreUserAssetMigrationFileOps
     }
 
     internal static void RebaseMigratedJsonStorePaths(string legacyDataDir, string durableDataDir,
-        string? finalDataDir = null, string? logicalDataDir = null)
+        string? finalDataDir = null, string? logicalDataDir = null, string? cacheAliasDataDir = null)
     {
         var oldPrefixes = new List<string>(2)
         {
@@ -157,6 +157,7 @@ internal static class StoreUserAssetMigrationFileOps
         string newPrefix = EnsureTrailingBackslash(finalDataDir ?? durableDataDir);
 
         if (logicalDataDir is not null) oldPrefixes.Add(EnsureTrailingBackslash(logicalDataDir));
+        if (cacheAliasDataDir is not null) oldPrefixes.Add(EnsureTrailingBackslash(cacheAliasDataDir));
         void Rebase(string file) =>
             RewriteJsonPathPrefixesIfPresent(file, oldPrefixes, newPrefix, strict: finalDataDir is not null);
 

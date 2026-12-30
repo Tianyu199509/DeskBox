@@ -62,6 +62,18 @@ public sealed partial class TodoWidgetViewModel
             : FindItem(item.Item.GeneratedNextItemId);
     }
 
+    private string? AddNextOccurrence(TodoItemViewModel source, DateTimeOffset completedAt)
+    {
+        if (!TodoRecurrenceService.TryCreateNextOccurrence(source.Item, completedAt, out var next,
+                Items.Select(entry => entry.Item)) || next is null) return null;
+
+        source.Item.GeneratedNextItemId = next.Id;
+        // Bind the original copy before collection notifications can edit the new checklist.
+        _writing?.Promotion?.BindGeneratedOccurrence(source.Item, next);
+        Items.Insert(Items.IndexOf(source) + 1, CreateItemViewModel(next));
+        return next.Id;
+    }
+
     private TodoItemViewModel? FindDeferredGeneratedOccurrence(TodoItemViewModel item)
     {
         if (!item.IsCompleted || string.IsNullOrWhiteSpace(item.Item.GeneratedNextItemId))
@@ -76,7 +88,7 @@ public sealed partial class TodoWidgetViewModel
     }
 
     private bool IsDeferredFutureOccurrence(TodoItemViewModel item) =>
-        TodoRecurrenceService.IsDeferredOccurrence(item.Item, ScheduleToday(item));
+        item.Item.IsGeneratedOccurrence && TodoRecurrenceService.IsDeferredOccurrence(item.Item, ScheduleToday(item));
 
     private DateTime ScheduleToday(TodoItemViewModel item) => TodoRecurrenceService.ScheduleDate(item.Item, _clock());
 
@@ -121,138 +133,209 @@ public sealed partial class TodoWidgetViewModel
         return true;
     }
 
-    internal async Task SaveAsync()  // internal: TodoReminderService single-writer routing (R15)
+    private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private readonly record struct SnapshotWrite(
+        Task Receipt, IReadOnlyList<TodoItem> Pending, bool Append, Action<TodoWidgetData>? Project,
+        StepSelection? Promotion, TodoStepPromotion? Restoring);
+    private SnapshotWrite? _writing;
+    private int _queuedEditorSaves;
+    private Action? _collectFinalEdit;
+    internal bool NeedsPresentationRefresh { get; private set; }
+
+    // Capture the visible title, steps and notes on the UI thread as one
+    // snapshot. Only the owned snapshot's writer can be joined by a window
+    // message. Its normal continuation needs the dispatcher. Never replace a
+    // pending add/import with an older projection that does not contain it.
+    internal Task FlushForEndSession(Action readEditors, (string ItemId, string Source)? notes = null)
     {
-        NormalizeSortOrders();
-        var liveIds = new HashSet<string>(
-            Items.Select(item => item.Item.Id),
-            StringComparer.Ordinal);
-        // Tombstones persist alongside live items so merge restores cannot
-        // resurrect deleted entries; a live item always shadows its stub.
-        var persistedTombstones = _tombstones
-            .Where(item => !liveIds.Contains(item.Id))
-            .OrderByDescending(item => item.UpdatedAt)
-            .Take(MaxRetainedTombstones)
-            .ToList();
-        _tombstones.Clear();
-        _tombstones.AddRange(persistedTombstones);
-        await _store.SaveAsync(new TodoWidgetData
+        void Capture()
         {
-            Items = Items.Select(item => item.Item).Concat(persistedTombstones).ToList()
-        });
+            readEditors();
+            if (notes is { } edit) _ = UpdateNotesAsync(edit.ItemId, edit.Source);
+        }
+
+        bool ownsGate = _saveGate.Wait(0);
+        var previous = _writing;
+        if (!ownsGate && previous is null && _beforeNoteImportCommit is null)
+        {
+            // Loading or adoption still owns the model.
+            // It is unsafe to replace a document from a partial projection.
+            Capture();
+            return Task.CompletedTask;
+        }
+        // Editors update Items before entering the write gate. Reading the
+        // same value again at shutdown will not request another save.
+        bool changed = Volatile.Read(ref _queuedEditorSaves) > 0;
+        try
+        {
+            _collectFinalEdit = () => changed = true;
+            Capture();
+            if (!changed) return previous?.Receipt ?? Task.CompletedTask;
+            NormalizeSortOrders();
+            // An add/import publishes its rows to Items after its store write.
+            // Carry those rows across the UI handoff, in the same order.
+            var snapshot = CreateOwnedSnapshot(previous?.Pending ?? [], previous?.Append ?? false);
+            previous?.Project?.Invoke(snapshot);
+            var write = SaveFinalAsync(previous?.Receipt ?? Task.CompletedTask, snapshot);
+            if (_beforeNoteImportCommit is not null) _beforeNoteImportCommit = write;
+            return write;
+        }
+        finally
+        {
+            _collectFinalEdit = null;
+            if (ownsGate) _saveGate.Release();
+        }
+
+        async Task SaveFinalAsync(Task earlier, TodoWidgetData snapshot)
+        {
+            await earlier.ConfigureAwait(false);
+            await _store.SaveOwnedSnapshotAsync(snapshot).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task SaveAsync()
+    {
+        if (_collectFinalEdit is { } collect)
+        {
+            collect();
+            return;
+        }
+        Interlocked.Increment(ref _queuedEditorSaves);
+        try { await _saveGate.WaitAsync(); }
+        finally { Interlocked.Decrement(ref _queuedEditorSaves); }
+        try
+        {
+            NormalizeSortOrders();
+            await PersistAsync();
+        }
+        finally { _saveGate.Release(); }
+    }
+
+    private Task PersistAsync(TodoItem? pending = null, bool append = false) =>
+        PersistBatchAsync(pending is null ? [] : [pending], append);
+
+    private async Task PersistBatchAsync(IReadOnlyList<TodoItem> pending, bool append,
+        Action<TodoWidgetData>? project = null, StepSelection? promotion = null, TodoStepPromotion? restoring = null)
+    {
+        var snapshot = CreateOwnedSnapshot(pending, append);
+        project?.Invoke(snapshot);
+        var write = _store.SaveOwnedSnapshotAsync(snapshot);
+        _writing = new(write, pending, append, project, promotion, restoring);
+        try { await write; }
+        finally { _writing = null; }
+    }
+
+    private TodoWidgetData CreateOwnedSnapshot(IReadOnlyList<TodoItem> pending, bool append)
+    {
+        if (_store.IsReadOnly) throw new InvalidOperationException("todo.read_only");
+        var snapshot = new List<TodoItem>(Items.Count + _tombstones.Count + pending.Count);
+        if (!append) foreach (var item in pending) snapshot.Add(TodoWidgetStore.CloneItem(item));
+        foreach (var row in Items) snapshot.Add(TodoWidgetStore.CloneItem(row.Item));
+        if (append) foreach (var item in pending) snapshot.Add(TodoWidgetStore.CloneItem(item));
+        if (_tombstones.Count > 0)
+        {
+            var live = snapshot.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            var kept = _tombstones.Where(item => !live.Contains(item.Id))
+                .OrderByDescending(item => item.UpdatedAt).Take(MaxRetainedTombstones).ToList();
+            _tombstones.Clear();
+            _tombstones.AddRange(kept);
+            snapshot.AddRange(kept.Select(TodoWidgetStore.CloneItem));
+        }
+        for (int i = 0; i < snapshot.Count; i++) snapshot[i].SortOrder = i;
+        return new TodoWidgetData { Items = snapshot };
+    }
+
+    internal void RefreshAfterWrite()
+    {
+        try
+        {
+            RefreshVisibleItems();
+            if (NeedsPresentationRefresh)
+            {
+                _visibleRows.RetryPresentation();
+                _cachedVisibleItemsSource = null;
+                OnPropertyChanged(nameof(VisibleItemsSource));
+            }
+            RefreshCountProperties();
+            NeedsPresentationRefresh = false;
+        }
+        catch (Exception e)
+        {
+            NeedsPresentationRefresh = true;
+            App.Log($"[Todo] Could not display the saved task hr=0x{e.HResult:X8}");
+        }
     }
 
     private void RefreshVisibleItems(TodoItemViewModel? preferredMovedItem = null)
     {
-        ResetRecurringHistoryState();
-        ResetTodayGroupHeaderState();
-
-        var filteredItems = Items.Where(ShouldShowItem).ToList();
-        filteredItems.Sort((left, right) => CompareVisibleItemsForFilter(left, right, SelectedFilter));
-
-        var activeItems = filteredItems
-            .Where(item => !item.IsCompleted &&
-                           (SelectedFilter != TodoFilter.Today ||
-                            _isTodayOverdueExpanded ||
-                            !IsOverdueFromPreviousDays(item)))
-            .ToList();
-
-        if (SelectedFilter == TodoFilter.Today &&
-            _isTodayOverdueExpanded &&
-            activeItems.Any(IsOverdueFromPreviousDays))
+        // Items is normally already in manual order. Partition it once, and
+        // avoid re-sorting every row (and re-checking dates) on each keystroke.
+        var active = new List<TodoItemViewModel>(SelectedFilter == TodoFilter.All && !HasSearchQuery ? Items.Count : 0);
+        List<TodoItemViewModel>? overdue = null;
+        List<TodoItemViewModel>? completed = null;
+        foreach (TodoItemViewModel item in Items)
         {
-            TodoItemViewModel? firstTodayActive = activeItems.FirstOrDefault(item => !IsOverdueFromPreviousDays(item));
-            firstTodayActive?.UpdateTodayGroupHeaderState(true);
-        }
-
-        var completedItems = filteredItems
-            .Where(item => item.IsCompleted)
-            .ToList();
-
-        var desiredItems = new List<TodoItemViewModel>(filteredItems.Count);
-        desiredItems.AddRange(activeItems);
-        desiredItems.AddRange(BuildCompletedVisibleItems(completedItems));
-
-        SynchronizeVisibleItems(desiredItems, preferredMovedItem);
-        _cachedVisibleItemsSource = null;
-        OnPropertyChanged(nameof(VisibleItemsSource));
-        RefreshVisibleStateProperties();
-    }
-
-    private void SynchronizeVisibleItems(
-        IReadOnlyList<TodoItemViewModel> desiredItems,
-        TodoItemViewModel? preferredMovedItem)
-    {
-        var desiredSet = desiredItems.ToHashSet(ReferenceEqualityComparer.Instance);
-        for (int index = VisibleItems.Count - 1; index >= 0; index--)
-        {
-            if (!desiredSet.Contains(VisibleItems[index]))
-            {
-                VisibleItems.RemoveAt(index);
-            }
-        }
-
-        if (preferredMovedItem is not null)
-        {
-            int currentIndex = VisibleItems.IndexOf(preferredMovedItem);
-            int desiredIndex = IndexOfReference(desiredItems, preferredMovedItem);
-            if (currentIndex >= 0 && desiredIndex >= 0 && currentIndex != desiredIndex)
-            {
-                VisibleItems.Move(
-                    currentIndex,
-                    Math.Min(desiredIndex, VisibleItems.Count - 1));
-            }
-        }
-
-        for (int desiredIndex = 0; desiredIndex < desiredItems.Count; desiredIndex++)
-        {
-            TodoItemViewModel desiredItem = desiredItems[desiredIndex];
-            if (desiredIndex < VisibleItems.Count &&
-                ReferenceEquals(VisibleItems[desiredIndex], desiredItem))
+            item.UpdateRecurringHistoryState(isLead: false, isExpanded: false, itemCount: 0);
+            item.UpdateTodayGroupHeaderState(false);
+            if (!ShouldShowItem(item))
             {
                 continue;
             }
 
-            int currentIndex = VisibleItems.IndexOf(desiredItem);
-            if (currentIndex >= 0)
+            if (item.IsCompleted)
             {
-                VisibleItems.Move(currentIndex, desiredIndex);
+                (completed ??= []).Add(item);
+            }
+            else if (SelectedFilter == TodoFilter.Today && IsOverdueFromPreviousDays(item))
+            {
+                if (_isTodayOverdueExpanded)
+                {
+                    (overdue ??= []).Add(item);
+                }
             }
             else
             {
-                VisibleItems.Insert(desiredIndex, desiredItem);
+                active.Add(item);
             }
         }
+
+        RestoreManualOrderIfNeeded(active);
+        var desiredItems = active;
+        if (overdue is not null)
+        {
+            RestoreManualOrderIfNeeded(overdue);
+            active.FirstOrDefault()?.UpdateTodayGroupHeaderState(true);
+            overdue.AddRange(active);
+            desiredItems = overdue;
+        }
+
+        if (completed is not null)
+        {
+            RestoreManualOrderIfNeeded(completed);
+            desiredItems.AddRange(BuildCompletedVisibleItems(completed));
+        }
+
+        if (SynchronizeVisibleItems(desiredItems, preferredMovedItem))
+        {
+            _cachedVisibleItemsSource = null;
+            OnPropertyChanged(nameof(VisibleItemsSource));
+        }
+        RefreshVisibleStateProperties();
     }
 
-    private static int IndexOfReference(
-        IReadOnlyList<TodoItemViewModel> items,
-        TodoItemViewModel target)
+    private bool SynchronizeVisibleItems(
+        IReadOnlyList<TodoItemViewModel> desiredItems,
+        TodoItemViewModel? preferredMovedItem) => _visibleRows.Apply(desiredItems, preferredMovedItem);
+
+    private static void RestoreManualOrderIfNeeded(List<TodoItemViewModel> rows)
     {
-        for (int index = 0; index < items.Count; index++)
+        for (int i = 1; i < rows.Count; i++)
         {
-            if (ReferenceEquals(items[index], target))
+            if (CompareVisibleItems(rows[i - 1], rows[i]) > 0)
             {
-                return index;
+                rows.Sort(CompareVisibleItems);
+                return;
             }
-        }
-
-        return -1;
-    }
-
-    private void ResetRecurringHistoryState()
-    {
-        foreach (var item in Items)
-        {
-            item.UpdateRecurringHistoryState(isLead: false, isExpanded: false, itemCount: 0);
-        }
-    }
-
-    private void ResetTodayGroupHeaderState()
-    {
-        foreach (var item in Items)
-        {
-            item.UpdateTodayGroupHeaderState(false);
         }
     }
 
@@ -332,12 +415,12 @@ public sealed partial class TodoWidgetViewModel
 
     private bool MatchesSearchQuery(TodoItemViewModel item)
     {
-        if (string.IsNullOrWhiteSpace(_searchQuery))
+        if (_foldedSearchQuery.Length == 0)
         {
             return true;
         }
 
-        string query = SettingsSearchMatcher.FoldTurkishI(_searchQuery.Trim());
+        string query = _foldedSearchQuery;
         if (SettingsSearchMatcher.FoldTurkishI(item.Text).Contains(query, StringComparison.OrdinalIgnoreCase))
         {
             return true;
@@ -437,6 +520,7 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(PinkColorFilterCount));
         OnPropertyChanged(nameof(AnyColorFilterCount));
         OnPropertyChanged(nameof(HasCompletedItems));
+        OnPropertyChanged(nameof(ClearCompletedButtonVisibility));
         OnPropertyChanged(nameof(HasItems));
         OnPropertyChanged(nameof(HasVisibleItems));
         OnPropertyChanged(nameof(ItemsLeftText));
@@ -462,12 +546,14 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(EmptyStateVisibility));
         OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
         OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateHint));
         OnPropertyChanged(nameof(ListHeaderText));
     }
 
     private void RefreshVisibleStateProperties()
     {
         OnPropertyChanged(nameof(HasVisibleItems));
+        OnPropertyChanged(nameof(ClearCompletedButtonVisibility));
         OnPropertyChanged(nameof(ListVisibility));
         OnPropertyChanged(nameof(TodayOverdueCount));
         OnPropertyChanged(nameof(TodayOverdueBarVisibility));
@@ -518,6 +604,7 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(ImportantFilterCountVisibility));
         OnPropertyChanged(nameof(CompletedFilterCountVisibility));
         OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateHint));
         OnPropertyChanged(nameof(ClearCompletedText));
         OnPropertyChanged(nameof(ItemsLeftText));
         OnPropertyChanged(nameof(UndoActionText));
@@ -565,6 +652,7 @@ public sealed partial class TodoWidgetViewModel
 
     private void ApplyTodoSettings(AppSettings settings, bool updateFilter)
     {
+        OnPropertyChanged(nameof(EmptyStateHint));
         string normalizedNewTaskPosition = NormalizeNewTaskPosition(settings.TodoNewTaskPosition);
         bool newTaskPositionChanged = !string.Equals(
             NewTaskPosition,
@@ -676,7 +764,7 @@ public sealed partial class TodoWidgetViewModel
 
     internal bool IsOverdueFromPreviousDays(TodoItemViewModel item)
     {
-        return IsOverdueFromPreviousDays(item, ScheduleToday(item));
+        return !item.IsCompleted && item.HasDueDate && IsOverdueFromPreviousDays(item, ScheduleToday(item));
     }
 
     internal static bool IsOverdueFromPreviousDays(TodoItemViewModel item, DateTime localToday)
@@ -752,44 +840,6 @@ public sealed partial class TodoWidgetViewModel
         TodoFilter.Completed => _showCompletedTab,
         _ => _showAllTab
     };
-
-    private int CompareVisibleItemsForFilter(
-        TodoItemViewModel? left,
-        TodoItemViewModel? right,
-        TodoFilter filter)
-    {
-        if (ReferenceEquals(left, right))
-        {
-            return 0;
-        }
-
-        if (left is null)
-        {
-            return 1;
-        }
-
-        if (right is null)
-        {
-            return -1;
-        }
-
-        if (left.IsCompleted != right.IsCompleted)
-        {
-            return left.IsCompleted ? 1 : -1;
-        }
-
-        if (filter == TodoFilter.Today && !left.IsCompleted && !right.IsCompleted)
-        {
-            bool leftOverdue = IsOverdueFromPreviousDays(left);
-            bool rightOverdue = IsOverdueFromPreviousDays(right);
-            if (leftOverdue != rightOverdue)
-            {
-                return leftOverdue ? -1 : 1;
-            }
-        }
-
-        return CompareVisibleItems(left, right);
-    }
 
     private static int CompareVisibleItems(TodoItemViewModel? left, TodoItemViewModel? right)
     {
@@ -976,6 +1026,7 @@ public sealed partial class TodoWidgetViewModel
             TodoItemViewModel candidate = Items[index];
             if (deletedSet.Contains(candidate))
             {
+                _writing?.Promotion?.BeforeDelete(candidate.Item);
                 entries.Add(new TodoUndoDeletedEntry(index, TodoWidgetStore.CloneItem(candidate.Item)));
             }
         }
@@ -999,6 +1050,8 @@ public sealed partial class TodoWidgetViewModel
                left?.IntervalDays == right?.IntervalDays &&
                left?.DayStartHour == right?.DayStartHour &&
                left?.WeekdayMask == right?.WeekdayMask &&
+               left?.Period == right?.Period && left?.MonthDays == right?.MonthDays &&
+               left?.ChinaWorkdays == right?.ChinaWorkdays &&
                Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
     }
 

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
@@ -331,11 +332,64 @@ public sealed class CustomWidgetAgentStudioTests
             Assert.True(File.Exists(Path.Combine(widgetDir, "SKILL.md")));
             Assert.True(File.Exists(Path.Combine(widgetDir, "AGENTS.md")));
             Assert.True(File.Exists(Path.Combine(widgetDir, "CLAUDE.md")));
+            string instructions = await File.ReadAllTextAsync(Path.Combine(widgetDir, "AGENTS.md"));
+            Assert.Contains("live desktop widget", instructions, StringComparison.Ordinal);
+            Assert.Contains("deskbox_upsert_widget", instructions, StringComparison.Ordinal);
+            Assert.DoesNotContain("200ms", instructions, StringComparison.Ordinal);
         }
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void OpenWorkspace_ReadsLatestWorkshopChoiceAndFallsBackWithoutChangingIt()
+    {
+        var temp = Directory.CreateTempSubdirectory("DeskBox editor ");
+        try
+        {
+            string workspace = temp.CreateSubdirectory("my widget").FullName;
+            string manifest = Path.Combine(workspace, "manifest.json");
+            File.WriteAllText(manifest, "{}");
+            string path = Path.Combine(temp.FullName, "studio-prefs.json");
+            using var workshop = new CustomWidgetStudioPreferencesStore(path);
+            DetectedCodeEditorInfo cursor = new("cursor", "Cursor", "Cursor.exe");
+            DetectedCodeEditorInfo code = new("vscode", "VS Code", "Code.exe");
+            var attempts = new List<ProcessStartInfo>();
+            bool Open(IReadOnlyList<DetectedCodeEditorInfo> detected, string? broken = null)
+            {
+                attempts.Clear();
+                return CustomWidgetAgentConnectorService.TryOpenWorkspaceInEditor(workspace, path, detected, start =>
+                {
+                    attempts.Add(start);
+                    if (start.FileName == broken) throw new System.ComponentModel.Win32Exception(2);
+                    return true;
+                });
+            }
+
+            Assert.True(Open([cursor, code]));
+            Assert.Equal("Cursor.exe", Assert.Single(attempts).FileName);
+            workshop.SetPreferredCodeEditor(CustomWidgetStudioPreferencesStore.EditorVsCode);
+            Assert.True(Open([cursor, code]));
+            var preferred = Assert.Single(attempts);
+            Assert.Equal("Code.exe", preferred.FileName);
+            Assert.Equal(workspace, preferred.WorkingDirectory);
+            Assert.Equal(new[] { workspace, manifest }, preferred.ArgumentList);
+            Assert.False(preferred.UseShellExecute);
+
+            Assert.True(Open([cursor]));
+            Assert.Equal("Cursor.exe", Assert.Single(attempts).FileName);
+            Assert.True(Open([cursor, code], "Code.exe"));
+            Assert.Equal(new[] { "Code.exe", "Cursor.exe" }, attempts.Select(item => item.FileName));
+            Assert.True(Open([]));
+            Assert.Equal("explorer.exe", Assert.Single(attempts).FileName);
+            Assert.Equal(workspace, Assert.Single(attempts[0].ArgumentList));
+            Assert.False(CustomWidgetAgentConnectorService.TryOpenWorkspaceInEditor(workspace, path, [], _ => false));
+            using var reloaded = new CustomWidgetStudioPreferencesStore(path);
+            Assert.Equal(CustomWidgetStudioPreferencesStore.EditorVsCode, reloaded.PreferredCodeEditor);
+        }
+        finally { temp.Delete(true); }
     }
 
     [Fact]
@@ -382,7 +436,6 @@ public sealed class CustomWidgetAgentStudioTests
             string prefsPath = Path.Combine(tempDir, "studio-prefs.json");
             var store = new CustomWidgetStudioPreferencesStore(prefsPath);
 
-            Assert.False(store.HasSeenPickElementTip);
             Assert.False(store.HasSeenAgentMcpGuide);
             Assert.Equal(string.Empty, store.PreferredAiProviderId);
             Assert.Equal(CustomWidgetStudioPreferencesStore.ChannelAuto, store.PreferredStudioChannel);
@@ -390,11 +443,7 @@ public sealed class CustomWidgetAgentStudioTests
             Assert.Equal(CustomWidgetStudioPreferencesStore.StageThemeAuto, store.StageWidgetTheme);
             Assert.True(store.LocateOnDesktopAfterCommit);
 
-            store.MarkPickElementTipSeen();
-            Assert.False(store.HasSeenChannelStepTour(CustomWidgetStudioPreferencesStore.ChannelDirect));
-            Assert.False(store.HasSeenChannelStepTour(CustomWidgetStudioPreferencesStore.ChannelAgentMcp));
             store.MarkAgentMcpGuideSeen();
-            store.MarkChannelStepTourSeen(CustomWidgetStudioPreferencesStore.ChannelDirect);
             store.SetPreferredAiProviderId("provider-deepseek");
             store.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
             Assert.Equal(CustomWidgetStudioPreferencesStore.ChannelDirect, store.PreferredStudioChannel);
@@ -404,19 +453,39 @@ public sealed class CustomWidgetAgentStudioTests
             store.SetLocateOnDesktopAfterCommit(false);
 
             var reloaded = new CustomWidgetStudioPreferencesStore(prefsPath);
-            Assert.True(reloaded.HasSeenPickElementTip);
             Assert.True(reloaded.HasSeenAgentMcpGuide);
-            Assert.True(reloaded.HasSeenChannelStepTour(CustomWidgetStudioPreferencesStore.ChannelDirect));
-            Assert.False(reloaded.HasSeenChannelStepTour(CustomWidgetStudioPreferencesStore.ChannelAgentMcp));
             Assert.Equal("provider-deepseek", reloaded.PreferredAiProviderId);
             Assert.Equal(CustomWidgetStudioPreferencesStore.ChannelAgentMcp, reloaded.PreferredStudioChannel);
             Assert.Equal(CustomWidgetStudioPreferencesStore.EditorCursor, reloaded.PreferredCodeEditor);
             Assert.Equal(CustomWidgetStudioPreferencesStore.StageThemeDark, reloaded.StageWidgetTheme);
             Assert.False(reloaded.LocateOnDesktopAfterCommit);
 
-            File.WriteAllText(prefsPath, """{"preferredStudioChannel":"web"}""");
-            var legacyNormalized = new CustomWidgetStudioPreferencesStore(prefsPath);
+            using (var fresh = JsonDocument.Parse(File.ReadAllText(prefsPath)))
+            {
+                Assert.False(fresh.RootElement.TryGetProperty("hasSeenPickElementTip", out _));
+                Assert.False(fresh.RootElement.TryGetProperty("hasSeenDirectStepTour", out _));
+                Assert.False(fresh.RootElement.TryGetProperty("hasSeenAgentStepTour", out _));
+            }
+
+            File.WriteAllText(prefsPath, """
+                {
+                  "preferredStudioChannel": "web", "preferredWebAiTarget": "legacy", "hasSeenWebStepTour": true,
+                  "hasSeenStudioChannelOnboardingV1": true, "preferredAiProviderId": "existing",
+                  "hasSeenPickElementTip": true, "hasSeenDirectStepTour": false, "hasSeenAgentStepTour": true
+                }
+                """);
+            using var legacyNormalized = new CustomWidgetStudioPreferencesStore(prefsPath);
             Assert.Equal(CustomWidgetStudioPreferencesStore.ChannelAuto, legacyNormalized.PreferredStudioChannel);
+            Assert.True(legacyNormalized.HasSeenAgentMcpGuide);
+            legacyNormalized.SetPreferredCodeEditor(CustomWidgetStudioPreferencesStore.EditorTrae);
+            using var saved = JsonDocument.Parse(File.ReadAllText(prefsPath));
+            Assert.Equal("existing", saved.RootElement.GetProperty("preferredAiProviderId").GetString());
+            Assert.True(saved.RootElement.GetProperty("hasSeenStudioChannelOnboardingV1").GetBoolean());
+            Assert.True(saved.RootElement.GetProperty("hasSeenPickElementTip").GetBoolean());
+            Assert.False(saved.RootElement.GetProperty("hasSeenDirectStepTour").GetBoolean());
+            Assert.True(saved.RootElement.GetProperty("hasSeenAgentStepTour").GetBoolean());
+            Assert.False(saved.RootElement.TryGetProperty("preferredWebAiTarget", out _));
+            Assert.False(saved.RootElement.TryGetProperty("hasSeenWebStepTour", out _));
 
             const string v1Manifest = """{"schemaVersion":1,"id":"custom.v1","name":"V1","root":"main","elements":{"main":{"type":"Text","text":"Initial"}}}""";
             string refinementPrompt = CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(
@@ -550,10 +619,6 @@ public sealed class CustomWidgetAgentStudioTests
         Assert.DoesNotContain("x:Name=\"AiSettingsEntryCard\"", windowXaml, StringComparison.Ordinal);
         Assert.Contains("x:Key=\"AiSettingsSectionTemplate\"", windowXaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"AiSettingsSection\"", windowXaml, StringComparison.Ordinal);
-
-        string aiNavIconSvg = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Assets/SettingsNavIcons/ai-settings.svg"));
-        Assert.Contains("ic_fluent_bot_sparkle_20_color", aiNavIconSvg, StringComparison.Ordinal);
-        Assert.Contains("radialGradient", aiNavIconSvg, StringComparison.Ordinal);
 
         // Unified 2-tab hub header & toolbar live in FeatureWidgetsSectionTemplate (Pattern A)
         Assert.Contains("x:Name=\"FeatureWidgetsHubSelectorBar\"", windowXaml, StringComparison.Ordinal);
@@ -804,7 +869,7 @@ public sealed class CustomWidgetAgentStudioTests
 
             string resolvedOfficial = await officialStore.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.SystemPulseTemplateId);
             CustomWidgetManifest upgradedManifest = CustomWidgetManifestParser.Parse(resolvedOfficial).Manifest!;
-            Assert.Equal("1.0.1", upgradedManifest.Version);
+            Assert.Equal("2.0.0", upgradedManifest.Version);
             Assert.Equal(CustomWidgetOriginKinds.Official, upgradedManifest.Origin);
             Assert.False(upgradedManifest.IsCustomized);
             Assert.Equal("running", (await officialStore.LoadAsync()).State["status"]);
@@ -1592,14 +1657,10 @@ public sealed class CustomWidgetAgentStudioTests
         Assert.Contains("`$.root`: Missing root element", repairEn, StringComparison.Ordinal);
         Assert.DoesNotContain("校验未通过", repairEn, StringComparison.Ordinal);
 
-        string agentKo = CustomWidgetTemplates.BuildLocalAgentPrompt(
+        string agentKo = CustomWidgetAgentConnectorService.BuildStudioAgentMcpPrompt(
             "Make a compact Pomodoro widget",
-            @"C:\Data\SKILL.md",
-            @"C:\Data\w1\manifest.json",
-            @"C:\Data",
             uiLanguage: "ko-KR");
         Assert.Contains("Korean (한국어)", agentKo, StringComparison.Ordinal);
-        Assert.Contains(@"C:\Data\SKILL.md", agentKo, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1794,6 +1855,8 @@ public sealed class CustomWidgetAgentStudioTests
             Assert.Contains("零扫描回退方案", studioMcpPrompt, StringComparison.Ordinal);
             Assert.Contains("SKILL.md", studioMcpPrompt, StringComparison.Ordinal);
             Assert.Contains("widget validate --file", studioMcpPrompt, StringComparison.Ordinal);
+            Assert.Contains("widget apply --file", studioMcpPrompt, StringComparison.Ordinal);
+            Assert.DoesNotContain("200ms", studioMcpPrompt, StringComparison.Ordinal);
             Assert.DoesNotContain("立即停止", studioMcpPrompt, StringComparison.Ordinal);
         }
         finally
@@ -2591,14 +2654,25 @@ public sealed class CustomWidgetAgentStudioTests
             Assert.Equal("Complete 1.6.0 AI runtime verification by Thursday.", vm.Collections["items"][0].Fields["text"]);
             Assert.Equal("译文", vm.Collections["items"][0].Fields["tag"]);
 
-            // Step C: Drop a .md file -> ${drop.text} flows into ai.run and prepends 1 more item
+            // Step C: Review dropped text locally, then send it explicitly. Automatic
+            // submission is only allowed after opting in through the widget setting.
             string meetingFile = Path.Combine(tempDir, "meeting.md");
             await File.WriteAllTextAsync(meetingFile, "# Sprint Sync\n- Verify PlanetColor icon\n- Check 13 locales", Encoding.UTF8);
 
             bool imported = await vm.ImportDroppedFilesAsync([meetingFile]);
             Assert.True(imported);
+            Assert.Contains("Sprint Sync", vm.State["draft"], StringComparison.Ordinal);
+            Assert.DoesNotContain("Sprint Sync", lastUserPrompt, StringComparison.Ordinal);
+            Assert.Single(vm.Collections["items"]);
+            await vm.ExecuteActionsAsync(refineButton.OnClick!);
             Assert.Contains("Sprint Sync", lastUserPrompt, StringComparison.Ordinal);
             Assert.Equal(2, vm.Collections["items"].Count);
+
+            await vm.SetSettingValueAsync("runOnDrop", "true");
+            await File.WriteAllTextAsync(meetingFile, "# Design review", Encoding.UTF8);
+            Assert.True(await vm.ImportDroppedFilesAsync([meetingFile]));
+            Assert.Contains("Design review", lastUserPrompt, StringComparison.Ordinal);
+            Assert.Equal(3, vm.Collections["items"].Count);
         }
         finally
         {
@@ -3066,51 +3140,31 @@ public sealed class CustomWidgetAgentStudioTests
                 I18n = zhDict,
                 CultureName = "zh-CN"
             });
-        Assert.True(step1.IsSuccess, step1.ErrorMessage);
-        Assert.Equal("25", step1.StateSet["progress"]);
-        Assert.Equal("true", step1.StateSet["isBusy"]);
-        Assert.Single(step1.DirtyCollections["events"]);
-
-        var stateAfterStep1 = new Dictionary<string, string>(manifest.State, StringComparer.Ordinal);
-        foreach ((string k, string v) in step1.StateSet)
+        static void AssertDemo(CustomWidgetScriptExecutionResult result, string percent, bool busy, int events)
         {
-            stateAfterStep1[k] = v;
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            Assert.True(result.Invoked);
+            Assert.Equal(percent, result.Computed["normalizedProgress"].GetString());
+            Assert.Equal(busy, result.Computed["busy"].GetBoolean());
+            Assert.Equal(events, result.Computed["displayEvents"].GetArrayLength());
+            Assert.DoesNotContain("progress", result.StateSet.Keys);
+            Assert.DoesNotContain("isBusy", result.StateSet.Keys);
+            Assert.DoesNotContain("events", result.DirtyCollections.Keys);
         }
 
-        var doneRes = CustomWidgetScriptEngine.Execute(
-            validation.CompiledScript!,
-            "markComplete",
-            new CustomWidgetScriptExecutionInput
-            {
-                State = stateAfterStep1,
-                Collections = new Dictionary<string, List<CustomWidgetRecord>>
+        AssertDemo(step1, "25", true, 1);
+        CustomWidgetScriptExecutionResult Next(string name, CustomWidgetScriptExecutionResult previous) =>
+            CustomWidgetScriptEngine.Execute(validation.CompiledScript!, name,
+                new CustomWidgetScriptExecutionInput
                 {
-                    ["events"] = step1.DirtyCollections["events"]
-                },
-                I18n = zhDict,
-                CultureName = "zh-CN"
-            });
-        Assert.True(doneRes.IsSuccess, doneRes.ErrorMessage);
-        Assert.Equal("100", doneRes.StateSet["progress"]);
-        Assert.Equal("false", doneRes.StateSet["isBusy"]);
-        Assert.Equal(2, doneRes.DirtyCollections["events"].Count);
-
-        var resetRes = CustomWidgetScriptEngine.Execute(
-            validation.CompiledScript!,
-            "resetHud",
-            new CustomWidgetScriptExecutionInput
-            {
-                State = stateAfterStep1,
-                Collections = new Dictionary<string, List<CustomWidgetRecord>>
-                {
-                    ["events"] = doneRes.DirtyCollections["events"]
-                },
-                I18n = zhDict,
-                CultureName = "zh-CN"
-            });
-        Assert.True(resetRes.IsSuccess, resetRes.ErrorMessage);
-        Assert.Equal("0", resetRes.StateSet["progress"]);
-        Assert.Empty(resetRes.DirtyCollections["events"]);
+                    State = manifest.State,
+                    Computed = previous.Computed,
+                    I18n = zhDict,
+                    CultureName = "zh-CN"
+                });
+        var done = Next("markComplete", step1);
+        AssertDemo(done, "100", false, 2);
+        AssertDemo(Next("resetHud", done), "0", false, 0);
     }
 
     [Fact]

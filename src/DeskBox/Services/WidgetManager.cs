@@ -153,12 +153,6 @@ public sealed partial class WidgetManager
     private readonly IQuickCaptureSettings? _quickCaptureSettings;
     private const string ManagedShortcutDescriptionPrefix = "DeskBox mapped widget shortcut:";
 
-    /// <summary>
-    /// Retry cadence for a layer refresh deferred behind an animating tray
-    /// toggle (longest animation tier runs ~700ms, so a few retries settle).
-    /// </summary>
-    private const int LayerRefreshDuringToggleRetryDelayMs = 250;
-
     private readonly SettingsService _settingsService;
     private readonly FileService _fileService;
     private readonly OrganizerService _organizerService;
@@ -334,8 +328,9 @@ public sealed partial class WidgetManager
                 hasNativeVisibleWidgets;
         _lastNativeWidgetVisibilityForMemoryCleanup = hasNativeVisibleWidgets;
 
-        App.Current.ObserveWidgetVisibilityForImmediateWorkingSetTrim(visibility, reason);
+        App.Current.ObserveWidgetVisibilityForMemoryMaintenance(visibility);
         _setMonitorOcclusionPausedAction?.Invoke(!hasNativeVisibleWidgets);
+        if (observedNativeVisibility == true) QueueOcclusionCheckAfterNativeShow();
         RefreshCompositorPressureSnapshot();
 
         if (!stateChanged &&
@@ -412,26 +407,31 @@ public sealed partial class WidgetManager
             .ToList();
     }
 
-    public void BeginWidgetInteraction(string reason)
+    public WidgetInteraction BeginWidgetInteraction(string reason) =>
+        BeginWidgetInteraction(reason, WidgetInteractionKind.Control, IntPtr.Zero);
+
+    internal WidgetInteraction BeginWidgetInteraction(string reason, WidgetInteractionKind kind, IntPtr origin,
+        string? dragId = null)
     {
         App.NotifyMemoryCleanupActivity();
         _idlePeerOrderGeneration++;
         // A user interaction ends any open removal grace immediately (spec
         // 5.6): the user is actively working with the widgets right now.
         EndRemovalGraceByUserAction?.Invoke();
-        _sessionManager.BeginInteraction(reason);
+        WidgetInteraction operation = _sessionManager.BeginInteraction(reason, kind, origin, dragId);
+        OperationStarted(operation);
+        return operation;
     }
 
-    public void EndWidgetInteraction(string reason)
+    private void OnWidgetInteractionCompleted(WidgetInteraction operation)
     {
-        _sessionManager.EndInteraction(reason);
-        if (!_sessionManager.IsInteractionActive)
+        if (operation.Kind != WidgetInteractionKind.Control) ResetOutsideInput();
+        if (_sessionManager.HasExternalOperation) return;
+        long latest = _sessionManager.LastOperationId;
+        UiDispatch.PostAfterCallback(() =>
         {
-            RestoreTemporarilyRaisedWidgetsToDesktopLayer(
-                $"{reason}-interaction-ended");
-            QueueIdleWidgetZOrderNormalization(reason);
-            App.Current.ReconcileQuiescenceWorkingSetTrimSchedule();
-        }
+            if (latest == _sessionManager.LastOperationId) FinishOperation(operation);
+        });
     }
 
     public event Action<string>? WidgetRemoved;
@@ -458,11 +458,13 @@ public sealed partial class WidgetManager
         bool foregroundLocal = IsDeskBoxForegroundWindow(foregroundWindow) ||
                                IsDesktopShellWindow(foregroundWindow) ||
                                IsTaskbarWindow(foregroundWindow);
+        bool presented = GetLoadedDesktopWindows().Any(w => w.Visible &&
+            ObserveTrayWindow(w) == TrayWindowState.Presented);
         var context = new TrayToggleDecisionContext(
             WidgetLayerService.UsesDesktopPinnedMode(),
             WidgetLayerService.UsesQuickRevealMode(),
-            _widgetsRaisedFromTray,
-            HasVisibleWidgets,
+            _widgetsRaisedFromTray && presented,
+            presented,
             foregroundLocal);
         bool shouldHide = TrayToggleDecisionPolicy.ShouldHide(context);
         string reason = context.IsQuickRevealMode
@@ -501,6 +503,11 @@ public sealed partial class WidgetManager
             source,
             async () =>
             {
+                if (_hideAfterOperation && BlocksOutsideDismiss)
+                {
+                    _hideAfterOperation = false;
+                    return;
+                }
                 if (ShouldHideWidgetsForTrayToggle())
                 {
                     await SetAllWidgetsVisibleCoreAsync(false);
@@ -545,6 +552,9 @@ public sealed partial class WidgetManager
         {
             App.LogVerbose($"[TrayToggle] operation-end source={source}");
             _trayVisibilityOperationGate.Release();
+            // Covers ordinary show/hide, creation, and tray raises. A
+            // queued successor owns the next opportunity to drain the work.
+            ApplyDeferredLayerSettings();
         }
     }
 
@@ -611,6 +621,7 @@ public sealed partial class WidgetManager
         _todoSettings = todoSettings;
         _quickCaptureSettings = quickCaptureSettings;
         _fileService = fileService;
+        _fileService.BeginShellInteraction = BeginShellTransfer;
         _organizerService = organizerService;
         _themeService = themeService;
         _quickCaptureService = quickCaptureService;
@@ -620,6 +631,7 @@ public sealed partial class WidgetManager
         _widgetRegistry = WidgetRegistry.Default;
         _sessionManager = new WidgetSessionManager(App.LogVerbose, App.Log);
         _sessionManager.InteractionActiveChanged += OnSessionInteractionActiveChanged;
+        _sessionManager.InteractionCompleted += OnWidgetInteractionCompleted;
         _fileWidgetHostDiagnostics = new FileWidgetHostDiagnostics();
         _trayToggleRequestQueue = new(ExecuteQueuedTrayToggleAsync, onAcceptedWhileBusy: CancelStalledHideBatchForQueuedToggle);
         InitializeCapsuleArrangementState();
@@ -631,6 +643,8 @@ public sealed partial class WidgetManager
         }
         _lastWidgetLayerMode = SettingsService.NormalizeWidgetLayerModeSetting(_settingsService.Settings.WidgetLayerMode);
         _lastKeepWidgetsVisibleOnShowDesktop = _settingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop;
+        _lastClickScope = SettingsService.NormalizeDynamicClickRaiseScopeSetting(
+            _settingsService.Settings.WidgetShell.DynamicClickRaiseScope);
         _lastPerformanceSettings =
             PerformanceSettingsPolicy.Resolve(_settingsService.Settings);
         _lastIdleWorkingSetTrimEnabled =
@@ -645,6 +659,8 @@ public sealed partial class WidgetManager
         CustomWidgetHostSnapshotService.RegisterTodoWidgetRefresher(RefreshTodoWidgetAsync);
         CustomWidgetHostSnapshotService.RegisterTodoLiveMutationBridge(CreateTodoLiveMutationBridge());
         _settingsService.SettingsChanged += OnSettingsChanged;
+        _lastSyncMappedWidgetShortcuts = settingsService.CommittedMappedShortcutSync;
+        _settingsService.PersistenceSucceeded += ApplyMappedShortcutSyncSettingIfChanged;
         _settingsService.AppearancePreviewChanged += ApplyAppearancePreview;
         _themeService.AppearanceChanged += ApplyAppearancePreview;
         App.Log(
@@ -771,25 +787,19 @@ public sealed partial class WidgetManager
 
         RefreshWidgetGroupPresentationDefaultsIfChanged();
         ApplyPerformanceSettingsIfChanged();
-        ApplyMappedShortcutSyncSettingIfChanged();
     }
 
-    private bool? _lastSyncMappedWidgetShortcuts;
+    private bool _lastSyncMappedWidgetShortcuts;
 
     private void ApplyMappedShortcutSyncSettingIfChanged()
     {
-        bool current = _settingsService.Settings.FileWidget.SyncMappedWidgetShortcuts;
-        if (_lastSyncMappedWidgetShortcuts == current)
-        {
-            return;
-        }
-
-        bool isInitialObservation = _lastSyncMappedWidgetShortcuts is null;
-        _lastSyncMappedWidgetShortcuts = current;
-        if (!isInitialObservation)
-        {
-            _ = Task.Run(() => SyncStorageFolderEntries());
-        }
+        // A settings-change notification can precede storage, including
+        // failures. Only an acknowledged preference may remove shortcuts.
+        bool committed = _settingsService.CommittedMappedShortcutSync;
+        if (_lastSyncMappedWidgetShortcuts == committed || !_settingsService.CanMutateProfile ||
+            _settingsService.LoadCommitFailed) return;
+        _lastSyncMappedWidgetShortcuts = committed;
+        _ = RefreshMappedShortcutsAsync(committed);
     }
 
     private void ApplyPerformanceSettingsIfChanged()
@@ -845,26 +855,26 @@ public sealed partial class WidgetManager
             return;
         }
 
-        if (_isTogglingWidgetsDesktopLayer)
+        // The settings IPC and the local settings event may arrive in
+        // either order. A duplicate refresh has no authority to hide a live
+        // Quick Reveal or end a newer explicitly raised group.
+        if (LayerSettingsChanged())
         {
-            // A raise/hide toggle is animating. This refresh force-restores
-            // every visible window, and show animations have no
-            // CanRestoreDesktopLayer guard — running it mid-animation would
-            // dismantle the band being raised (the QR topmost band
-            // especially). This path is also the only immediate re-layerer
-            // for already-visible windows on QR→dynamic switches, so the
-            // refresh is deferred until the toggle settles, never dropped.
-            UiDispatch.RunOrDefer(async () =>
-            {
-                await Task.Delay(LayerRefreshDuringToggleRetryDelayMs);
-                if (!App.IsShuttingDown)
-                {
-                    RefreshVisibleWidgetDesktopLayers(reason);
-                }
-            });
+            ApplyWidgetLayerModeIfChanged();
+            return;
+        }
+        if (_widgetsRaisedFromTray) return;
+        if (LayerChangeBlocked)
+        {
+            _refreshAfterOperation = true;
             return;
         }
 
+        RefreshVisibleWidgetDesktopLayersCore(reason);
+    }
+
+    private void RefreshVisibleWidgetDesktopLayersCore(string reason)
+    {
         App.Log($"[WidgetManager] Refresh visible widget desktop layers reason={reason}");
         if (WidgetLayerService.UsesQuickRevealMode())
         {
@@ -873,22 +883,8 @@ public sealed partial class WidgetManager
         }
 
         ClearTemporaryRaiseLease(reason);
-        foreach (var window in GetLoadedDesktopWindows())
-        {
-            if (!window.Visible)
-            {
-                continue;
-            }
-
-            try
-            {
-                window.ForceRestoreDesktopLayerFromManager();
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[WidgetManager] Failed to refresh widget desktop layer {FormatHostWindow(window)}: {ex}");
-            }
-        }
+        if (_widgetsRaisedFromTray) EndPresentation(reason);
+        ReturnToDesktop(GetLoadedDesktopWindows(), reason);
 
         QueueIdleWidgetZOrderNormalization(reason);
     }
@@ -953,6 +949,11 @@ public sealed partial class WidgetManager
             WidgetStartupRestorePolicy.SelectEnabledWidgets(
                 _settingsService.Settings,
                 IsDeleted);
+
+        if (GetFeatureWidgetEnabledState(WidgetKind.Music))
+        {
+            _ = RefreshMusicLyricsFoldersAsync();
+        }
 
         foreach (var unsupportedConfig in enabledConfigs.Where(widget => !_widgetRegistry.CanCreateWindow(widget.WidgetKind)))
         {
@@ -1115,6 +1116,7 @@ public sealed partial class WidgetManager
     /// </summary>
     public async Task CreateManagedWidgetAsync(string? name = null)
     {
+        var cells = await ReadCreationHintsAsync();
         WidgetConfig config = CreateManagedWidgetConfig(name);
 
         // Unified new-widget funnel (spec 5.8): resolves the target display
@@ -1122,13 +1124,13 @@ public sealed partial class WidgetManager
         // in available space, and homes the widget there. The old
         // first-run default-screen branch is gone — SpecificDisplay covers it
         // without implicitly pinning to a global default.
-        ApplyNewWidgetPlacement(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = cells });
         if (!config.NeedsInitialPlacement && !HasUsableWorkArea())
         {
             config.NeedsInitialPlacement = true;
         }
 
-        _settingsService.Settings.Widgets.Add(config);
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
 
         await RevealCreatedOrEnabledAsync(config);
@@ -1178,10 +1180,10 @@ public sealed partial class WidgetManager
                     Width = _settingsService.Settings.DefaultWidgetWidth,
                     Height = _settingsService.Settings.DefaultWidgetHeight
                 };
-                ApplyNewWidgetPlacement(config);
+                ApplyNewWidgetPlacement(config, new() { IconCells = await ReadCreationHintsAsync() });
                 if (!_settingsService.Settings.WidgetLayout.Widgets.Any(w => string.Equals(w.Id, config.Id, StringComparison.Ordinal)))
                 {
-                    _settingsService.Settings.WidgetLayout.Widgets.Add(config);
+                    AddPlacedWidget(config);
                     await _settingsService.SaveAsync();
                 }
 
@@ -1207,6 +1209,7 @@ public sealed partial class WidgetManager
         string folderPath,
         bool skipConflictCheck)
     {
+        var cells = await ReadCreationHintsAsync();
         string normalizedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath));
         if (!skipConflictCheck)
         {
@@ -1232,8 +1235,8 @@ public sealed partial class WidgetManager
         };
         _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
 
-        ApplyNewWidgetPlacement(config);
-        _settingsService.Settings.Widgets.Add(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = cells });
+        AddPlacedWidget(config);
         await SyncMappedWidgetShortcutAsync(config);
         await _settingsService.SaveAsync();
 
@@ -1660,8 +1663,15 @@ public sealed partial class WidgetManager
     private async Task SetAllWidgetsVisibleCoreAsync(bool visible)
     {
         using var perfScope = PerformanceLogger.Measure("WidgetManager.SetAllWidgetsVisible", $"visible={visible}");
+        if (!visible && BlocksOutsideDismiss)
+        {
+            _hideAfterOperation = true;
+            return;
+        }
+        _hideAfterOperation = false;
+        _presentation.Advance();
         bool holdQuickRevealTopMostDuringHide =
-            !visible &&
+            !visible && !_presentation.Yielded &&
             _widgetsRaisedFromTray &&
             WidgetLayerService.UsesQuickRevealMode();
         App.LogVerbose(
@@ -1676,59 +1686,8 @@ public sealed partial class WidgetManager
             // startup session so later automatic passes can re-show freely.
             ClearStartupHiddenSession("set-all-visible");
             App.CancelBackgroundMemoryCleanup();
-            var candidates = _settingsService.Settings.Widgets
-                .Where(IsSessionCandidate)
-                .ToList();
-            App.LogVerbose($"[TrayBatch] SetAllVisible candidates={candidates.Count} widgets={FormatWidgetList(candidates)}");
-
-            var windowsToShow = new List<IDesktopWidgetWindow>();
-            foreach (var widget in candidates)
-            {
-                try
-                {
-                    var window = await PrepareWidgetForBatchShowAsync(widget, showRaisedWhileInitializing: true);
-                    if (window is null)
-                    {
-                        continue;
-                    }
-
-                    windowsToShow.Add(window);
-                }
-                catch (Exception ex)
-                {
-                    App.Log($"[WidgetManager] Failed to prepare widget for visible state '{widget.Name}' ({widget.Id}): {ex}");
-                }
-            }
-
-            App.LogVerbose($"[TrayBatch] SetAllVisible preparedShow={windowsToShow.Count}/{candidates.Count}");
-            var windowsToAnimate = windowsToShow
-                .Where(window => !window.Visible)
-                .ToList();
-            PrepareTrayShowAnimations(windowsToAnimate);
-
-            var shownWindows = new List<IDesktopWidgetWindow>();
-            foreach (var window in windowsToShow)
-            {
-                try
-                {
-                    if (window.Visible)
-                    {
-                        shownWindows.Add(window);
-                        continue;
-                    }
-
-                    window.ShowPreparedAtDesktopLayer(
-                        persistVisibility: false,
-                        deferRevealUntilAnimationReady: true);
-                    shownWindows.Add(window);
-                }
-                catch (Exception ex)
-                {
-                    try { window.RevealPreparedTrayShow(); }
-                    catch { }
-                    App.Log($"[WidgetManager] Failed to show prepared widget at desktop layer {FormatHostWindow(window)}: {ex}");
-                }
-            }
+            var (windowsToShow, windowsToAnimate) = await PrepareTrayBatchAsync(creation: null);
+            var shownWindows = ShowPreparedBatch(windowsToShow, windowsToAnimate, raise: false, creation: null);
 
             await CommitAndRevealPreparedTrayShowWindowsAsync(shownWindows);
             PlayPreparedTrayShowAnimations(windowsToAnimate);
@@ -1790,6 +1749,7 @@ public sealed partial class WidgetManager
 
             ClearTemporaryRaiseLease("set-all-hidden");
             SetWidgetsRaisedFromTray(false);
+            _presentation.Begin([]);
             _sessionManager.MarkHidden("set-all-hidden");
             long endedRaiseGeneration = _trayRaiseBatchGeneration;
             _trayRaiseBatchGeneration++;
@@ -2143,83 +2103,6 @@ public sealed partial class WidgetManager
     }
 
     /// <summary>
-    /// Pins every widget surface (widgets and groups) to the monitor named by
-    /// <paramref name="stableId"/> and repositions all live windows onto it.
-    /// Returns the number of widget configs whose binding changed.
-    /// </summary>
-    public async Task<int> PinAllWidgetSurfacesToScreenAsync(string stableId)
-    {
-        if (string.IsNullOrWhiteSpace(stableId))
-        {
-            return 0;
-        }
-
-        EndRemovalGraceByUserAction?.Invoke();
-
-        var settings = _settingsService.Settings;
-        int changed = 0;
-        foreach (WidgetConfig widget in settings.Widgets)
-        {
-            if (widget.ScreenBindingMode != WidgetScreenBindingMode.Pinned ||
-                !string.Equals(widget.BoundScreenId, stableId, StringComparison.OrdinalIgnoreCase))
-            {
-                widget.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
-                widget.BoundScreenId = stableId;
-                changed++;
-            }
-        }
-
-        foreach (WidgetGroupConfig group in settings.WidgetGroups)
-        {
-            group.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
-            group.BoundScreenId = stableId;
-        }
-
-        await _settingsService.SaveAsync();
-
-        long generation = DateTimeOffset.UtcNow.UtcTicks;
-        IReadOnlyList<IDesktopWidgetWindow> windows = GetLoadedDesktopWindows();
-        foreach (IDesktopWidgetWindow window in windows)
-        {
-            window.BeginDisplayTopologyTransition(generation);
-        }
-
-        try
-        {
-            foreach (IDesktopWidgetWindow window in windows)
-            {
-                try
-                {
-                    window.RestoreBoundsForCurrentTopology();
-                }
-                catch (Exception ex)
-                {
-                    App.Log(
-                        $"[WidgetManager] Pin-all reposition failed for " +
-                        $"'{window.Identity.WidgetId}': {ex.Message}");
-                }
-            }
-        }
-        finally
-        {
-            foreach (IDesktopWidgetWindow window in windows)
-            {
-                window.EndDisplayTopologyTransition(generation);
-            }
-        }
-
-        foreach (IDesktopWidgetWindow window in windows)
-        {
-            CaptureCurrentTopologyLayout(window.Config);
-            // Batch move = one-shot user placement (spec task 1.7): each
-            // moved surface's entry becomes authoritative.
-            MarkSurfaceEntryAuthoritative(window.Config, stableIdOverride: stableId);
-        }
-
-        return changed;
-    }
-
-    /// <summary>
     /// Re-places widgets that were created while no usable display work area
     /// existed. Consumes the <see cref="WidgetConfig.NeedsInitialPlacement"/>
     /// flag exactly once per widget; safe to call on every topology change
@@ -2260,6 +2143,7 @@ public sealed partial class WidgetManager
                 CommitInitialNewWidgetAuthority(config);
             }
 
+            RecordCreatedBatch(pending);
             _settingsService.SaveDebounced();
             foreach (WidgetConfig config in pending)
             {
@@ -2806,58 +2690,14 @@ public sealed partial class WidgetManager
 
         App.Log(
             $"[TrayBatch] RestoreDesktopLayer force={force} file={_fileWidgets.Count} content={_contentWidgets.Count}");
+        var windows = GetLoadedDesktopWindows()
+            .Where(w => w.Visible && (_presentation.Contains(w.WindowHandle) ||
+                _temporaryRaiseLease.ActiveWindowHandles.Contains(w.WindowHandle))).ToArray();
         ClearTemporaryRaiseLease("raised-session-restored");
-        SetWidgetsRaisedFromTray(false);
-        long endedRaiseGeneration = _trayRaiseBatchGeneration;
-        _trayRaiseBatchGeneration++;
-        StopTrayLayerRestoreMonitor();
-        IReadOnlyList<IDesktopWidgetWindow> windows =
-            GetWindowsInIdleHighestFirstOrder(
-                GetLoadedDesktopWindows().Where(window => window.Visible));
-        foreach (IDesktopWidgetWindow window in windows)
-        {
-            try
-            {
-                window.PrepareForGroupDesktopRestoreFromManager();
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[WidgetManager] Failed to prepare widget desktop layer restore {FormatHostWindow(window)}: {ex}");
-            }
-        }
-
-        // Establish one shared external boundary for the group in a single
-        // DeferWindowPos transaction rather than N per-window restores.
-        _idlePeerOrderGeneration++;
-        bool applied = WidgetLayerService.RestoreGroupPreservingForeground(
-            windows.Select(window => window.WindowHandle).ToList(),
-            "raised-session-restored",
-            out RelativeLayerRestoreDisposition disposition);
-        bool placedAtDesktopLayer =
-            disposition != RelativeLayerRestoreDisposition.PreservePeerOrder;
-        foreach (IDesktopWidgetWindow window in windows)
-        {
-            try
-            {
-                window.CompleteGroupDesktopRestoreFromManager(placedAtDesktopLayer);
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[WidgetManager] Failed to finalize widget desktop layer restore {FormatHostWindow(window)}: {ex}");
-            }
-        }
-        App.LogVerbose(
-            $"[TrayBatch] RestoreDesktopLayer group-applied={applied} " +
-            $"count={windows.Count} order={FormatIdlePeerOrder(windows)}");
-        // Guests are normally swept by the quick-reveal hide path; this restore
-        // (e.g. a layer-mode switch away from quick reveal) is the second
-        // session-end exit and must not leave orphaned topmost guests.
-        SweepRaisedBandGuests("raised-session-restored", endedRaiseGeneration);
+        EndPresentation("raised-session-restored");
+        ReturnToDesktop(windows, "raised-session-restored");
     }
 
-    /// <summary>
-    /// Update the persisted position lock state for a widget.
-    /// </summary>
     public bool SetWidgetPositionLocked(string widgetId, bool locked)
     {
         if (_fileWidgets.TryGetValue(widgetId, out var loadedEntry))
@@ -2935,8 +2775,11 @@ public sealed partial class WidgetManager
         StopInteractionLeakWatchdog();
         DisposeManagedStorageRootWatcher();
         _sessionManager.InteractionActiveChanged -= OnSessionInteractionActiveChanged;
+        _sessionManager.InteractionCompleted -= OnWidgetInteractionCompleted;
+        _fileService.BeginShellInteraction = null;
         DisposeWidgetDetachPlacementPreview();
         _settingsService.SettingsChanged -= OnSettingsChanged;
+        _settingsService.PersistenceSucceeded -= ApplyMappedShortcutSyncSettingIfChanged;
         _settingsService.AppearancePreviewChanged -= ApplyAppearancePreview;
         _themeService.AppearanceChanged -= ApplyAppearancePreview;
 
@@ -3068,12 +2911,13 @@ public sealed partial class WidgetManager
         return _settingsService.Settings.Widgets.FirstOrDefault(widget => widget.Id == widgetId);
     }
 
-    private async Task SyncMappedWidgetShortcutAsync(WidgetConfig config)
+    private async Task SyncMappedWidgetShortcutAsync(
+        WidgetConfig config, MappedFolderRename? previousMapping = null)
     {
         StaOperationResult<bool> result = await s_mappedShortcutRunner.RunAsync(
             () =>
             {
-                SyncMappedWidgetShortcut(config);
+                SyncMappedWidgetShortcut(config, previousMapping: previousMapping);
                 return true;
             },
             CancellationToken.None).ConfigureAwait(false);
@@ -3084,39 +2928,59 @@ public sealed partial class WidgetManager
         }
     }
 
-    private void SyncMappedWidgetShortcut(WidgetConfig config, string? displayNameOverride = null)
+    private void SyncMappedWidgetShortcut(
+        WidgetConfig config, string? displayNameOverride = null, MappedFolderRename? previousMapping = null)
     {
-        if (!_settingsService.Settings.FileWidget.SyncMappedWidgetShortcuts ||
-            config.FollowsDefaultStoragePath ||
-            string.IsNullOrWhiteSpace(config.MappedFolderPath))
-        {
-            RemoveMappedWidgetShortcut(config);
-            return;
-        }
+        if (!_settingsService.CanMutateProfile || _settingsService.LoadCommitFailed ||
+            config.FollowsDefaultStoragePath || string.IsNullOrWhiteSpace(config.MappedFolderPath)) return;
 
         try
         {
             string rootPath = GetManagedStorageRootPath();
-            Directory.CreateDirectory(rootPath);
+            bool enabled = _settingsService.CommittedMappedShortcutSync;
+            using var root = ManagedOutputDirectory.Pin(rootPath, create: enabled);
 
             string targetPath = Path.GetFullPath(config.MappedFolderPath);
             string shortcutPath = GetExistingMappedWidgetShortcutPath(config.Id, rootPath);
+            string previousPath = previousMapping is null ? string.Empty :
+                GetExistingMappedWidgetShortcutPath(config.Id, rootPath, previousMapping);
+            if (!enabled)
+            {
+                DeleteMappedWidgetShortcut(shortcutPath, config.Id);
+                DeleteMappedWidgetShortcut(previousPath, config.Id, previousMapping);
+                return;
+            }
             string desiredShortcutPath = BuildAvailableMappedShortcutPath(
                 displayNameOverride ?? config.Name,
                 config.Id,
                 rootPath,
-                shortcutPath);
+                shortcutPath,
+                previousPath);
 
-            if (!string.Equals(shortcutPath, desiredShortcutPath, StringComparison.OrdinalIgnoreCase))
+            if (ManagedPath.Same(shortcutPath, desiredShortcutPath))
             {
-                DeleteMappedWidgetShortcut(shortcutPath, config.Id);
-                shortcutPath = desiredShortcutPath;
+                DeleteMappedWidgetShortcut(previousPath, config.Id, previousMapping);
+                return;
             }
 
-            ShortcutHelper.CreateOrUpdateFolderShortcut(
-                shortcutPath,
-                targetPath,
-                BuildMappedWidgetShortcutDescription(config.Id));
+            // Renaming an aliased folder can keep the same .lnk name.
+            // Stage its replacement before retiring the verified old link.
+            // Never overwrite a competing file, even on that same-name path.
+            bool reusePreviousName = ManagedPath.Same(previousPath, desiredShortcutPath);
+            string staged = Path.Combine(rootPath, $".deskbox-{Guid.NewGuid():N}.tmp.lnk");
+            try
+            {
+                ShortcutHelper.CreateOrUpdateFolderShortcut(staged, targetPath, BuildMappedWidgetShortcutDescription(config.Id));
+                if (!_settingsService.CommittedMappedShortcutSync || IsDeleted(config.Id) ||
+                    !ManagedPath.Same(rootPath, GetManagedStorageRootPath()) ||
+                    !ManagedPath.Same(targetPath, config.MappedFolderPath)) return;
+                if (reusePreviousName) DeleteMappedWidgetShortcut(previousPath, config.Id, previousMapping);
+                StorageMigrationNativeMethods.PublishCopy(staged, desiredShortcutPath);
+                ShortcutHelper.InvalidateStoredMetadataCache(desiredShortcutPath);
+            }
+            finally { DeleteMappedWidgetShortcut(staged, config.Id); }
+            DeleteMappedWidgetShortcut(shortcutPath, config.Id);
+            if (!reusePreviousName) DeleteMappedWidgetShortcut(previousPath, config.Id, previousMapping);
         }
         catch (Exception ex)
         {

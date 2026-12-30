@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
@@ -63,15 +64,9 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
     private ToolTip? _lazyToolTip;
     private TextBlock? _activityToolTipText;
     private TextBlock? _pathToolTipText;
-    private FrameworkElement? _iconLayout;
-    private FrameworkElement? _listLayout;
-    private TextBlock? _iconItemNameText;
-    private TextBlock? _listItemNameText;
-    private FrameworkElement? _iconIconHost;
-    private FrameworkElement? _listIconHost;
-    private FrameworkElement? _listTextHost;
     private readonly PointerEventHandler _surfaceBorderPointerMovedHandler;
     private bool _isPointerMovedHandlerAttached;
+    private bool _usingOpenCursor;
 
     public FileItemSurface()
     {
@@ -140,15 +135,14 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         set => SetValue(ListItemTextMaxWidthProperty, value);
     }
 
-    public Visibility IconLayoutVisibility =>
-        Mode == FileItemSurfaceMode.Icon
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+    private readonly record struct Presentation(
+        FileItemSurfaceMode Mode, FrameworkElement Root, FrameworkElement Icon,
+        TextBlock Label, FrameworkElement? TextHost);
 
-    public Visibility ListLayoutVisibility =>
-        Mode == FileItemSurfaceMode.List
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+    private Presentation? _presentation;
+    private bool _presentationBound;
+    private Thickness _appliedMargin;
+    private Thickness _appliedPadding;
 
     public HorizontalAlignment SurfaceHorizontalAlignment =>
         // Both layouts stretch so the interactive surface - hover, selection,
@@ -158,6 +152,9 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         HorizontalAlignment.Stretch;
 
     internal bool IsListMode => Mode == FileItemSurfaceMode.List;
+
+    internal Image? DragArtwork => _presentation?.Icon is Grid { Children.Count: > 0 } host
+        ? host.Children[0] as Image : null;
 
     /// <summary>Edge slack so the zone stays clickable on thin rows.</summary>
     private const double PrimaryContentZoneInflation = 4;
@@ -171,25 +168,25 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
     /// legacy whole-row behavior instead of eating clicks.
     /// </summary>
     internal bool IsPointWithinListPrimaryContent(
-        Windows.Foundation.Point point)
+        Windows.Foundation.Point point) => NativePrimaryZone()?.Contains(point) ?? true;
+
+    internal Windows.Foundation.Rect? NativePrimaryZone()
     {
         // Details columns belong to the file. Plain list rows retain Explorer's
         // background hit zone to the right of the name.
         if (LayoutContext?.DisplayMode == ExplorerView.Details)
         {
-            return true;
+            return null;
         }
-        if (_listIconHost is not { } iconHost ||
-            _listTextHost is not { } textHost)
+        if (_presentation is not { Mode: FileItemSurfaceMode.List, Icon: { } iconHost, TextHost: { } textHost })
         {
-            return true;
+            return null;
         }
 
         return FileItemSelectionGeometry.BuildPrimaryContentZone(
                 BoundsRelativeToRoot(iconHost),
                 BoundsRelativeToRoot(textHost),
-                PrimaryContentZoneInflation)
-            .Contains(point);
+                PrimaryContentZoneInflation);
 
         Windows.Foundation.Rect BoundsRelativeToRoot(FrameworkElement element) =>
             element.TransformToVisual(this)
@@ -292,37 +289,72 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
     /// hit-testing scopes to this element, so only the icon - not the label
     /// or the tile padding around it - claims a launch drop.
     /// </summary>
-    internal FrameworkElement? IconHitTestElement =>
-        Mode == FileItemSurfaceMode.List ? _listIconHost : _iconIconHost;
+    internal FrameworkElement? IconHitTestElement => _presentation?.Icon;
 
-    public TextBlock ItemNameText
+    public TextBlock ItemNameText => EnsurePresentation().Label;
+
+    protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size availableSize)
     {
-        get
-        {
-            // Rename can ask for the name before the first Loaded event.
-            EnsureActiveLayout();
-            return Mode == FileItemSurfaceMode.List
-                ? _listItemNameText!
-                : _iconItemNameText!;
-        }
+        EnsurePresentation();
+        return base.MeasureOverride(availableSize);
     }
 
-    protected override Windows.Foundation.Size MeasureOverride(
-        Windows.Foundation.Size availableSize)
+    // Only one subtree is ever attached. ProcessBindings binds layout
+    // properties to the owner, leaving the inherited file DataContext intact.
+    // This also works on AOT when a nested root x:Load isn't materialized.
+    private Presentation EnsurePresentation()
     {
-        // XAML assigns Mode after construction. Waiting until measurement
-        // avoids creating an unused icon layout for every list-mode item,
-        // while still measuring the real content before it can receive input.
-        EnsureActiveLayout();
-        return base.MeasureOverride(availableSize);
+        if (_presentation is { } current)
+        {
+            if (current.Mode == Mode)
+            {
+                if (!_presentationBound) BindPresentation(current.Root);
+                return current;
+            }
+            SuspendPresentation();
+            SurfaceBorder.Child = null;
+            _presentation = null;
+        }
+
+        bool list = Mode == FileItemSurfaceMode.List;
+        var template = (DataTemplate)Resources[list ? "ListItemLayoutTemplate" : "IconItemLayoutTemplate"];
+        var root = (FrameworkElement)template.LoadContent();
+        var next = new Presentation(Mode, root,
+            (FrameworkElement)root.FindName(list ? "ListItemIconHost" : "IconItemIconHost"),
+            (TextBlock)root.FindName(list ? "ListItemNameText" : "IconItemNameText"),
+            list ? (FrameworkElement)root.FindName("ListItemTextHost") : null);
+        _presentation = next;
+        BindPresentation(root);
+        SurfaceBorder.Child = root;
+        return next;
+    }
+
+    private void BindPresentation(FrameworkElement root)
+    {
+        var bindings = Microsoft.UI.Xaml.Markup.XamlBindingHelper.GetDataTemplateComponent(root)
+            ?? throw new InvalidOperationException("Missing file presentation bindings");
+        _presentationBound = true;
+        bindings.ProcessBindings(this, 0, 0, out _);
+    }
+
+    // LoadContent creates an inner template outside WinUI's item recycler.
+    // Pair its generated callbacks and LayoutContext subscription explicitly.
+    // Keep the subtree for the next realization.
+    private void SuspendPresentation()
+    {
+        if (!_presentationBound || _presentation is not { } current) return;
+        _presentationBound = false;
+        Microsoft.UI.Xaml.Markup.XamlBindingHelper.GetDataTemplateComponent(current.Root)?.Recycle();
     }
 
     private void ApplyLayoutMetrics()
     {
-        SurfaceBorder.HorizontalAlignment = SurfaceHorizontalAlignment;
-        SurfaceBorder.MaxWidth = SurfaceMaxWidth;
-        SurfaceBorder.Margin = SurfaceMargin;
-        SurfaceBorder.Padding = SurfacePadding;
+        // The border already stretches and has no MaxWidth constraint.
+        // Avoid invalidating measure when only the file identity changed.
+        var margin = SurfaceMargin;
+        var padding = SurfacePadding;
+        if (!_appliedMargin.Equals(margin)) SurfaceBorder.Margin = _appliedMargin = margin;
+        if (!_appliedPadding.Equals(padding)) SurfaceBorder.Padding = _appliedPadding = padding;
     }
 
     private void SyncSurfaceToolTip(bool materializeIfNeeded)
@@ -379,54 +411,11 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
 
     private void ClearAttachedSurfaceToolTip()
     {
-        if (_lazyToolTip is not null)
-        {
-            _lazyToolTip.IsEnabled = false;
-        }
-
+        if (_lazyToolTip is null) return;
+        _lazyToolTip.IsEnabled = false;
         ToolTipService.SetToolTip(SurfaceBorder, null);
-    }
-
-    private void EnsureActiveLayout()
-    {
-        if (Mode == FileItemSurfaceMode.List)
-        {
-            if (_iconLayout is not null)
-            {
-                DetachLayoutSubtree(_iconLayout);
-                _iconLayout = null;
-                _iconItemNameText = null;
-                _iconIconHost = null;
-            }
-
-            if (_listLayout is null)
-            {
-                (_listLayout, _listItemNameText, _listIconHost, _listTextHost) =
-                    CreateLayout(
-                        "ListItemLayoutTemplate",
-                        "ListItemNameText",
-                        "ListItemIconHost",
-                        "ListItemTextHost");
-            }
-        }
-        else
-        {
-            if (_listLayout is not null)
-            {
-                DetachLayoutSubtree(_listLayout);
-                _listLayout = null;
-                _listItemNameText = null;
-                _listIconHost = null;
-                _listTextHost = null;
-            }
-
-            if (_iconLayout is null)
-            {
-                (_iconLayout, _iconItemNameText, _iconIconHost, _) = CreateLayout(
-                    "IconItemLayoutTemplate", "IconItemNameText", "IconItemIconHost",
-                    null);
-            }
-        }
+        _pathToolTipText!.Text = string.Empty;
+        _activityToolTipText!.Text = string.Empty;
     }
 
     private void FileIcon_ImageFailed(object sender, ExceptionRoutedEventArgs args)
@@ -441,38 +430,6 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
             if (ReferenceEquals(image.DataContext, item) && ReferenceEquals(item.Icon, failed) &&
                 ReferenceEquals(LayoutContext, viewModel)) viewModel.OnFileIconFailed(item);
         });
-    }
-
-    private void DetachLayoutSubtree(FrameworkElement layout)
-    {
-        Microsoft.UI.Xaml.Markup.XamlBindingHelper.GetDataTemplateComponent(layout)?.Recycle();
-        LayoutHost.Children.Remove(layout);
-    }
-
-    private (FrameworkElement Layout, TextBlock NameText, FrameworkElement IconHost, FrameworkElement? TextHost) CreateLayout(
-        string templateKey,
-        string nameElement,
-        string iconHostElement,
-        string? textHostElement)
-    {
-        var template = (DataTemplate)Resources[templateKey];
-        var layout = (FrameworkElement)template.LoadContent();
-        var nameText = (TextBlock)layout.FindName(nameElement);
-        var iconHost = (FrameworkElement)layout.FindName(iconHostElement);
-        var textHost = textHostElement is null
-            ? null
-            : (FrameworkElement?)layout.FindName(textHostElement);
-        var bindings = Microsoft.UI.Xaml.Markup.XamlBindingHelper
-            .GetDataTemplateComponent(layout) ??
-            throw new InvalidOperationException($"Missing file item bindings: {templateKey}");
-
-        // Compiled presentation bindings read this surface. ProcessBindings
-        // also detaches the generated DataContextChanged handler before the
-        // layout inherits the WidgetItem from its unchanged interaction shell.
-        // Ordinary file/thumbnail bindings therefore keep their original source.
-        bindings.ProcessBindings(this, 0, 0, out _);
-        LayoutHost.Children.Add(layout);
-        return (layout, nameText, iconHost, textHost);
     }
 
     internal void SetTransferState(
@@ -519,8 +476,8 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         UpdateActivityPresentation();
     }
 
-    internal void ClearPointerFeedbackAfterOpen() =>
-        SetVisualState(_pointerFeedback.OnOpenDispatched());
+    internal void ClearPointerFeedbackForHandoff() =>
+        SetVisualState(_pointerFeedback.OnInputHandedOff());
 
     private void UpdateActivityPresentation()
     {
@@ -567,15 +524,8 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
     {
         if (sender is FileItemSurface surface)
         {
-            if (args.Property == ModeProperty)
-            {
-                if (surface._iconLayout is not null || surface._listLayout is not null)
-                {
-                    surface.EnsureActiveLayout();
-                }
-                surface.InvalidateMeasure();
-            }
-
+            if (args.Property == ModeProperty && surface._presentation is not null)
+                surface.EnsurePresentation();
             surface.NotifyPresentationChanged();
         }
     }
@@ -597,26 +547,26 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         // item without raising Loaded again. Reset pointer state and ask the
         // host to reapply all item-dependent styling, especially cut opacity.
         _pointerFeedback.ResetForReuse();
+        SetOpenCursor(false);
         _visualState = FileItemSurfaceVisualState.Normal;
         SetOpeningState(false, string.Empty);
         SetTransferState(FileTransferPathState.None, string.Empty);
         ClearAttachedSurfaceToolTip();
-        VisualStateChanged?.Invoke(
-            this,
-            new FileItemSurfaceVisualStateChangedEventArgs(_visualState));
-        OnPropertyChanged(nameof(VisualState));
-        NotifyPresentationChanged();
+        // Initial styling belongs to ItemSurface_Loaded. Only a live
+        // recycled row needs its state reapplied before a second Loaded.
+        if (IsLoaded)
+        {
+            VisualStateChanged?.Invoke(
+                this,
+                new FileItemSurfaceVisualStateChangedEventArgs(_visualState));
+            OnPropertyChanged(nameof(VisualState));
+        }
+        if (IsListMode) ApplyLayoutMetrics();
     }
 
     private void NotifyPresentationChanged()
     {
         ApplyLayoutMetrics();
-        OnPropertyChanged(nameof(IconLayoutVisibility));
-        OnPropertyChanged(nameof(ListLayoutVisibility));
-        OnPropertyChanged(nameof(SurfaceHorizontalAlignment));
-        OnPropertyChanged(nameof(SurfaceMaxWidth));
-        OnPropertyChanged(nameof(SurfaceMargin));
-        OnPropertyChanged(nameof(SurfacePadding));
         OnPropertyChanged(nameof(PathTooltipVisibility));
         OnPropertyChanged(nameof(ToolTipEnabled));
         SyncSurfaceToolTip(materializeIfNeeded: false);
@@ -629,12 +579,11 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
             return;
         }
 
+        EnsurePresentation();
         AttachPointerMovedHandler();
-        EnsureActiveLayout();
         ClearAttachedSurfaceToolTip();
         _pointerFeedback.ResetForReuse();
         SetVisualState(FileItemSurfaceVisualState.Normal);
-        NotifyPresentationChanged();
     }
 
     private void SurfaceBorder_Unloaded(object sender, RoutedEventArgs e)
@@ -644,6 +593,12 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
             return;
         }
 
+        PrepareForContainerDetach();
+    }
+
+    internal void PrepareForContainerDetach()
+    {
+        SuspendPresentation();
         DetachPointerMovedHandler();
         ClearAttachedSurfaceToolTip();
         SetOpeningState(false, string.Empty);
@@ -651,13 +606,10 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         SetVisualState(FileItemSurfaceVisualState.Normal);
     }
 
-    internal void PrepareForContainerDetach()
+    internal void SetNativeHover(bool value)
     {
-        DetachPointerMovedHandler();
-        ClearAttachedSurfaceToolTip();
-        SetOpeningState(false, string.Empty);
-        _pointerFeedback.ResetForReuse();
-        SetVisualState(FileItemSurfaceVisualState.Normal);
+        if (value) SyncSurfaceToolTip(materializeIfNeeded: true);
+        SetVisualState(value ? _pointerFeedback.OnPointerEntered() : FileItemSurfaceVisualState.Normal);
     }
 
     private void SurfaceBorder_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -665,6 +617,7 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         SyncSurfaceToolTip(materializeIfNeeded: true);
         ObservePointerPosition(e);
         SetVisualState(_pointerFeedback.OnPointerEntered());
+        UpdateOpenCursor(e);
     }
 
     private void SurfaceBorder_PointerExited(object sender, PointerRoutedEventArgs e)
@@ -687,6 +640,31 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
             point.IsInContact,
             point.Position.X,
             point.Position.Y));
+        UpdateOpenCursor(e);
+    }
+
+    private void UpdateOpenCursor(PointerRoutedEventArgs e)
+    {
+        if (LayoutContext?.OpensFilesWithSingleClick != true || _visualState != FileItemSurfaceVisualState.Hover ||
+            DataContext is not WidgetItem or WidgetStackItem || IsActivityActive)
+        {
+            SetOpenCursor(false);
+            return;
+        }
+        var point = e.GetCurrentPoint(this);
+        const Windows.System.VirtualKeyModifiers select =
+            Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift;
+        SetOpenCursor(FileItemPointerFeedback.ShowsOpenCursor(true,
+            !IsListMode || IsPointWithinListPrimaryContent(point.Position),
+            (e.KeyModifiers & select) != 0, point.IsInContact));
+    }
+
+    private void SetOpenCursor(bool enabled)
+    {
+        if (enabled == _usingOpenCursor) return;
+        UiElementCursorHelper.SetCursor(SurfaceBorder, enabled
+            ? Microsoft.UI.Input.InputSystemCursorShape.Hand : Microsoft.UI.Input.InputSystemCursorShape.Arrow);
+        _usingOpenCursor = enabled;
     }
 
     private void SurfaceBorder_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -704,6 +682,7 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
             point.X <= SurfaceBorder.ActualWidth &&
             point.Y <= SurfaceBorder.ActualHeight;
         SetVisualState(_pointerFeedback.OnPointerReleased(inside));
+        UpdateOpenCursor(e);
     }
 
     private void SurfaceBorder_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
@@ -720,6 +699,7 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
 
     private void SetVisualState(FileItemSurfaceVisualState state)
     {
+        if (state != FileItemSurfaceVisualState.Hover) SetOpenCursor(false);
         if (_visualState == state)
         {
             return;

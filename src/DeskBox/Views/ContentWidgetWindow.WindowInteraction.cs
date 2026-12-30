@@ -60,7 +60,18 @@ public sealed partial class ContentWidgetWindow
                 e.AcceptedOperation = ResolvePendingGroupTabDragOperation(
                     tabId,
                     e.DataView,
-                    e.AllowedOperations);
+                    e.AllowedOperations,
+                    out var pending);
+                if (pending is { } transfer)
+                {
+                    e.DragUIOverride.IsGlyphVisible = DeskBoxDragData.ShouldShowFileDragGlyph(
+                        FileSurfaceContent.ToDataPackageOperation(transfer.Intent),
+                        e.AcceptedOperation);
+                    string caption = FileSurfaceContent.FormatDropCaption(
+                        App.Current.LocalizationService, transfer.Intent, transfer.Name);
+                    e.DragUIOverride.Caption = caption;
+                    e.DragUIOverride.IsCaptionVisible = caption.Length > 0;
+                }
                 e.Handled = true;
                 return;
             }
@@ -223,6 +234,7 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
+        if (CurrentContent is { } receiver && TryQueueLocalWidgetDrop(e, receiver.WidgetId, switchTab: false)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         var deferral = e.GetDeferral();
         try
@@ -293,10 +305,7 @@ public sealed partial class ContentWidgetWindow
         {
             WidgetKind.File => DeskBoxDragData.HasDroppedFiles(dataView),
             WidgetKind.QuickCapture => QuickCaptureSurfaceContent.CanImportExternalDrop(dataView),
-            WidgetKind.Todo => DeskBoxDragData.HasDroppedFiles(dataView) ||
-                DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } ||
-                dataView.Contains(StandardDataFormats.WebLink) ||
-                dataView.Contains(StandardDataFormats.Text),
+            WidgetKind.Todo => TodoWidgetContent.CanImportExternalDropData(dataView),
             WidgetKind.Clipboard => DeskBoxDragData.HasDroppedFiles(dataView) ||
                 dataView.Contains(StandardDataFormats.WebLink) ||
                 dataView.Contains(StandardDataFormats.Text),
@@ -442,10 +451,12 @@ public sealed partial class ContentWidgetWindow
         string memberWidgetId,
         DataPackageView dataView,
         DataPackageOperation allowedOperations,
+        out (FileDropIntent Intent, string Name)? internalTransfer,
         bool? controlDownOverride = null,
         bool? shiftDownOverride = null,
         bool? altDownOverride = null)
     {
+        internalTransfer = null;
         if (!DeskBoxDragData.HasDroppedFiles(dataView))
         {
             return allowedOperations.HasFlag(DataPackageOperation.Copy)
@@ -477,6 +488,7 @@ public sealed partial class ContentWidgetWindow
                 currentFolderPath: null,
                 memberConfig.MappedFolderPath,
                 SettingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
+            DeskBox.Services.DragDrop.NativeFileOleSession.Current?.WatchFolder(destination);
             bool sameVolume = sourcePaths.Length == 0 ||
                 (destination.Length > 0 &&
                  PathOriginClassifier.AreAllOnSameVolume(
@@ -529,6 +541,10 @@ public sealed partial class ContentWidgetWindow
                                 : DataPackageOperation.None,
                 _ => DataPackageOperation.None,
             };
+            if (isInternal)
+            {
+                internalTransfer = (intent, memberConfig.Name);
+            }
             return DeskBoxDragData.ResolveFileDragFeedbackOperation(
                 dataView,
                 resolvedOperation,
@@ -536,6 +552,21 @@ public sealed partial class ContentWidgetWindow
         }
 
         return DeskBoxDragData.GetFileAssociationOperation(dataView, allowedOperations);
+    }
+
+    private static Task<bool> ActivateDropMemberAsync(string id) =>
+        App.Current?.WidgetManager?.SwitchWidgetGroupMemberAsync(id, WidgetGroupSwitchOrigin.DragHover)
+            ?? Task.FromResult(false);
+
+    private void PrepareGroupFileReceiver(FileWidgetContentAdapter file)
+    {
+        file.SetHostWindowHandle(HWnd);
+        file.HostHasActiveShellDragWindowProbe = () => HasActiveNativeShellDragWindow;
+        if (file.Surface is null && !IsCompactBoundsStateActive)
+        {
+            EnsureCollapsedContentViewAttached();
+            ArmCollapsedContentHibernationIfSettled();
+        }
     }
 
     private async Task HandleInactiveGroupTabRoutedDropAsync(string targetMemberId, DragEventArgs e)
@@ -547,55 +578,47 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
+        if (TryQueueLocalWidgetDrop(e, targetMemberId, switchTab: true)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         bool ctrlDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control);
         bool shiftDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift);
         bool altDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Menu);
         string? sourceWidgetId = DeskBoxDragData.TryGetSourceWidgetId(e.DataView);
-        DataPackageOperation preSwitchPendingOp = ResolvePendingGroupTabDragOperation(
-            targetMemberId,
-            e.DataView,
-            allowedOperations,
-            ctrlDown,
-            shiftDown,
-            altDown);
         e.Handled = true;
+        e.AcceptedOperation = DataPackageOperation.None;
         MarkXamlDropClaimed(e.DataView);
         var deferral = e.GetDeferral();
         try
         {
-            if (App.Current?.WidgetManager is not { } manager ||
-                !await manager.SwitchWidgetGroupMemberAsync(
-                    targetMemberId,
-                    WidgetGroupSwitchOrigin.DragHover))
+            if (!await ActivateDropMemberAsync(targetMemberId))
             {
                 e.AcceptedOperation = DataPackageOperation.None;
                 return;
             }
 
+            if (IsClosing || !string.Equals(CurrentContent?.WidgetId, targetMemberId, StringComparison.Ordinal))
+                return;
+
             if (CurrentContent is FileWidgetContentAdapter file)
             {
+                long generation = WindowInteractionGeneration;
+                var sameFolder = file.CaptureHostDropTarget();
+                bool StillCurrent() => !IsClosing && IsCurrentWindowInteraction(generation) &&
+                    ReferenceEquals(CurrentContent, file) && sameFolder();
                 using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
-                if (batch.Files.Count == 0)
+                if (!StillCurrent()) return;
+                if (batch.Files.Count == 0 || batch.SkippedCount != 0)
                 {
                     if (batch.SkippedCount > 0) file.NotifyUnavailableDrop();
                     e.AcceptedOperation = DataPackageOperation.None;
                     return;
                 }
 
-                file.SetHostWindowHandle(HWnd);
-                file.HostHasActiveShellDragWindowProbe = () => HasActiveNativeShellDragWindow;
-                if (file.Surface is null && !IsCompactBoundsStateActive)
-                {
-                    EnsureCollapsedContentViewAttached();
-                    ArmCollapsedContentHibernationIfSettled();
-                }
-
+                PrepareGroupFileReceiver(file);
                 DataPackageOperation supported = DeskBoxDragData.GetFileTransferOperations(
                     e.DataView,
                     allowedOperations);
                 uint effects = ToNativeAllowedEffects(supported);
-                bool allTemp = batch.Files.All(static f => f.IsProviderTemporary);
                 bool anyTemp = batch.Files.Any(static f => f.IsProviderTemporary);
                 string[] paths = batch.Files.Select(static f => f.Path).ToArray();
                 DroppedItemOriginKind[] origins = batch.Files.Select(static f => f.OriginKind).ToArray();
@@ -604,8 +627,9 @@ public sealed partial class ContentWidgetWindow
                     shiftDown,
                     altDown,
                     effects,
-                    allTemp,
+                    anyTemp,
                     paths);
+                var handoff = new HostFileDrop(batch, StillCurrent);
                 bool imported = await file.ImportNativeDroppedFilesAsync(
                     paths,
                     anyTemp,
@@ -614,29 +638,9 @@ public sealed partial class ContentWidgetWindow
                     forcedIntent: forcedIntent,
                     allowedEffects: effects,
                     itemOrigins: origins,
-                    sourceWidgetIdOverride: sourceWidgetId);
-                bool isInternalDrag = DeskBoxDragData.IsInternalFileDrag(e.DataView);
-                int nonTempCount = batch.Files.Count(static f => !f.IsProviderTemporary);
-                DataPackageOperation pendingOp = forcedIntent switch
-                {
-                    FileDropIntent.Copy => DataPackageOperation.Copy,
-                    FileDropIntent.Move => DataPackageOperation.Move,
-                    FileDropIntent.Shortcut or FileDropIntent.Reference => DataPackageOperation.Link,
-                    _ => preSwitchPendingOp,
-                };
-                int completedMoveCount = Math.Min(nonTempCount, file.LastImportCompletedItemCount);
-                e.AcceptedOperation = imported
-                    ? FileSurfaceContent.ResolveSafeDropCompletionOperation(
-                        pendingOp,
-                        isInternalDrag,
-                        requestedMoveCount: nonTempCount,
-                        completedMoveCount: completedMoveCount,
-                        canReportCopy: allowedOperations.HasFlag(DataPackageOperation.Copy))
-                    : DataPackageOperation.None;
-                e.AcceptedOperation = DeskBoxDragData.ResolveFileDropCompletionFeedbackOperation(
-                    e.DataView,
-                    e.AcceptedOperation,
-                    allowedOperations);
+                    sourceWidgetIdOverride: sourceWidgetId,
+                    handoff: handoff);
+                e.AcceptedOperation = handoff.Completion(imported, e.DataView, allowedOperations);
                 return;
             }
 
@@ -773,7 +777,10 @@ public sealed partial class ContentWidgetWindow
 
     private void TitleBarGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (IsGroupNavigationInput(e.OriginalSource) || IsFileCloseButtonSource(e.OriginalSource))
+        if (IsGroupNavigationInput(e.OriginalSource) || IsFileCloseButtonSource(e.OriginalSource) ||
+            e.OriginalSource is DependencyObject hit &&
+            (IsWithin(hit, ContentWidgetShell.TemporaryPinActionButton) ||
+             IsWithin(hit, ContentWidgetShell.TitleOverflowButton)))
         {
             return;
         }
@@ -827,18 +834,7 @@ public sealed partial class ContentWidgetWindow
                     return;
                 }
 
-                if (WidgetLayerService.UsesDynamicGroupClickRaiseMode())
-                {
-                    App.Current.WidgetManager?.ActivateAllVisibleWidgetsFromTitle(
-                        windowHandle);
-                }
-                else if (!WidgetLayerService.UsesDesktopPinnedMode() &&
-                         !WidgetLayerService.UsesQuickRevealMode())
-                {
-                    App.Current.WidgetManager?.RebedDynamicPassiveSiblingsAfterSingleActivation(
-                        windowHandle,
-                        "title-single-press");
-                }
+                LayerManager?.ActivateAllVisibleWidgetsFromTitle(windowHandle);
             });
         }
         if (_config.IsPositionLocked || IsCompactTransitionActive) return;
@@ -857,6 +853,8 @@ public sealed partial class ContentWidgetWindow
                !IsWithin(source, ContentWidgetShell.SizeLockActionButton) &&
                !IsWithin(source, ContentWidgetShell.AddActionButton) &&
                !IsWithin(source, ContentWidgetShell.QuickSettingsActionButton) &&
+               !IsWithin(source, ContentWidgetShell.TemporaryPinActionButton) &&
+               !IsWithin(source, ContentWidgetShell.TitleOverflowButton) &&
                !IsWithin(source, ContentWidgetShell.MoreActionButton) &&
                !IsWithin(source, ContentWidgetShell.CloseActionButton) &&
                !HasAncestorOfType<TextBox>(source);
@@ -1055,6 +1053,7 @@ public sealed partial class ContentWidgetWindow
             ResumeContentFromMonitorOcclusion();
         }
 
+        LayerManager?.ForgetDesktopReturn(HWnd);
         _contentHost.OnActivated();
         // A long-hidden release dropped the decoded custom background; the
         // surface is cheap to rebuild from disk on the way back in.
@@ -1065,10 +1064,6 @@ public sealed partial class ContentWidgetWindow
         // window then floats above foreign apps with no owner for its
         // restore. Every explicit raise path has already flipped the flag
         // by now; the desktop-pinned band keeps its own activation funnels.
-        bool activatedFromRestingDynamicLayer =
-            IsAtDesktopLayer &&
-            !WidgetLayerService.UsesDesktopPinnedMode() &&
-            !WidgetLayerService.UsesQuickRevealMode();
         if (IsAtDesktopLayer && !WidgetLayerService.UsesDesktopPinnedMode())
         {
             IsAtDesktopLayer = false;
@@ -1081,12 +1076,8 @@ public sealed partial class ContentWidgetWindow
         App.Current.WidgetManager?.ReassertRaisedWidgetGroupAfterDeskBoxActivation(
             HWnd,
             "content-window-activated");
-        if ((activatedFromRestingDynamicLayer ||
-                WidgetLayerService.UsesDynamicGroupClickRaiseMode()) &&
-            App.Current.WidgetManager is not { WidgetsRaisedFromTray: true })
-        {
+        if (!WidgetLayerService.UsesDesktopPinnedMode() && !WidgetLayerService.UsesQuickRevealMode())
             DeferDynamicRestingClickRaiseScope();
-        }
     }
 
     private void QueueRestoreDesktopLayerIfForegroundLeavesDeskBox()
@@ -1145,21 +1136,35 @@ public sealed partial class ContentWidgetWindow
     {
         InvalidateWindowInteractions();
         Visible = true;
+        ShowNativeWindowWithoutActivation();
+        UpdatePersistedVisibility(isVisible: true, persistVisibility);
+
+        ApplyBackdropPreference();
+        if (SupportsBackdropRefresh) QueueBackdropRefresh();
+        NotifyCompactHostVisibilityChanged(true);
+        QueueVisibleContentResume();
+    }
+
+    private void ShowNativeWindowWithoutActivation()
+    {
+        if (Win32Helper.IsWindowVisible(HWnd) && MonitorAndBackdropInterop.IsIconic(HWnd) == 0)
+            return;
+
+        // Show(false) can still move an owned HWND's entire owner band.
+        // Release the old desktop owner before either show call. The caller
+        // establishes the new layer synchronously after the show.
+        WidgetLayerService.DetachFromDesktopIconLayerIfNeeded(HWnd);
+        bool suppressed = SuppressAppWindowCompactVisibilityNotification;
         SuppressAppWindowCompactVisibilityNotification = true;
         try
         {
             AppWindow.Show(false);
+            Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
         }
         finally
         {
-            SuppressAppWindowCompactVisibilityNotification = false;
+            SuppressAppWindowCompactVisibilityNotification = suppressed;
         }
-        Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
-        UpdatePersistedVisibility(isVisible: true, persistVisibility);
-
-        ApplyBackdropPreference();
-        NotifyCompactHostVisibilityChanged(true);
-        QueueVisibleContentResume();
     }
 
     private bool _isSuspendedForMonitorOcclusion;
@@ -1277,32 +1282,29 @@ public sealed partial class ContentWidgetWindow
     {
         try
         {
-            EffectivePerformanceSettings initialPerf =
-                PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
-            int delaySeconds = Math.Max(30, initialPerf.HiddenCacheCleanupDelaySeconds);
-            await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-            if (Visible ||
-                IsClosing ||
-                _isSuspendedForMonitorOcclusion ||
-                generation != _contentVisibilityGeneration)
+            // A single hidden member may need cleanup while other widgets
+            // stay visible. Check the live delay again if settings changed.
+            int attempt = 0;
+            while (!App.IsShuttingDown && !Visible && !IsClosing && !_isSuspendedForMonitorOcclusion &&
+                   generation == _contentVisibilityGeneration)
             {
-                return;
-            }
-
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (Visible ||
-                    IsClosing ||
-                    _isSuspendedForMonitorOcclusion ||
-                    generation != _contentVisibilityGeneration)
+                EffectivePerformanceSettings perf = PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
+                long remaining = Math.Max(30, perf.HiddenCacheCleanupDelaySeconds) * 1000L -
+                    (Environment.TickCount64 - _hiddenSinceTickMs);
+                if (remaining > 0)
                 {
-                    return;
+                    await Task.Delay(TimeSpan.FromMilliseconds(remaining));
+                    continue;
                 }
 
-                EffectivePerformanceSettings perf =
-                    PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
-                if (string.Equals(
-                        perf.HiddenCacheCleanupScope,
+                if ((WindowHandle != IntPtr.Zero && Win32Helper.IsWindowVisible(WindowHandle)) ||
+                    !App.Current.CanMaintainHiddenWindow())
+                {
+                    await Task.Delay(MemoryCleanupPolicy.GetCappedBackgroundRetryDelay(++attempt, 5, 30));
+                    continue;
+                }
+
+                if (string.Equals(perf.HiddenCacheCleanupScope,
                         PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
                         StringComparison.Ordinal))
                 {
@@ -1313,7 +1315,8 @@ public sealed partial class ContentWidgetWindow
                     RunLongHiddenNoRebuildMaintenance();
                     _ = HibernateDetachedInactiveGroupContents(evictIdleAdapters: false);
                 }
-            });
+                return;
+            }
         }
         catch
         {
@@ -1367,8 +1370,7 @@ public sealed partial class ContentWidgetWindow
         {
             if (!IsCurrentWindowInteraction(generation) ||
                 !Win32Helper.IsWindowInCurrentProcess(activatedHandle) ||
-                (IsDragging && HasMovedTitleBarDrag) ||
-                App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
+                (IsDragging && HasMovedTitleBarDrag))
             {
                 return;
             }
@@ -1380,25 +1382,14 @@ public sealed partial class ContentWidgetWindow
                 return;
             }
 
-            if (WidgetLayerService.UsesDynamicGroupClickRaiseMode())
-            {
-                App.Current.WidgetManager?.PromotePeerWidgetsAfterDynamicBodyActivation(
-                    activatedHandle);
-            }
-            else
-            {
-                App.Current.WidgetManager?.RebedDynamicPassiveSiblingsAfterSingleActivation(
-                    activatedHandle,
-                    "content-body-single-activated");
-            }
+            LayerManager?.ApplyDynamicClick(activatedHandle, fromTitle: false);
         });
     }
 
     private void PushToBottom(bool showWindow = true)
     {
         IsRaisedFromManager = false;
-        IsAtDesktopLayer = true;
-        WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow);
+        RestoreWindowToDesktop(showWindow, "content-pushed-to-desktop");
         App.LogVerbose($"[ZOrder] Content PushToBottom hwnd=0x{HWnd.ToInt64():X}");
         App.Current.WidgetManager?.QueueIdleWidgetZOrderNormalization(
             "content-pushed-to-desktop");

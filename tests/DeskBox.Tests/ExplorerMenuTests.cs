@@ -328,6 +328,53 @@ public sealed partial class ExplorerMenuTests : IDisposable
     }
 
     [Fact]
+    public async Task FolderTransfer_OnlyActualWritesClearTheMatchingRedoBranch()
+    {
+        using var vm = await CreateAsync();
+        string folder = vm.CurrentFolderPath!;
+        vm.SetSortMode(WidgetSortMode.Size, false);
+        Assert.True(await vm.ReplayFolderEditAsync(vm.NextFolderEdit(false)!, false, IntPtr.Zero));
+        var existing = vm.NextFolderEdit(true);
+        Assert.NotNull(existing);
+
+        async Task Cancel(string target, FileService.FileTransferResult[] completed)
+        {
+            var cause = new FileService.FileTransferCanceledException(completed, default);
+            var seen = await Assert.ThrowsAsync<FileService.FileTransferCanceledException>(() =>
+                vm.TrackFolderTransferAsync(target, Task.FromException<int>(cause), static n => n));
+            Assert.Same(cause, seen);
+        }
+
+        string child = Path.Combine(folder, "child");
+        await Cancel(folder, []);
+        Assert.Equal(existing, vm.NextFolderEdit(true));
+        await vm.TrackFolderTransferAsync(folder, Task.FromResult(0), static n => n);
+        Assert.Equal(existing, vm.NextFolderEdit(true));
+        await Cancel(child, [new("from", Path.Combine(child, "done"))]);
+        Assert.Equal(existing, vm.NextFolderEdit(true));
+        await Cancel(folder, [new("from", Path.Combine(folder, "done"))]);
+        Assert.Null(vm.NextFolderEdit(true));
+    }
+
+    [Fact]
+    public void PartialSkip_ShowsTheCompletedCountOnlyWhenSomethingWasTransferred()
+    {
+        var localization = new LocalizationService(new SettingsService(Path.Combine(_temp, "settings")));
+        string Message(int count, bool? moved) =>
+            DeskBox.Controls.WidgetContents.FileSurfaceContent.FormatSkippedTransferFeedback(
+                localization, 2, count, moved);
+        string skipped = localization.Format("Widget.Import.UserSkipped", 2);
+        Assert.Equal(skipped, Message(0, true));
+        foreach (var (moved, key) in new (bool?, string)[]
+            { (true, "Widget.MovedCount"), (false, "Widget.CopyCount"), (null, "Widget.FilesImported") })
+        {
+            var message = Message(3, moved);
+            Assert.Contains(localization.Format(key, 3), message);
+            Assert.Contains(skipped, message);
+        }
+    }
+
+    [Fact]
     public async Task Review_RedoRejectsReplacementOfParentDirectoryAtSamePath()
     {
         using var vm = await CreateAsync();
@@ -407,6 +454,57 @@ public sealed partial class ExplorerMenuTests : IDisposable
         await vm.RememberCopiesAsync([receipt]);
         Assert.Null(vm.NextFolderEdit(false));
         Assert.Equal("not mine", File.ReadAllText(destination));
+    }
+
+    [Theory]
+    [InlineData(WidgetSortMode.Name)]
+    [InlineData(WidgetSortMode.Manual)]
+    public async Task RefreshKeepsSelectionAndHydratedIconUntilFileVersionChanges(WidgetSortMode sort)
+    {
+        using var vm = await CreateAsync();
+        if (vm.EffectiveSortMode != sort) vm.SetSortMode(sort);
+        var file = vm.Items.Single(item => item.Name == "test.txt");
+        var bitmap = (Microsoft.UI.Xaml.Media.Imaging.BitmapImage)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(Microsoft.UI.Xaml.Media.Imaging.BitmapImage));
+        file.Icon = bitmap;
+        file.IsSelected = true;
+        file.IsCut = true;
+        file.HydratedIconFileSize = file.FileSize;
+        file.HydratedIconStamp = file.LastModified;
+        int signature = vm.ComputeCurrentIconRequestSignature();
+        file.HydratedIconRequestSignature = signature;
+        File.Delete(Path.Combine(_temp, "Work", "a.csv"));
+        await vm.RefreshFolderContentsAsync();
+        Assert.Same(file, vm.Items.Single(item => item.Name == "test.txt"));
+        Assert.Same(bitmap, file.Icon);
+        Assert.Equal(signature, file.HydratedIconRequestSignature);
+        Assert.False(file.IsProvisionalIcon);
+        Assert.True(file.IsSelected);
+        Assert.True(file.IsCut);
+
+        File.AppendAllText(file.Path, "different length");
+        await vm.RefreshFolderContentsAsync();
+        Assert.Same(file, vm.Items.Single(item => item.Name == "test.txt"));
+        Assert.Null(file.Icon);
+        Assert.Equal(0, file.HydratedIconRequestSignature);
+    }
+
+    [Fact]
+    public async Task EqualLengthButReplacedProjectionStillReleasesDepartedIcon()
+    {
+        using var vm = await CreateAsync();
+        var file = vm.Items.Single(item => item.Name == "test.txt");
+        int index = vm.RenderedItems.IndexOf(file);
+        Assert.True(index >= 0);
+        file.Icon = (Microsoft.UI.Xaml.Media.Imaging.BitmapImage)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(Microsoft.UI.Xaml.Media.Imaging.BitmapImage));
+        Assert.Equal(0, vm.ReleaseUnrenderedItemIcons());
+        Assert.NotNull(file.Icon);
+        vm.RenderedItems[index] = new WidgetItem { Path = file.Path };
+        Assert.Equal(1, vm.ReleaseUnrenderedItemIcons());
+        Assert.Null(file.Icon);
     }
 
     private async Task<WidgetViewModel> CreateAsync(SettingsService? settings = null)

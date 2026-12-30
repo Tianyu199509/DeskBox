@@ -171,6 +171,9 @@ public sealed partial class TodoItemViewModel : ObservableObject
         ? Visibility.Collapsed
         : Visibility.Visible;
 
+    public VerticalAlignment CompletionAlignment =>
+        CardMetadataRowVisibility == Visibility.Visible ? VerticalAlignment.Top : VerticalAlignment.Center;
+
     public Visibility CardMetadataRowVisibility =>
         DueDate is not null || Steps.Count > 0 || Attachments.Count > 0 || !string.IsNullOrWhiteSpace(Notes)
             ? Visibility.Visible
@@ -229,6 +232,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
                 OnPropertyChanged(nameof(CompletionBorderThickness));
                 OnPropertyChanged(nameof(CompletionToggleText));
                 OnPropertyChanged(nameof(DueStatusText));
+                OnPropertyChanged(nameof(CardDueText));
                 OnPropertyChanged(nameof(IsOverdue));
                 OnPropertyChanged(nameof(DueStatusNormalVisibility));
                 OnPropertyChanged(nameof(DueStatusOverdueVisibility));
@@ -295,6 +299,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
                     OnPropertyChanged(nameof(HasDueTime));
                 }
                 OnPropertyChanged(nameof(DueStatusText));
+                OnPropertyChanged(nameof(CardDueText));
                 OnPropertyChanged(nameof(HasDueDate));
                                 OnPropertyChanged(nameof(DueStatusVisibility));
                 OnPropertyChanged(nameof(IsOverdue));
@@ -306,6 +311,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
                 OnPropertyChanged(nameof(RecurrenceMetadataVisibility));
                 OnPropertyChanged(nameof(ReminderSetVisibility));
                 OnPropertyChanged(nameof(CardMetadataRowVisibility));
+                OnPropertyChanged(nameof(CompletionAlignment));
             }
         }
     }
@@ -320,6 +326,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
             {
                 _item.HasDueTime = effectiveValue;
                 OnPropertyChanged(nameof(DueStatusText));
+                OnPropertyChanged(nameof(CardDueText));
                 OnPropertyChanged(nameof(IsOverdue));
                 OnPropertyChanged(nameof(DueStatusNormalVisibility));
                 OnPropertyChanged(nameof(DueStatusOverdueVisibility));
@@ -346,6 +353,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
             OnPropertyChanged(nameof(RecurrenceMode));
             OnPropertyChanged(nameof(RecurrenceSummaryText));
             OnPropertyChanged(nameof(DueStatusText));
+            OnPropertyChanged(nameof(CardDueText));
             OnPropertyChanged(nameof(MetadataRecurrenceText));
             OnPropertyChanged(nameof(RecurrenceMetadataVisibility));
             OnPropertyChanged(nameof(RecurrenceSetVisibility));
@@ -361,6 +369,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
             {
                 _item.CompletedAt = value;
                 OnPropertyChanged(nameof(DueStatusText));
+                OnPropertyChanged(nameof(CardDueText));
             }
         }
     }
@@ -390,6 +399,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
                 _item.SnoozedUntil = value;
                 OnPropertyChanged(nameof(HasActiveSnooze));
                 OnPropertyChanged(nameof(DueStatusText));
+                OnPropertyChanged(nameof(CardDueText));
             }
         }
     }
@@ -521,6 +531,30 @@ public sealed partial class TodoItemViewModel : ObservableObject
     public string RecurrenceSummaryText => HasRecurrence
         ? TodoRecurrenceService.Describe(Recurrence!, LocalizedText)
         : string.Empty;
+
+    public string CardDueText
+    {
+        get
+        {
+            if (DueDate is not { } date || IsCompleted || HasRecurrence || HasActiveSnooze)
+            {
+                return DueStatusText;
+            }
+
+            DateTimeOffset local = date.ToLocalTime();
+            DateTime today = TodoRecurrenceService.ScheduleDate(_item, _clock());
+            bool overdue = IsOverdue;
+            if (!overdue && (local.Date == today || local.Date == today.AddDays(1)))
+            {
+                return DueStatusText;
+            }
+
+            string day = local.ToString(local.Year == today.Year ? "M/d" : "yyyy/M/d",
+                System.Globalization.CultureInfo.InvariantCulture);
+            string when = HasDueTime ? $"{day} {FormatDueTime(local)}" : day;
+            return Format(overdue ? "Todo.Due.Overdue" : "Todo.Due.Date", when);
+        }
+    }
 
     public string DueStatusText
     {
@@ -745,6 +779,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
     {
                 OnPropertyChanged(nameof(RecurrenceSummaryText));
         OnPropertyChanged(nameof(DueStatusText));
+        OnPropertyChanged(nameof(CardDueText));
         OnPropertyChanged(nameof(DueStatusNormalVisibility));
         OnPropertyChanged(nameof(DueStatusOverdueVisibility));
         OnPropertyChanged(nameof(RecurringHistoryToggleText));
@@ -764,6 +799,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(IsOverdue));
         OnPropertyChanged(nameof(DueStatusText));
+        OnPropertyChanged(nameof(CardDueText));
         OnPropertyChanged(nameof(DueStatusNormalVisibility));
         OnPropertyChanged(nameof(DueStatusOverdueVisibility));
         OnPropertyChanged(nameof(MetadataDueDateText));
@@ -797,6 +833,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
         OnPropertyChanged(nameof(AttachmentSummaryText));
         OnPropertyChanged(nameof(AttachmentSummaryVisibility));
         OnPropertyChanged(nameof(CardMetadataRowVisibility));
+        OnPropertyChanged(nameof(CompletionAlignment));
     }
 
     internal void UpdateTodayGroupHeaderState(bool isFirstTodayItem)

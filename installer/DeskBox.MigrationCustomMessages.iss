@@ -126,3 +126,59 @@ turkish.PerUserMigrateConfirmBody=Kurulum tüm kullanıcılar modunda çalışı
 turkish.PerUserMigrateElevationCancelled=Yönetici izni verilmediği için Program Files'a taşıma iptal edildi. Mevcut kurulumunuz değiştirilmedi.
 turkish.PerUserMigrateCleanupFailed=Önceki kullanıcıya özel DeskBox kurulumu otomatik olarak kaldırılamadı:%n%n%1%n%nDeskBox'ı kapatın veya Windows Ayarları'ndan eski sürümü kaldırıp kurulumu yeniden çalıştırın.
 turkish.ProxyRepairHint=DeskBox’ı onarmak için aynı kurulum kapsamını ve klasörünü seçerek bu yükleyiciyi yeniden çalıştırın.
+
+english.ProfileRollback=A newer DeskBox version is installed. Continue only to run the older version with separate data. Your regular profile will be kept and will not be opened. Continue?
+english.ProfileOwnerConflict=Another installer manages this folder. Use the original installation source or choose a different folder.
+english.ProfileIndependentChoice=This installation currently uses separate data. Switch to regular DeskBox data for this installation?%n%nYes — use the regular profile, including any existing layout.%nNo — keep using the separate profile.%nCancel — stop setup.%n%nBoth profiles are kept and will not be merged. This choice applies to all users of this installation.
+
+chinesesimplified.ProfileRollback=已安装更高版本的 DeskBox。继续将使用独立数据运行旧版，原来的数据会保留，旧版不会打开它。是否继续？
+chinesesimplified.ProfileOwnerConflict=此目录由其他安装方式管理。请从原安装渠道更新，或选择其他目录。
+chinesesimplified.ProfileIndependentChoice=当前安装使用独立数据。要切换到常规 DeskBox 数据吗？%n%n选“是”使用常规数据，已有布局会继续使用。%n选“否”继续使用独立数据。%n选“取消”停止安装。%n%n两套数据都会保留，不会自动合并。此选择对使用该安装的所有用户生效。
+
+chinesetraditional.ProfileRollback=已安裝較新版本的 DeskBox。繼續會使用獨立資料執行舊版，原本的資料將保留，舊版不會開啟。是否繼續？
+chinesetraditional.ProfileOwnerConflict=此目錄由其他安裝程式管理。請從原安裝管道更新或選擇其他目錄。
+chinesetraditional.ProfileIndependentChoice=目前安裝使用獨立資料。要切換到一般 DeskBox 資料嗎？%n%n選「是」使用一般資料並沿用既有配置。%n選「否」繼續使用獨立資料。%n選「取消」停止安裝。%n%n兩份資料都會保留，不會自動合併。此選擇適用於使用此安裝的所有使用者。
+
+japanese.ProfileRollback=新しい DeskBox がインストールされています。続行すると旧版は別のデータで起動し、現在のデータは開かずに保持します。続行しますか？
+japanese.ProfileOwnerConflict=このフォルダーは他のインストーラーが管理しています。元の配布元で更新するか別のフォルダーを選んでください。
+japanese.ProfileIndependentChoice=現在は独立したデータを使用しています。通常の DeskBox データに切り替えますか？%n%n「はい」で通常のデータと既存のレイアウトを使用します。%n「いいえ」で独立したデータを引き続き使用します。%n「キャンセル」でインストールを中止します。%n%n両方のデータは保持され、統合されません。この選択はこのインストールの全ユーザーに適用されます。
+
+german.ProfileRollback=Eine neuere Version ist installiert. Die ältere Version verwendet separate Daten. Das bisherige Profil bleibt erhalten und wird nicht geöffnet. Fortfahren?
+german.ProfileOwnerConflict=Dieser Ordner wird von einem anderen Installationsprogramm verwaltet. Verwenden Sie die ursprüngliche Quelle oder einen anderen Ordner.
+german.ProfileIndependentChoice=Diese Installation verwendet separate Daten. Zu den regulären DeskBox-Daten wechseln?%n%nJa – reguläre Daten und vorhandenes Layout verwenden.%nNein – separate Daten weiterverwenden.%nAbbrechen – Installation beenden.%n%nBeide Profile bleiben erhalten und werden nicht zusammengeführt. Die Auswahl gilt für alle Benutzer dieser Installation.
+
+brazilianportuguese.ProfileRollback=Há uma versão mais recente instalada. A anterior usará dados separados. Seu perfil atual será mantido sem ser aberto. Continuar?
+brazilianportuguese.ProfileOwnerConflict=Outro instalador gerencia esta pasta. Use a fonte original ou escolha outra pasta.
+brazilianportuguese.ProfileIndependentChoice=Esta instalação usa dados separados. Mudar para os dados normais do DeskBox?%n%nSim — usar o perfil normal e o layout existente.%nNão — manter o perfil separado.%nCancelar — interromper a instalação.%n%nOs dois perfis serão preservados sem serem mesclados. A escolha vale para todos os usuários desta instalação.
+
+hindi.ProfileRollback=नया संस्करण स्थापित है। पुराने संस्करण के लिए अलग डेटा इस्तेमाल होगा। आपकी मौजूदा प्रोफ़ाइल सुरक्षित रहेगी और खुलेगी नहीं। जारी रखें?
+hindi.ProfileOwnerConflict=इस फ़ोल्डर का प्रबंधन दूसरा इंस्टॉलर करता है। मूल स्रोत से अपडेट करें या दूसरा फ़ोल्डर चुनें।
+hindi.ProfileIndependentChoice=यह इंस्टॉलेशन अलग डेटा इस्तेमाल करता है। क्या सामान्य DeskBox डेटा पर स्विच करें?%n%nहाँ — सामान्य प्रोफ़ाइल और मौजूदा लेआउट का उपयोग करें।%nनहीं — अलग प्रोफ़ाइल का उपयोग जारी रखें।%nरद्द करें — इंस्टॉलेशन रोकें।%n%nदोनों प्रोफ़ाइल बिना मिलाए सुरक्षित रहेंगी। यह विकल्प इस इंस्टॉलेशन के सभी उपयोगकर्ताओं पर लागू होगा।
+
+spanish.ProfileRollback=Hay una versión más reciente instalada. La anterior usará datos separados. Se conservará tu perfil actual sin abrirlo. ¿Continuar?
+spanish.ProfileOwnerConflict=Otro instalador gestiona esta carpeta. Usa la fuente original o elige otra carpeta.
+spanish.ProfileIndependentChoice=Esta instalación usa datos independientes. ¿Cambiar a los datos habituales de DeskBox?%n%nSí — usar el perfil habitual y el diseño existente.%nNo — seguir usando el perfil independiente.%nCancelar — detener la instalación.%n%nAmbos perfiles se conservarán sin combinarse. La elección afecta a todos los usuarios de esta instalación.
+
+french.ProfileRollback=Une version plus récente est installée. La version antérieure utilisera des données séparées. Votre profil sera conservé sans être ouvert. Continuer ?
+french.ProfileOwnerConflict=Un autre programme gère ce dossier. Utilisez la source d’origine ou choisissez un autre dossier.
+french.ProfileIndependentChoice=Cette installation utilise des données séparées. Passer aux données habituelles de DeskBox ?%n%nOui — utiliser le profil habituel et sa disposition existante.%nNon — conserver le profil séparé.%nAnnuler — arrêter l’installation.%n%nLes deux profils seront conservés sans fusion. Ce choix concerne tous les utilisateurs de cette installation.
+
+arabic.ProfileRollback=هناك إصدار أحدث مثبت. سيستخدم الإصدار الأقدم بيانات منفصلة. سيُحتفظ بملفك الحالي دون فتحه. هل تريد المتابعة؟
+arabic.ProfileOwnerConflict=يدير مثبّت آخر هذا المجلد. استخدم المصدر الأصلي للتحديث أو اختر مجلدًا آخر.
+arabic.ProfileIndependentChoice=يستخدم هذا التثبيت بيانات منفصلة. هل تريد التبديل إلى بيانات DeskBox المعتادة؟%n%nنعم — استخدام الملف المعتاد والتخطيط الحالي.%nلا — الاستمرار باستخدام الملف المنفصل.%nإلغاء — إيقاف التثبيت.%n%nسيُحتفظ بالملفين دون دمجهما. ينطبق اختيارك على جميع مستخدمي هذا التثبيت.
+
+bengali.ProfileRollback=নতুন সংস্করণ ইনস্টল করা আছে। পুরোনো সংস্করণ আলাদা ডেটা ব্যবহার করবে। বর্তমান প্রোফাইল না খুলে সংরক্ষণ করা হবে। এগিয়ে যাবেন?
+bengali.ProfileOwnerConflict=অন্য ইনস্টলার এই ফোল্ডার পরিচালনা করে। মূল উৎস থেকে আপডেট করুন অথবা অন্য ফোল্ডার বেছে নিন।
+bengali.ProfileIndependentChoice=এই ইনস্টলেশনে আলাদা ডেটা ব্যবহার করা হচ্ছে। সাধারণ DeskBox ডেটায় ফিরবেন?%n%nহ্যাঁ — সাধারণ প্রোফাইল ও আগের বিন্যাস ব্যবহার করুন।%nনা — আলাদা প্রোফাইল ব্যবহার চালিয়ে যান।%nবাতিল — ইনস্টলেশন বন্ধ করুন।%n%nদুটি প্রোফাইলই সংরক্ষিত থাকবে ও একত্রিত হবে না। এই পছন্দ এই ইনস্টলেশনের সব ব্যবহারকারীর ক্ষেত্রে প্রযোজ্য।
+
+russian.ProfileRollback=Установлена более новая версия. Старая версия будет использовать отдельные данные. Текущий профиль сохранится и не откроется. Продолжить?
+russian.ProfileOwnerConflict=Этой папкой управляет другой установщик. Обновите из исходного источника или выберите другую папку.
+russian.ProfileIndependentChoice=Сейчас используются отдельные данные. Перейти к обычным данным DeskBox?%n%nДа — использовать обычный профиль и сохранённую раскладку.%nНет — продолжить работу с отдельным профилем.%nОтмена — прервать установку.%n%nОба профиля сохранятся без объединения. Выбор действует для всех пользователей этой установки.
+
+korean.ProfileRollback=더 최신 버전이 설치되어 있습니다. 이전 버전은 별도 데이터를 사용하며 기존 프로필은 열지 않고 보관합니다. 계속할까요?
+korean.ProfileOwnerConflict=다른 설치 관리자가 관리하는 폴더입니다. 원래 설치한 곳에서 업데이트하거나 다른 폴더를 선택하세요.
+korean.ProfileIndependentChoice=현재 설치는 별도 데이터를 사용합니다. 일반 DeskBox 데이터로 전환할까요?%n%n예 — 일반 프로필과 기존 레이아웃을 사용합니다.%n아니요 — 별도 프로필을 계속 사용합니다.%n취소 — 설치를 중지합니다.%n%n두 프로필은 병합하지 않고 모두 보존합니다. 이 선택은 이 설치를 사용하는 모든 사용자에게 적용됩니다.
+
+turkish.ProfileRollback=Daha yeni bir sürüm yüklü. Önceki sürüm ayrı veriler kullanır. Geçerli profiliniz açılmadan korunur. Devam edilsin mi?
+turkish.ProfileOwnerConflict=Bu klasörü başka bir yükleyici yönetiyor. Özgün kaynaktan güncelleyin veya başka bir klasör seçin.
+turkish.ProfileIndependentChoice=Bu kurulum ayrı veriler kullanıyor. Normal DeskBox verilerine geçilsin mi?%n%nEvet — normal profil ve mevcut düzen kullanılır.%nHayır — ayrı profil kullanılmaya devam edilir.%nİptal — kurulum durdurulur.%n%nİki profil de birleştirilmeden korunur. Bu seçim bu kurulumun tüm kullanıcıları için geçerlidir.

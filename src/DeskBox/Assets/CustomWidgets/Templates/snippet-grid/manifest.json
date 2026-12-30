@@ -2,7 +2,12 @@
   "schemaVersion": 1,
   "id": "deskbox.snippet-grid",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.3",
+  "requiredFeatures": [
+    "design",
+    "visual.icon"
+  ],
   "author": "DeskBox",
   "origin": "official",
   "description": "${$i18n.widgetDescription}",
@@ -29,7 +34,16 @@
     "draftTitle": "",
     "draftSubtitle": "",
     "draftBody": "",
-    "seeded": false
+    "seeded": false,
+    "query": "",
+    "searching": false,
+    "onlyPinned": false,
+    "managing": false,
+    "draftPinned": false,
+    "draftDynamic": false,
+    "editorError": "",
+    "deletedJson": "[]",
+    "lastUsed": ""
   },
   "collections": {
     "snippets": {
@@ -42,7 +56,9 @@
         "subtitle",
         "tag",
         "tone",
-        "body"
+        "body",
+        "pinned",
+        "dynamic"
       ]
     }
   },
@@ -56,16 +72,43 @@
   ],
   "capsule": {
     "title": "${$i18n.widgetName}",
-    "summary": "${state.lastFeedback != '' ? state.lastFeedback : $i18n.capsuleIdleSummary}",
+    "summary": "${$computed.capsuleSummary}",
     "glyph": "⚡",
     "badge": "${$computed.capsuleBadge}",
     "primaryAction": {
-      "icon": "expand",
-      "tooltip": "${$i18n.capsuleActionTip}",
+      "icon": "${$computed.capsuleIcon}",
+      "tooltip": "${$computed.capsuleActionTip}",
       "onClick": [
         {
-          "type": "launcher.open",
-          "targetId": "ms-screenclip:"
+          "type": "script.run",
+          "fn": "prepareSnippet",
+          "args": {
+            "mode": "capsule"
+          },
+          "then": [
+            {
+              "type": "clipboard.copy",
+              "guard": "${$computed.activationKind == 'copy'}",
+              "text": "${$computed.activationBody}",
+              "then": [
+                {
+                  "type": "script.run",
+                  "fn": "markUsed"
+                }
+              ]
+            },
+            {
+              "type": "launcher.open",
+              "guard": "${$computed.activationKind == 'open'}",
+              "targetId": "${$computed.activationBody}",
+              "then": [
+                {
+                  "type": "script.run",
+                  "fn": "markUsed"
+                }
+              ]
+            }
+          ]
         }
       ]
     }
@@ -74,7 +117,7 @@
   "popovers": {
     "addSnippetPop": {
       "title": "${state.editingId != '' ? $i18n.editPopTitle : $i18n.popTitle}",
-      "width": 316,
+      "width": 348,
       "placement": "bottom",
       "root": "pop_snippet_editor_body"
     }
@@ -83,7 +126,7 @@
     "main": {
       "type": "Stack",
       "spacing": 7,
-      "padding": "11,11,11,8",
+      "padding": "10,10,10,8",
       "children": [
         "header_toolbar_grid",
         "grid_snippet_tiles",
@@ -92,21 +135,23 @@
     },
     "header_toolbar_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
-      "columnSpacing": 6,
+      "columns": "*,28,28,28",
+      "columnSpacing": 4,
       "children": [
-        "group_tabs_card",
+        "toolbar_mode_stack",
+        "btn_search",
+        "btn_manage",
         "btn_add_snippet"
       ]
     },
     "group_tabs_card": {
       "type": "Card",
-      "column": 0,
       "tone": "subtle",
-      "padding": "3",
+      "padding": "2",
       "children": [
         "group_tabs_grid"
-      ]
+      ],
+      "when": "${state.searching != 'true'}"
     },
     "group_tabs_grid": {
       "type": "Grid",
@@ -124,7 +169,7 @@
       "text": "${$i18n.tabDaily}",
       "variant": "${state.group == 'daily' ? 'standard' : 'subtle'}",
       "horizontalAlignment": "stretch",
-      "padding": "6,3,6,3",
+      "padding": "2,3",
       "onClick": [
         {
           "type": "script.run",
@@ -133,7 +178,9 @@
             "group": "daily"
           }
         }
-      ]
+      ],
+      "tooltip": "${$i18n.tabDaily}",
+      "fontSize": 11.5
     },
     "btn_group_phrases": {
       "type": "Button",
@@ -141,7 +188,7 @@
       "text": "${$i18n.tabPhrases}",
       "variant": "${state.group == 'phrases' ? 'standard' : 'subtle'}",
       "horizontalAlignment": "stretch",
-      "padding": "6,3,6,3",
+      "padding": "2,3",
       "onClick": [
         {
           "type": "script.run",
@@ -150,7 +197,9 @@
             "group": "phrases"
           }
         }
-      ]
+      ],
+      "tooltip": "${$i18n.tabPhrases}",
+      "fontSize": 11.5
     },
     "btn_group_dev": {
       "type": "Button",
@@ -158,7 +207,7 @@
       "text": "${$i18n.tabDev}",
       "variant": "${state.group == 'dev' ? 'standard' : 'subtle'}",
       "horizontalAlignment": "stretch",
-      "padding": "6,3,6,3",
+      "padding": "2,3",
       "onClick": [
         {
           "type": "script.run",
@@ -167,152 +216,157 @@
             "group": "dev"
           }
         }
-      ]
+      ],
+      "tooltip": "${$i18n.tabDev}",
+      "fontSize": 11.5
     },
     "btn_add_snippet": {
       "type": "IconButton",
-      "column": 1,
+      "column": 3,
       "icon": "add",
       "size": 28,
-      "variant": "subtle",
-      "verticalAlignment": "center",
+      "variant": "accent",
       "tooltip": "${$i18n.addBtnTooltip}",
       "onClick": [
         {
-          "type": "state.set",
-          "key": "editingId",
-          "value": ""
-        },
-        {
-          "type": "state.set",
-          "key": "draftGroup",
-          "value": "${state.group}"
-        },
-        {
-          "type": "state.set",
-          "key": "draftKind",
-          "value": "copy"
-        },
-        {
-          "type": "state.set",
-          "key": "draftTitle",
-          "value": ""
-        },
-        {
-          "type": "state.set",
-          "key": "draftSubtitle",
-          "value": ""
-        },
-        {
-          "type": "state.set",
-          "key": "draftBody",
-          "value": ""
+          "type": "script.run",
+          "fn": "beginSnippet"
         }
-      ],
-      "popover": "addSnippetPop"
+      ]
     },
     "grid_snippet_tiles": {
       "type": "ItemsGrid",
-      "collection": "snippets",
-      "filter": "${$item.group == state.group}",
       "columns": "2",
-      "minItemWidth": 132,
+      "minItemWidth": 120,
       "spacing": 7,
       "emptyState": {
         "icon": "⚡",
-        "title": "${$i18n.emptySnippets}"
+        "title": "${$computed.emptyTitle}"
       },
-      "itemTemplate": "card_snippet_tile"
+      "itemTemplate": "card_snippet_tile",
+      "items": "$computed.tiles"
     },
     "card_snippet_tile": {
       "type": "Card",
-      "tone": "subtle",
-      "padding": "10,7,10,7",
-      "spacing": 4,
+      "tone": "${$item.surface}",
+      "padding": "10,7",
+      "spacing": 5,
       "onClick": [
         {
-          "type": "launcher.open",
-          "guard": "${$item.kind == 'open'}",
-          "targetId": "${$item.body}"
-        },
-        {
-          "type": "clipboard.copy",
-          "guard": "${$item.kind != 'open'}",
-          "text": "${$item.body}"
-        },
-        {
-          "type": "state.set",
-          "key": "lastActionTag",
-          "value": "${$item.kind == 'open' ? $i18n.doneOpenedPrefix : $i18n.doneCopiedPrefix}"
-        },
-        {
-          "type": "state.set",
-          "key": "lastFeedback",
-          "value": "${$item.title}"
+          "type": "script.run",
+          "fn": "prepareSnippet",
+          "args": {
+            "mode": "tile",
+            "id": "${$item.id}"
+          },
+          "then": [
+            {
+              "type": "clipboard.copy",
+              "guard": "${$computed.activationKind == 'copy'}",
+              "text": "${$computed.activationBody}",
+              "then": [
+                {
+                  "type": "script.run",
+                  "fn": "markUsed"
+                }
+              ]
+            },
+            {
+              "type": "launcher.open",
+              "guard": "${$computed.activationKind == 'open'}",
+              "targetId": "${$computed.activationBody}",
+              "then": [
+                {
+                  "type": "script.run",
+                  "fn": "markUsed"
+                }
+              ]
+            }
+          ]
         }
       ],
       "contextMenu": [
         {
           "label": "${$item.kind == 'open' ? $i18n.ctxRunOpen : $i18n.ctxRunCopy}",
-          "onClick": [
-            {
-              "type": "launcher.open",
-              "guard": "${$item.kind == 'open'}",
-              "targetId": "${$item.body}"
+          "icon": "${$item.kind == 'open' ? 'open' : 'copy'}",
+          "onClick": {
+            "type": "script.run",
+            "fn": "prepareSnippet",
+            "args": {
+              "mode": "run",
+              "id": "${$item.id}"
             },
-            {
-              "type": "clipboard.copy",
-              "guard": "${$item.kind != 'open'}",
-              "text": "${$item.body}"
-            }
-          ]
+            "then": [
+              {
+                "type": "clipboard.copy",
+                "guard": "${$computed.activationKind == 'copy'}",
+                "text": "${$computed.activationBody}",
+                "then": [
+                  {
+                    "type": "script.run",
+                    "fn": "markUsed"
+                  }
+                ]
+              },
+              {
+                "type": "launcher.open",
+                "guard": "${$computed.activationKind == 'open'}",
+                "targetId": "${$computed.activationBody}",
+                "then": [
+                  {
+                    "type": "script.run",
+                    "fn": "markUsed"
+                  }
+                ]
+              }
+            ]
+          }
         },
         {
           "label": "${$i18n.ctxEdit}",
-          "onClick": [
-            {
-              "type": "state.set",
-              "key": "editingId",
-              "value": "${$item.id}"
-            },
-            {
-              "type": "state.set",
-              "key": "draftGroup",
-              "value": "${$item.group}"
-            },
-            {
-              "type": "state.set",
-              "key": "draftKind",
-              "value": "${$item.kind}"
-            },
-            {
-              "type": "state.set",
-              "key": "draftTitle",
-              "value": "${$item.title}"
-            },
-            {
-              "type": "state.set",
-              "key": "draftSubtitle",
-              "value": "${$item.subtitle}"
-            },
-            {
-              "type": "state.set",
-              "key": "draftBody",
-              "value": "${$item.body}"
-            },
-            {
-              "type": "popover.open",
-              "popoverId": "addSnippetPop"
+          "icon": "edit",
+          "onClick": {
+            "type": "script.run",
+            "fn": "beginSnippet",
+            "args": {
+              "id": "${$item.id}"
             }
-          ]
+          }
+        },
+        {
+          "label": "${$item.menuPin}",
+          "icon": "${$item.pinned == 'true' ? 'unpin' : 'pin'}",
+          "onClick": {
+            "type": "script.run",
+            "fn": "togglePin",
+            "args": {
+              "id": "${$item.id}"
+            }
+          }
+        },
+        {
+          "label": "${$i18n.duplicate}",
+          "icon": "copy",
+          "onClick": {
+            "type": "script.run",
+            "fn": "beginSnippet",
+            "args": {
+              "id": "${$item.id}",
+              "duplicate": "true"
+            }
+          }
+        },
+        {
+          "label": "-"
         },
         {
           "label": "${$i18n.ctxDelete}",
+          "icon": "delete",
           "onClick": {
             "type": "script.run",
             "fn": "removeSnippet",
             "args": {
-              "id": "${$item.id != '' ? $item.id : $item.body}"
+              "id": "${$item.id}"
             }
           }
         }
@@ -320,82 +374,98 @@
       "children": [
         "snippet_tile_header_grid",
         "snippet_tile_text_stack"
-      ]
+      ],
+      "minHeight": 70,
+      "tooltip": "${state.managing == 'true' ? $i18n.ctxEdit : $item.title}\n${$item.subtitle}"
     },
     "snippet_tile_header_grid": {
       "type": "Grid",
-      "columns": "Auto,*,Auto",
-      "columnSpacing": 6,
+      "columns": "20,*",
+      "columnSpacing": 5,
       "children": [
-        "txt_snippet_icon",
-        "snippet_header_spacer",
-        "badge_snippet_tag"
+        "tile_icon_slot",
+        "txt_snippet_title"
       ]
     },
     "txt_snippet_icon": {
       "type": "Text",
-      "column": 0,
       "text": "${$item.icon}",
-      "fontSize": 16,
-      "verticalAlignment": "center"
-    },
-    "snippet_header_spacer": {
-      "type": "Spacer",
-      "column": 1
+      "fontSize": 15,
+      "verticalAlignment": "center",
+      "when": "${$item.glyph == ''}"
     },
     "badge_snippet_tag": {
       "type": "Badge",
-      "column": 2,
+      "when": "${$item.showTag == 'true'}",
+      "column": 1,
       "text": "${$item.tag}",
       "tone": "${$item.tone}",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "variant": "pill",
+      "padding": "5,1",
+      "maxWidth": 64,
+      "textColor": "default"
     },
     "snippet_tile_text_stack": {
-      "type": "Stack",
-      "spacing": 1,
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 5,
       "children": [
-        "txt_snippet_title",
-        "txt_snippet_subtitle"
+        "txt_snippet_subtitle",
+        "badge_snippet_tag"
       ]
     },
     "txt_snippet_title": {
       "type": "Text",
       "text": "${$item.title}",
       "style": "bodyStrong",
-      "maxLines": 1
+      "maxLines": 2,
+      "wrapText": true,
+      "column": 1,
+      "fontSize": 12.5,
+      "verticalAlignment": "center",
+      "textTrimming": "characterEllipsis"
     },
     "txt_snippet_subtitle": {
       "type": "Text",
       "text": "${$item.subtitle}",
       "style": "caption",
-      "color": "muted",
-      "maxLines": 1
+      "color": "secondary",
+      "maxLines": 2,
+      "wrapText": true,
+      "column": 0,
+      "verticalAlignment": "center",
+      "textTrimming": "characterEllipsis"
     },
     "feedback_footer_card": {
       "type": "Card",
-      "when": "${$settings.showHint == 'true'}",
+      "when": "${$computed.showFooter == 'true'}",
       "tone": "subtle",
-      "padding": "10,6,10,6",
+      "padding": "5,2",
       "children": [
+        "footer_undo_grid",
         "feedback_status_grid",
-        "txt_grid_hint"
-      ]
+        "footer_hint_grid"
+      ],
+      "spacing": 0
     },
     "feedback_status_grid": {
       "type": "Grid",
-      "when": "${state.lastFeedback != ''}",
+      "when": "${$computed.canUndo != 'true' && state.lastFeedback != ''}",
       "columns": "Auto,*",
       "columnSpacing": 6,
       "children": [
         "badge_last_action",
         "txt_last_feedback"
-      ]
+      ],
+      "minHeight": 28
     },
     "badge_last_action": {
       "type": "Badge",
       "column": 0,
       "tone": "emerald",
-      "text": "${state.lastActionTag}"
+      "text": "${state.lastActionTag}",
+      "verticalAlignment": "center"
     },
     "txt_last_feedback": {
       "type": "Text",
@@ -404,28 +474,33 @@
       "style": "caption",
       "color": "secondary",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "animateChange": true,
+      "textTrimming": "characterEllipsis"
     },
     "txt_grid_hint": {
       "type": "Text",
-      "when": "${state.lastFeedback == ''}",
-      "text": "${$i18n.gridHint}",
+      "text": "${$computed.hint}",
       "style": "caption",
-      "color": "muted",
-      "maxLines": 1
+      "color": "secondary",
+      "maxLines": 1,
+      "column": 1,
+      "verticalAlignment": "center",
+      "textTrimming": "characterEllipsis"
     },
     "pop_snippet_editor_body": {
       "type": "Stack",
-      "spacing": 8,
-      "padding": "12",
+      "spacing": 4,
+      "padding": "8",
       "children": [
         "seg_draft_group",
         "seg_draft_kind",
         "inp_draft_title",
         "inp_draft_subtitle",
         "inp_draft_body",
-        "btn_save_snippet",
-        "btn_reset_snippets"
+        "draft_options",
+        "draft_error",
+        "editor_actions"
       ]
     },
     "seg_draft_group": {
@@ -460,12 +535,24 @@
           "value": "open",
           "label": "${$i18n.kindOpen}"
         }
+      ],
+      "onChange": [
+        {
+          "type": "script.run",
+          "fn": "draftChanged"
+        }
       ]
     },
     "inp_draft_title": {
       "type": "Input",
       "bind": "state.draftTitle",
-      "placeholder": "${$i18n.titlePlaceholder}"
+      "placeholder": "${$i18n.titlePlaceholder}",
+      "onChange": [
+        {
+          "type": "script.run",
+          "fn": "draftChanged"
+        }
+      ]
     },
     "inp_draft_subtitle": {
       "type": "Input",
@@ -473,19 +560,21 @@
       "placeholder": "${$i18n.subPlaceholder}"
     },
     "inp_draft_body": {
-      "type": "Input",
+      "type": "TextArea",
       "bind": "state.draftBody",
-      "placeholder": "${state.draftKind == 'open' ? $i18n.bodyOpenPlaceholder : $i18n.bodyPhrasePlaceholder}",
+      "placeholder": "${$i18n.bodyHint}",
+      "minHeight": 56,
+      "maxHeight": 64,
       "onSubmit": [
         {
           "type": "script.run",
-          "guard": "${state.draftBody != ''}",
           "fn": "addSnippet"
-        },
+        }
+      ],
+      "onChange": [
         {
-          "type": "popover.close",
-          "guard": "${state.draftBody != ''}",
-          "popoverId": "addSnippetPop"
+          "type": "script.run",
+          "fn": "draftChanged"
         }
       ]
     },
@@ -493,20 +582,16 @@
       "type": "Button",
       "icon": "check",
       "text": "${$i18n.saveBtn}",
-      "variant": "standard",
+      "variant": "accent",
       "horizontalAlignment": "stretch",
       "onClick": [
         {
           "type": "script.run",
-          "guard": "${state.draftBody != ''}",
           "fn": "addSnippet"
-        },
-        {
-          "type": "popover.close",
-          "guard": "${state.draftBody != ''}",
-          "popoverId": "addSnippetPop"
         }
-      ]
+      ],
+      "column": 2,
+      "tooltip": "${$computed.saveTip}"
     },
     "btn_reset_snippets": {
       "type": "Button",
@@ -518,12 +603,303 @@
         {
           "type": "script.run",
           "fn": "resetSnippets"
-        },
+        }
+      ],
+      "column": 2,
+      "when": "${state.managing == 'true' && $computed.canRestore == 'true'}",
+      "padding": "5,1",
+      "tooltip": "${$i18n.restoreHint}"
+    },
+    "toolbar_mode_stack": {
+      "type": "Stack",
+      "column": 0,
+      "spacing": 0,
+      "children": [
+        "group_tabs_card",
+        "search_controls"
+      ]
+    },
+    "search_controls": {
+      "type": "Grid",
+      "when": "${state.searching == 'true'}",
+      "columns": "*,28",
+      "columnSpacing": 4,
+      "children": [
+        "inp_search",
+        "btn_pinned_filter"
+      ]
+    },
+    "inp_search": {
+      "type": "Input",
+      "column": 0,
+      "bind": "state.query",
+      "placeholder": "${$i18n.searchPlaceholder}",
+      "onChange": [
         {
-          "type": "popover.close",
-          "popoverId": "addSnippetPop"
+          "type": "script.run",
+          "fn": "searchChanged"
+        }
+      ],
+      "onSubmit": [
+        {
+          "type": "script.run",
+          "fn": "prepareSnippet",
+          "args": {
+            "mode": "search"
+          },
+          "then": [
+            {
+              "type": "clipboard.copy",
+              "guard": "${$computed.activationKind == 'copy'}",
+              "text": "${$computed.activationBody}",
+              "then": [
+                {
+                  "type": "script.run",
+                  "fn": "markUsed"
+                }
+              ]
+            },
+            {
+              "type": "launcher.open",
+              "guard": "${$computed.activationKind == 'open'}",
+              "targetId": "${$computed.activationBody}",
+              "then": [
+                {
+                  "type": "script.run",
+                  "fn": "markUsed"
+                }
+              ]
+            }
+          ]
         }
       ]
+    },
+    "btn_pinned_filter": {
+      "type": "IconButton",
+      "column": 1,
+      "icon": "${state.onlyPinned == 'true' ? 'unpin' : 'pin'}",
+      "size": 28,
+      "tooltip": "${state.onlyPinned == 'true' ? $i18n.showAll : $i18n.pinnedOnly}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "togglePinnedFilter"
+        }
+      ]
+    },
+    "btn_search": {
+      "type": "IconButton",
+      "column": 1,
+      "icon": "${state.searching == 'true' ? 'close' : 'search'}",
+      "size": 28,
+      "tooltip": "${state.searching == 'true' ? $i18n.closeSearch : $i18n.searchPlaceholder}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleSearch"
+        }
+      ]
+    },
+    "btn_manage": {
+      "type": "IconButton",
+      "column": 2,
+      "icon": "${state.managing == 'true' ? 'check' : 'edit'}",
+      "size": 28,
+      "tooltip": "${state.managing == 'true' ? $i18n.done : $i18n.manage}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleManage"
+        }
+      ]
+    },
+    "action_glyph": {
+      "type": "Icon",
+      "icon": "${$item.glyph}",
+      "size": 15,
+      "color": "accent",
+      "verticalAlignment": "center",
+      "when": "${$item.glyph != ''}"
+    },
+    "footer_undo_grid": {
+      "type": "Grid",
+      "when": "${$computed.canUndo == 'true'}",
+      "columns": "Auto,*,Auto,Auto",
+      "columnSpacing": 4,
+      "children": [
+        "deleted_tag",
+        "deleted_title",
+        "btn_undo_delete",
+        "btn_dismiss_undo"
+      ]
+    },
+    "deleted_tag": {
+      "type": "Badge",
+      "column": 0,
+      "text": "${$i18n.deleted}",
+      "tone": "warning",
+      "verticalAlignment": "center"
+    },
+    "deleted_title": {
+      "type": "Text",
+      "column": 1,
+      "text": "${$computed.undoTitle}",
+      "style": "caption",
+      "maxLines": 1,
+      "textTrimming": "characterEllipsis",
+      "verticalAlignment": "center"
+    },
+    "btn_undo_delete": {
+      "type": "Button",
+      "column": 2,
+      "variant": "subtle",
+      "color": "accent",
+      "icon": "undo",
+      "text": "${$i18n.undo}",
+      "padding": "5,2",
+      "onClick": {
+        "type": "script.run",
+        "fn": "undoDelete"
+      }
+    },
+    "btn_dismiss_undo": {
+      "type": "IconButton",
+      "column": 3,
+      "icon": "close",
+      "tooltip": "${$i18n.dismissUndo}",
+      "size": 24,
+      "onClick": {
+        "type": "script.run",
+        "fn": "dismissUndo"
+      }
+    },
+    "footer_hint_grid": {
+      "type": "Grid",
+      "when": "${$computed.canUndo != 'true' && state.lastFeedback == ''}",
+      "columns": "Auto,*,Auto",
+      "columnSpacing": 6,
+      "minHeight": 28,
+      "children": [
+        "count_badge",
+        "txt_grid_hint",
+        "btn_reset_snippets"
+      ]
+    },
+    "count_badge": {
+      "type": "Badge",
+      "column": 0,
+      "text": "${$computed.countLabel}",
+      "tone": "accent",
+      "variant": "pill",
+      "verticalAlignment": "center",
+      "textColor": "default"
+    },
+    "draft_options": {
+      "type": "Grid",
+      "when": "${state.editorError == ''}",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "draft_kind_help",
+        "btn_draft_pin"
+      ]
+    },
+    "draft_kind_help": {
+      "type": "Stack",
+      "column": 0,
+      "spacing": 4,
+      "children": [
+        "draft_open_hint",
+        "chk_dynamic"
+      ]
+    },
+    "draft_open_hint": {
+      "type": "Text",
+      "when": "${state.draftKind == 'open'}",
+      "text": "${$i18n.bodyOpenPlaceholder}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 3
+    },
+    "chk_dynamic": {
+      "type": "CheckBox",
+      "when": "${state.draftKind != 'open'}",
+      "bind": "state.draftDynamic",
+      "title": "${$i18n.dynamicHint}"
+    },
+    "btn_draft_pin": {
+      "type": "Button",
+      "column": 1,
+      "icon": "${state.draftPinned == 'true' ? 'unpin' : 'pin'}",
+      "text": "${$computed.pinLabel}",
+      "variant": "${state.draftPinned == 'true' ? 'standard' : 'subtle'}",
+      "padding": "6,2",
+      "onClick": {
+        "type": "script.run",
+        "fn": "toggleDraftPin"
+      }
+    },
+    "draft_error": {
+      "type": "Text",
+      "when": "${state.editorError != ''}",
+      "text": "${state.editorError}",
+      "style": "caption",
+      "color": "danger",
+      "maxLines": 3,
+      "animateChange": true
+    },
+    "editor_actions": {
+      "type": "Grid",
+      "columns": "Auto,*,*",
+      "columnSpacing": 6,
+      "children": [
+        "btn_delete_draft",
+        "btn_cancel_snippet",
+        "btn_save_snippet"
+      ]
+    },
+    "btn_delete_draft": {
+      "type": "IconButton",
+      "column": 0,
+      "icon": "delete",
+      "size": 28,
+      "variant": "danger",
+      "when": "${state.editingId != ''}",
+      "tooltip": "${$i18n.ctxDelete}",
+      "onClick": {
+        "type": "script.run",
+        "fn": "removeSnippet",
+        "args": {
+          "editor": "true"
+        }
+      }
+    },
+    "btn_cancel_snippet": {
+      "type": "Button",
+      "column": 1,
+      "variant": "standard",
+      "text": "${$i18n.cancel}",
+      "horizontalAlignment": "stretch",
+      "onClick": {
+        "type": "script.run",
+        "fn": "cancelSnippet"
+      }
+    },
+    "tile_icon_slot": {
+      "type": "Stack",
+      "spacing": 0,
+      "column": 0,
+      "verticalAlignment": "center",
+      "children": [
+        "txt_snippet_icon",
+        "action_glyph"
+      ]
     }
+  },
+  "design": {
+    "accent": "violet",
+    "material": "tinted",
+    "corners": "soft",
+    "motion": "expressive"
   }
 }

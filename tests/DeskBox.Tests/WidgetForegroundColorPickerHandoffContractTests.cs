@@ -65,7 +65,7 @@ public sealed class WidgetForegroundColorPickerHandoffContractTests
             "private sealed class FlyoutInteractionHandoff",
             "// ── Tray animation helpers");
         Assert.Contains("owner.EndCompactInteraction();", lease, StringComparison.Ordinal);
-        Assert.Contains("widgetManager?.EndWidgetInteraction(", lease, StringComparison.Ordinal);
+        Assert.Contains("interaction?.Dispose();", lease, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -77,7 +77,7 @@ public sealed class WidgetForegroundColorPickerHandoffContractTests
         string show = ExtractSection(
             source,
             "private void ShowFlyoutWithInteraction(FlyoutBase flyout",
-            "private sealed class CloseWidgetFlyoutHandoff");
+            "public void ShowFeedback(");
         Assert.Contains("flyout.ShowAt(", show, StringComparison.Ordinal);
         Assert.Contains("catch (Exception ex)", show, StringComparison.Ordinal);
         // ShowAt runs before the catch, and a failed show never raises
@@ -90,7 +90,7 @@ public sealed class WidgetForegroundColorPickerHandoffContractTests
             "catch (Exception ex)",
             StringComparison.Ordinal)..];
         Assert.Contains("EndCompactInteraction();", rollback, StringComparison.Ordinal);
-        Assert.Contains("EndWidgetInteraction(", rollback, StringComparison.Ordinal);
+        Assert.Contains("interaction?.Dispose();", rollback, StringComparison.Ordinal);
     }
 
     [Fact]

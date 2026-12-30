@@ -5,7 +5,7 @@ namespace DeskBox.Services.Lyrics;
 
 /// <summary>
 /// Targeted, non-recursive detector for default and INI-configured local lyric cache directories
-/// of QQ Music, KuGou Music, and NetEase Cloud Music. Invoked only on explicit user action.
+/// of QQ Music, KuGou Music, and NetEase Cloud Music.
 /// </summary>
 public static class LocalLyricsCacheAutoDetector
 {
@@ -36,6 +36,23 @@ public static class LocalLyricsCacheAutoDetector
         DetectQqMusicCaches(profile, roamingRoots, drives, results, seenFolders);
         DetectKuGouCaches(roamingRoots, drives, results, seenFolders);
         DetectNetEaseCaches(localRoots, results, seenFolders);
+        foreach (string root in roamingRoots)
+        {
+            foreach (string app in new[] { "foobar2000", "foobar2000-v2", "MusicBee", "AIMP" })
+            {
+                var kind = app switch
+                {
+                    "MusicBee" => DetectedLyricsPlayerKind.MusicBee,
+                    "AIMP" => DetectedLyricsPlayerKind.Aimp,
+                    _ => DetectedLyricsPlayerKind.Foobar2000
+                };
+                TryAddExistingFolder(kind, Path.Combine(root, app, "lyrics"), results, seenFolders);
+                if (kind == DetectedLyricsPlayerKind.Foobar2000)
+                    TryAddExistingFolder(kind, Path.Combine(root, app, "profile", "lyrics"), results, seenFolders);
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(profile))
+            TryAddExistingFolder(DetectedLyricsPlayerKind.LocalPlayer, Path.Combine(profile, "Music", "Lyrics"), results, seenFolders);
 
         return results;
     }
@@ -218,7 +235,7 @@ public static class LocalLyricsCacheAutoDetector
         {
             string fullPath = Path.GetFullPath(candidatePath.Trim().Trim('"'))
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (!Directory.Exists(fullPath) || !seenFolders.Add(fullPath))
+            if (!MusicLyricsDiscovery.IsLocalDirectoryPath(fullPath) || !Directory.Exists(fullPath) || !seenFolders.Add(fullPath))
             {
                 return false;
             }

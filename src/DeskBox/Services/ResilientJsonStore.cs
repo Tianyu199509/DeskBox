@@ -10,7 +10,12 @@ internal enum ResilientJsonLoadSource
 
 internal sealed record ResilientJsonLoadResult<T>(
     T Value,
-    ResilientJsonLoadSource Source);
+    ResilientJsonLoadSource Source)
+{
+    // A readable backup is a useful view, not authority to overwrite an
+    // inaccessible primary after a sharing conflict clears.
+    internal bool ReadIncomplete { get; init; }
+}
 
 internal static class ResilientJsonStore
 {
@@ -284,7 +289,7 @@ internal static class ResilientJsonStore
                 createDefault(),
                 primaryFailed
                     ? ResilientJsonLoadSource.DefaultAfterFailure
-                    : ResilientJsonLoadSource.DefaultMissing);
+                    : ResilientJsonLoadSource.DefaultMissing) { ReadIncomplete = primaryUnreadable };
         }
 
         T recovered;
@@ -311,6 +316,7 @@ internal static class ResilientJsonStore
                 }
                 catch (Exception restoreException)
                 {
+                    primaryUnreadable = true;
                     // A read-only or temporarily locked data directory must not
                     // turn a valid backup into an apparent total settings loss.
                     App.Log(
@@ -339,12 +345,13 @@ internal static class ResilientJsonStore
 
             return new ResilientJsonLoadResult<T>(
                 createDefault(),
-                ResilientJsonLoadSource.DefaultAfterFailure);
+                ResilientJsonLoadSource.DefaultAfterFailure)
+                { ReadIncomplete = primaryUnreadable || ex is IOException or UnauthorizedAccessException };
         }
 
         return new ResilientJsonLoadResult<T>(
             recovered,
-            ResilientJsonLoadSource.Backup);
+            ResilientJsonLoadSource.Backup) { ReadIncomplete = primaryUnreadable };
     }
 
     private static async Task<string> ReadAllTextSharedWithRetryAsync(string path)

@@ -65,6 +65,6 @@ public enum CapsuleOverrideResetScope
 
 public sealed record CapsuleOverrideReset(CapsuleOverrideResetScope Scope, string? WidgetId = null);
 
-public enum DisplayRuleAction { Query, Restrict, Clear, ShowTemporarily, EndTemporary, Place, Undo }
+public enum DisplayRuleAction { Query, Restrict, Clear, ShowTemporarily, EndTemporary, Place, Undo, Locate }
 public sealed record DisplayRuleChange(DisplayRuleAction Action, string? WidgetId = null, string? Home = null, string? Target = null);
 public sealed record DisplayRuleState(string[] Temporary, string[] Hidden, string? Layout = null, long Undo = 0);

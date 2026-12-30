@@ -27,7 +27,33 @@ internal sealed class AppLifecycleRecoveryWatcher : IDisposable
     private bool _isSubclassInstalled;
     private bool _sessionNotificationRegistered;
     private IntPtr _powerNotifyHandle;
+    private uint _associationSubscription;
     private string _pendingReasons = string.Empty;
+    private readonly DisplayRecoveryState _display = new();
+    private readonly SessionEnd _session = new();
+
+    // QUERY grants Windows permission to proceed. Another application or
+    // the user may still cancel. Only END(TRUE) owns the final write.
+    internal sealed class SessionEnd
+    {
+        private int _committed;
+
+        internal nint Handle(uint message, nuint confirmation, Action flush)
+        {
+            if (message == WmQueryEndSession) return 1;
+            if (message == WmEndSession && confirmation != 0 && Interlocked.Exchange(ref _committed, 1) == 0)
+                flush();
+            return 0;
+        }
+    }
+
+    internal void FinishStartup()
+    {
+        _display.FinishRegistration();
+        if (!_isSubclassInstalled || _isDisposed || _associationSubscription != 0) return;
+        try { _associationSubscription = ShellChangeNotificationService.SubscribeToAssociations(_hWnd); }
+        catch (Exception ex) { App.LogVerbose($"[Lifecycle] Association notifications unavailable: {ex.GetType().Name}"); }
+    }
 
     /// <summary>
     /// Optional gate-event sink (spec 5.6): receives "session-locked" /
@@ -111,6 +137,13 @@ internal sealed class AppLifecycleRecoveryWatcher : IDisposable
         UIntPtr subclassId,
         UIntPtr refData)
     {
+        if (message == ShellChangeNotificationService.AssociationsMessage && _associationSubscription != 0)
+        {
+            if (ShellChangeNotificationService.IsAssociationChange(wParam, lParam))
+                QueueRecovery(ShellChangeNotificationService.AssociationsChangedReason);
+            return IntPtr.Zero;
+        }
+
         string? gateEvent =
             AppLifecycleRecoverySignalClassifier.ResolveGateEvent(
                 message,
@@ -131,28 +164,15 @@ internal sealed class AppLifecycleRecoveryWatcher : IDisposable
             }
         }
 
-        if (recoveryReason == "display-power-off")
+        if (recoveryReason is not null)
         {
-            // Screen-off is a gate signal only: topology churn while the
-            // display is off must not schedule a restore (spec 5.6).
+            if (_display.RequiresRecovery(recoveryReason)) QueueRecovery(recoveryReason);
+            else if (recoveryReason == "display-power-on")
+                App.LogVerbose("[Lifecycle] Initial display state recorded without a wake recovery.");
         }
-        else if (recoveryReason is not null)
+        else if (message is WmQueryEndSession or WmEndSession)
         {
-            QueueRecovery(recoveryReason);
-        }
-        else if (message == WmQueryEndSession)
-        {
-            CrashRecovery.SessionEnding(true);
-            InvokeEndSessionAction("query-end-session");
-            return new IntPtr(1);
-        }
-        else if (message == WmEndSession)
-        {
-            CrashRecovery.SessionEnding(wParam != UIntPtr.Zero);
-            if (wParam != UIntPtr.Zero)
-            {
-                InvokeEndSessionAction("end-session");
-            }
+            return _session.Handle(message, wParam, InvokeEndSessionAction);
         }
         else if (message == WmNcDestroy)
         {
@@ -162,11 +182,13 @@ internal sealed class AppLifecycleRecoveryWatcher : IDisposable
         return Win32Helper.DefSubclassProc(hWnd, message, wParam, lParam);
     }
 
-    private void InvokeEndSessionAction(string reason)
+    private void InvokeEndSessionAction()
     {
+        try { CrashRecovery.SessionEnding(true); }
+        catch (Exception ex) { App.LogVerbose($"[Lifecycle] Session marker failed hr=0x{ex.HResult:X8}"); }
         try
         {
-            _endSessionAction?.Invoke(reason);
+            _endSessionAction?.Invoke("end-session");
         }
         catch (Exception ex)
         {
@@ -242,6 +264,13 @@ internal sealed class AppLifecycleRecoveryWatcher : IDisposable
         _isDisposed = true;
         _timer.Stop();
         _timer.Tick -= RecoveryTimer_Tick;
+
+        if (_associationSubscription != 0)
+        {
+            try { ShellChangeNotificationService.UnsubscribeFromAssociations(_associationSubscription); }
+            catch { }
+            _associationSubscription = 0;
+        }
 
         if (_powerNotifyHandle != IntPtr.Zero)
         {

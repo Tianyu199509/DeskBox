@@ -48,7 +48,7 @@ public sealed class FileItemSurfaceFeedbackContractTests
         Assert.DoesNotContain("VisualStateChanged -=", lifecycle, StringComparison.Ordinal);
         Assert.DoesNotContain("DataContextChanged +=", lifecycle, StringComparison.Ordinal);
         Assert.DoesNotContain("DataContextChanged -=", lifecycle, StringComparison.Ordinal);
-        Assert.Contains("FileItemSurface.FindOwner(border)?.VisualState", lifecycle, StringComparison.Ordinal);
+        Assert.Contains("(sender as FileItemSurface)?.VisualState", lifecycle, StringComparison.Ordinal);
     }
 
     [Fact]

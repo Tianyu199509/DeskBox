@@ -21,11 +21,12 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
+    private WidgetInteraction? _stackTitleInteraction;
 
     internal static readonly TimeSpan StackPopoverIdleReleaseDelay =
         TimeSpan.FromSeconds(45);
     internal const int StackSpringLoadDelayMilliseconds = 500;
-    internal const int StackPopoverLightDismissMaxDeferralMilliseconds = 450;
+    internal const int StackPopoverLightDismissMaxDeferralMilliseconds = 120;
     internal const int StackSpringLoadedAutoCloseGraceMilliseconds = 270;
     internal const int StackSpringLoadedReleaseGraceMilliseconds = 220;
     private static readonly UIntPtr StackPopoverDropSubclassId = new(0xDDB3);
@@ -69,10 +70,9 @@ public sealed partial class FileSurfaceContent
     private Windows.Graphics.RectInt32 _stackPopoverScreenBounds =
         new(0, 0, 0, 0);
     private ListViewBase? _stackPopoverItemsView;
-    // Keep one source instance for the lifetime of the cached popup. Replacing
-    // ItemsSource on every open makes WinUI rebuild its view/recycle pool and
-    // leaves native template allocations behind after repeated light dismisses.
-    private readonly ObservableCollection<WidgetItem> _stackPopoverItems = [];
+    // Use the SDK-projected collection itself. A custom ObservableCollection
+    // subtype cannot be marshaled as an ItemsSource by the retail AOT host.
+    private ObservableCollection<WidgetItem> _stackPopoverItems = [];
     private Button? _stackPopoverCloseButton;
     private Border? _stackPopoverSurface;
     private Grid? _stackPopoverTitleHost;
@@ -86,18 +86,17 @@ public sealed partial class FileSurfaceContent
     private Grid? _stackPopoverSelectionHost;
     private StackPopoverLayout? _stackPopoverLayout;
     private int _stackPopoverReorderInsertionIndex = -1;
-    private WidgetItem[] _stackPopoverMembers = [];
+    private IReadOnlyList<WidgetItem> _stackPopoverMembers = [];
     private string? _stackPopoverKey;
-    // The stack whose members _stackPopoverItems currently holds. Unlike
-    // _stackPopoverKey it survives popover close, so reopening a DIFFERENT
-    // stack can detect the switch and reset the realized containers.
+    // A stack publishes a new immutable member list when its projection
+    // changes. The parked selector retains one version, never another copy.
+    private IReadOnlyList<WidgetItem>? _boundPopoverMembers;
     private string? _stackPopoverItemsStackKey;
     private bool _stackPopoverPopupOpen;
     private bool _stackPopoverPopupClosing;
     private bool _stackPopoverIsListMode;
     private bool _stackPopoverContextMenuOpen;
     private bool _stackPopoverSystemContextMenuOpen;
-    private int _stackPopoverModalDialogOpenCount;
     private Services.FlyoutBridgeBandPromoter? _popoverFlyoutBandPromoter;
     private bool _stackPopoverDragActive;
     private bool _stackPopoverCleanupPending;
@@ -147,33 +146,6 @@ public sealed partial class FileSurfaceContent
         _stackPopoverItemsView?.Items
             .OfType<WidgetItem>()
             .Any(candidate => ReferenceEquals(candidate, item)) == true;
-
-    internal async Task<T> RunWithDialogOwnerAsync<T>(
-        WidgetItem? item,
-        Func<IntPtr, Task<T>> operation)
-    {
-        bool fromStackPopover = IsItemHostedInStackPopover(item);
-        IntPtr popoverHwnd = fromStackPopover ? ActiveStackPopoverWindowHandle : IntPtr.Zero;
-        if (popoverHwnd == IntPtr.Zero)
-        {
-            return await operation(_hostWindowHandle);
-        }
-
-        _stackPopoverModalDialogOpenCount++;
-        TryBringStackPopoverToForeground();
-        try
-        {
-            return await operation(popoverHwnd);
-        }
-        finally
-        {
-            _stackPopoverModalDialogOpenCount = Math.Max(0, _stackPopoverModalDialogOpenCount - 1);
-            if (_stackPopoverModalDialogOpenCount == 0)
-            {
-                SchedulePopoverDismissIfDeactivated();
-            }
-        }
-    }
 
     internal IntPtr ActiveStackPopoverWindowHandle =>
         (_stackPopoverPopupOpen ||
@@ -316,7 +288,7 @@ public sealed partial class FileSurfaceContent
     }
 
     internal static readonly TimeSpan StackPopoverRevealFallbackDelay =
-        TimeSpan.FromMilliseconds(48);
+        TimeSpan.FromMilliseconds(75);
 
     private void UpdateStackFolderPreviewModes()
     {
@@ -783,13 +755,11 @@ public sealed partial class FileSurfaceContent
             }
 
             _stackPopoverKey = currentStack.StackKey;
-            _stackPopoverMembers = currentStack.Members.ToArray();
+            _stackPopoverMembers = currentStack.Members;
             ViewModel.SetOpenPopoverStackKey(currentStack.StackKey);
-            // The popover is the only surface that displays every folded
-            // member at once; acquiring their icons here keeps the
-            // release/acquire pairing intact when a release ran while the
-            // stack was collapsed (group switch, long-hidden maintenance).
-            ViewModel.HealReleasedItemIconsIfIdle();
+            // Viewport demand is queued by SetOpenPopoverStackKey. Reuse
+            // decoded artwork now; do not start a duplicate hydration pass.
+            ViewModel.TryApplyWarmIconsSynchronously();
             _stackPopoverLayout = layout;
             _stackPopoverPopupClosing = false;
             _stackPopoverCleanupPending = false;
@@ -803,27 +773,28 @@ public sealed partial class FileSurfaceContent
                     _stackPopoverItemsStackKey,
                     currentStack.StackKey,
                     StringComparison.Ordinal);
-            // Switching to a different stack replaces the inner XAML view inside
-            // the persistent host window so no recycled ItemsWrapGrid containers
-            // from the previous stack survive, while keeping the host HWND/island.
+            // Never replace a bound source. Even the same selector discards
+            // its native container pool when a new collection is attached.
+            bool changed = !ReferenceEquals(_boundPopoverMembers, _stackPopoverMembers);
+            if (changed)
+            {
+                host.BeginSnapshotChange();
+                if (_boundPopoverMembers is null && _stackPopoverItemsView.ItemsSource is null)
+                {
+                    _stackPopoverItems = new ObservableCollection<WidgetItem>(_stackPopoverMembers);
+                    _stackPopoverItemsView.ItemsSource = _stackPopoverItems;
+                }
+                else
+                {
+                    ReconcileStackPopoverItems(_stackPopoverMembers);
+                }
+                _boundPopoverMembers = _stackPopoverMembers;
+            }
             if (switchingStacks)
-            {
-                RebuildStackPopoverContentForHost(
-                    host,
-                    currentStack,
-                    layout);
-            }
-
-            if (_stackPopoverItemsView is null || _stackPopoverSurface is null)
-            {
-                ReleaseStackPopover();
-                return;
-            }
-
-            ReconcileStackPopoverItems(_stackPopoverMembers);
+                GetRenderWindowScrollViewer(_stackPopoverItemsView)?.ChangeView(0, 0, null, true);
             _stackPopoverItemsStackKey = currentStack.StackKey;
             _stackPopoverEmptyText?.Visibility =
-                _stackPopoverMembers.Length == 0
+                _stackPopoverMembers.Count == 0
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             _stackPopoverSurface.DataContext = currentStack;
@@ -836,16 +807,8 @@ public sealed partial class FileSurfaceContent
                 title.Text = currentStack.Name;
                 AutomationProperties.SetName(title, currentStack.Name);
             }
-            ApplyStackPopoverLayout(currentStack);
+            ApplyStackPopoverLayout(currentStack, layout);
             UpdateStackPopoverAppearance();
-            // Rebind and re-measure the reused tree while the host window is
-            // still parked, so opening a different stack never flashes the
-            // previous stack's tiles before the refresh lands.
-            _stackPopoverSurface.UpdateLayout();
-            ConfigureStackPopoverItemsPanel(
-                _stackPopoverItemsView,
-                layout);
-            LogStackPopoverRevealReadiness(currentStack);
 
             ShowStackPopoverHost(
                 host,
@@ -853,7 +816,7 @@ public sealed partial class FileSurfaceContent
                 layout,
                 generation,
                 currentStack.StackKey,
-                switchingStacks);
+                switchingStacks || (changed && host.HasPresented));
         }
         catch (Exception ex)
         {
@@ -970,15 +933,17 @@ public sealed partial class FileSurfaceContent
             width,
             height);
         host.PrepareForShow(_stackPopoverScreenBounds);
+        if (App.IsVerboseLoggingEnabled && ViewModel.FindStackByKey(stackKey) is { } stack)
+            LogStackPopoverRevealReadiness(stack);
         // Geometry diagnostics for the stack-popover clipping investigation:
         // one line with every computed input and one deferred line with what
         // the framework actually realized, so a single log from an affected
         // machine pinpoints the failing link (calculator, DPI conversion,
         // window bounds, or panel wrap).
-        App.Log(
+        App.LogVerbose(
             $"[FileStack] Popover geometry widget={WidgetId} " +
             $"mode={(ViewModel.IsListMode ? "list" : "icons")} " +
-            $"count={_stackPopoverMembers.Length} " +
+            $"count={_stackPopoverMembers.Count} " +
             $"tile={ViewModel.IconTileWidth:0.#}x{ViewModel.IconTileHeight:0.#} " +
             $"grid={layout.Columns}x{layout.VisibleRows} " +
             $"cell={layout.CellWidth:0.#}x{layout.CellHeight:0.#} " +
@@ -1012,14 +977,12 @@ public sealed partial class FileSurfaceContent
                 return;
             }
 
-            // Frame one commits the rebound XAML surface while the HWND stays
-            // off-screen. Revealing on frame two guarantees that DWM no longer
-            // has to reuse the previously opened stack's presented texture.
-            if (++_stackPopoverRevealFrameCount < 2)
+            // Rendering precedes presentation. Allow layout and the rebound
+            // selector's render to complete while cloaked, then reveal on
+            // the following tick. An unchanged snapshot skips this fence.
+            if (++_stackPopoverRevealFrameCount < 3)
             {
-                // Nudge the cloaked XAML tree so the render loop schedules
-                // frame two on the very next VSync instead of going idle when
-                // no uncloaked element is animating.
+                // Keep the hidden tree scheduling frames even without animation.
                 _stackPopoverSurface?.InvalidateArrange();
                 return;
             }
@@ -1077,9 +1040,10 @@ public sealed partial class FileSurfaceContent
                 host.RevealPrepared(_stackPopoverScreenBounds);
             }
             EnsureStackPopoverNativeDropBridge(host);
-            _ = host.DispatcherQueue.TryEnqueue(
-                Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-                LogStackPopoverRealizedGeometry);
+            if (App.IsVerboseLoggingEnabled)
+                _ = host.DispatcherQueue.TryEnqueue(
+                    Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                    LogStackPopoverRealizedGeometry);
             if (!revealWithoutActivation)
             {
                 App.Current?.WidgetManager?.ReassertRaisedWidgetGroupAfterDeskBoxActivation(
@@ -1139,7 +1103,7 @@ public sealed partial class FileSurfaceContent
     {
         try
         {
-            string expectedFirst = _stackPopoverMembers.Length > 0
+            string expectedFirst = _stackPopoverMembers.Count > 0
                 ? _stackPopoverMembers[0].Name
                 : "<empty>";
             string realizedFirst = "<none>";
@@ -1400,7 +1364,6 @@ public sealed partial class FileSurfaceContent
             view.ItemsPanel = concretePanel;
         }
         view.ItemContainerTransitions = null;
-        view.ItemsSource = _stackPopoverItems;
         view.Width = layout.ItemsWidth;
         view.MaxHeight = layout.ItemsHeight;
         view.HorizontalAlignment = HorizontalAlignment.Center;
@@ -1411,6 +1374,7 @@ public sealed partial class FileSurfaceContent
         view.IsMultiSelectCheckBoxEnabled = false;
         view.SelectionMode = ListViewSelectionMode.Extended;
         view.Loaded += StackPopoverItemsView_Loaded;
+        view.ContainerContentChanging += OnViewportContainerChanging;
         ScrollViewer.SetVerticalScrollBarVisibility(
             view,
             layout.HasVerticalOverflow
@@ -1855,8 +1819,7 @@ public sealed partial class FileSurfaceContent
         editor.Visibility = Visibility.Visible;
         editor.IsHitTestVisible = true;
         HideStackPopoverTitleDeleteButton(editor);
-        App.Current?.WidgetManager?.BeginWidgetInteraction(
-            "surface-stack-popover-title-rename-opened");
+        _stackTitleInteraction ??= App.Current?.WidgetManager?.BeginWidgetInteraction("surface-stack-popover-title-rename-opened");
         ActivateStackPopoverInput();
         InlineEditorFocus.FocusWhenLoaded(
             editor,
@@ -2078,8 +2041,7 @@ public sealed partial class FileSurfaceContent
         {
             title.Visibility = Visibility.Visible;
         }
-        App.Current?.WidgetManager?.EndWidgetInteraction(
-            "surface-stack-popover-title-rename-closed");
+        Interlocked.Exchange(ref _stackTitleInteraction, null)?.Dispose();
         if (_stackPopoverPopupOpen && !_stackPopoverCleanupPending)
         {
             _stackPopoverItemsView?.Focus(FocusState.Programmatic);
@@ -2448,15 +2410,14 @@ public sealed partial class FileSurfaceContent
             view.SelectedItems.Clear();
         }
 
-        // The popover no longer owns interaction, so a lingering main-surface
-        // sole selection may expand its label again; refresh from the now
-        // active main view.
-        UpdateItemSurfaceVisuals();
-
-        if (_stackPopoverSurface is { } surface)
+        // Keep the existing context on the single parked tree. Clearing it
+        // would rebind every realized cell twice on a quick close and reopen.
+        long dismissed = _stackPopoverShowGeneration;
+        _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            surface.DataContext = null;
-        }
+            if (!_isDisposed && dismissed == _stackPopoverShowGeneration && !_stackPopoverPopupOpen)
+                UpdateItemSurfaceVisuals();
+        });
 
         CancelDeferredStackPopoverDismissTimer();
         StopInteractiveAutoScroll(InteractiveAutoScrollMode.StackPopoverDrag);
@@ -2486,59 +2447,11 @@ public sealed partial class FileSurfaceContent
     private void ReconcileStackPopoverItems(
         IReadOnlyList<WidgetItem> target)
     {
-        // Keep the source object stable and only notify the selector when the
-        // member identity/order actually changed. In particular, reopening the
-        // same large stack emits no collection notification at all.
-        for (int index = 0; index < target.Count; index++)
-        {
-            WidgetItem desired = target[index];
-            if (index < _stackPopoverItems.Count &&
-                IsSameStackPopoverItem(_stackPopoverItems[index], desired))
-            {
-                if (!ReferenceEquals(_stackPopoverItems[index], desired))
-                {
-                    _stackPopoverItems[index] = desired;
-                }
-
-                continue;
-            }
-
-            int existingIndex = FindStackPopoverItemIndex(
-                desired,
-                index + 1);
-            if (existingIndex >= 0)
-            {
-                _stackPopoverItems.Move(existingIndex, index);
-            }
-            else if (index < _stackPopoverItems.Count)
-            {
-                _stackPopoverItems[index] = desired;
-            }
-            else
-            {
-                _stackPopoverItems.Add(desired);
-            }
-        }
-
-        while (_stackPopoverItems.Count > target.Count)
-        {
-            _stackPopoverItems.RemoveAt(_stackPopoverItems.Count - 1);
-        }
-    }
-
-    private int FindStackPopoverItemIndex(
-        WidgetItem desired,
-        int startIndex)
-    {
-        for (int index = startIndex; index < _stackPopoverItems.Count; index++)
-        {
-            if (IsSameStackPopoverItem(_stackPopoverItems[index], desired))
-            {
-                return index;
-            }
-        }
-
-        return -1;
+        if (ReferenceEquals(_boundPopoverMembers, target)) return;
+        // The bound stock collection must survive reorders. A recreated
+        // file at the same path still needs the new model and icon.
+        FileItemReconciler.Apply(_stackPopoverItems, target);
+        _boundPopoverMembers = target;
     }
 
     private static bool IsSameStackPopoverItem(
@@ -2560,13 +2473,7 @@ public sealed partial class FileSurfaceContent
     private void DetachStackPopoverItemSurfaces(ListViewBase view)
     {
         DetachStackPopoverItemSurfaces((DependencyObject)view);
-        foreach (object item in view.Items)
-        {
-            if (view.ContainerFromItem(item) is DependencyObject container)
-            {
-                DetachStackPopoverItemSurfaces(container);
-            }
-        }
+        // Unrealized rows have no visual subtree or handlers to detach.
     }
 
     private void DetachStackPopoverItemSurfaces(DependencyObject root)
@@ -2574,7 +2481,7 @@ public sealed partial class FileSurfaceContent
         if (root is SelectorItem selectorItem)
         {
             selectorItem.DragStarting -= Items_DragStarting;
-            selectorItem.DropCompleted -= Items_DropCompleted;
+            if (!HoldDragCompletionUntilRelease(selectorItem)) selectorItem.DropCompleted -= Items_DropCompleted;
         }
 
         if (root is FileItemSurface surface)
@@ -2758,25 +2665,6 @@ public sealed partial class FileSurfaceContent
         CompleteStackPopoverReveal(host, generation, stackKey);
     }
 
-    private void RebuildStackPopoverContentForHost(
-        StackPopoverHostWindow host,
-        WidgetStackItem currentStack,
-        StackPopoverLayout layout)
-    {
-        DetachStackPopoverContentTree();
-        _stackPopoverItems.Clear();
-        ListViewBase itemsView = CreateStackPopoverItemsView(layout);
-        Border surface = CreateStackPopoverSurface(
-            currentStack,
-            itemsView,
-            layout);
-        host.SetContent(surface);
-        _stackPopoverItemsView = itemsView;
-        _stackPopoverSurface = surface;
-        _stackPopoverIsListMode = ViewModel.IsListMode;
-        EnsureStackPopoverNativeDropBridge(host);
-    }
-
     private void DetachStackPopoverContentTree()
     {
         ReleaseStackPopoverItemRenameEditor();
@@ -2806,10 +2694,11 @@ public sealed partial class FileSurfaceContent
         {
             DetachStackPopoverItemSurfaces(view);
             view.Loaded -= StackPopoverItemsView_Loaded;
+            view.ContainerContentChanging -= OnViewportContainerChanging;
             view.ItemClick -= Items_ItemClick;
             view.ContainerContentChanging -= ItemsView_ContainerContentChanging;
             view.DragStarting -= Items_DragStarting;
-            view.DropCompleted -= Items_DropCompleted;
+            if (!HoldDragCompletionUntilRelease(view)) view.DropCompleted -= Items_DropCompleted;
             view.DragOver -= StackPopoverItems_DragOver;
             view.DragLeave -= StackPopoverItems_DragLeave;
             view.Drop -= StackPopoverItems_Drop;
@@ -2945,7 +2834,8 @@ public sealed partial class FileSurfaceContent
         // The collection is intentionally retained during ordinary light
         // dismisses, but a lifecycle release must drop every member reference
         // before the cached native tree is detached.
-        _stackPopoverItems.Clear();
+        _stackPopoverItems = [];
+        _boundPopoverMembers = null;
         _stackPopoverItemsStackKey = null;
 
         if (_stackPopoverHostWindow is { } releasingHost)
@@ -3060,9 +2950,12 @@ public sealed partial class FileSurfaceContent
     private void SchedulePopoverDismissIfDeactivated()
     {
         if (_stackPopoverHostWindow is not { } host) return;
+        long generation = _stackPopoverShowGeneration;
         _ = DispatcherQueue.TryEnqueue(() =>
         {
-            if (!_stackPopoverPopupOpen || _stackPopoverContextMenuOpen || _stackPopoverSystemContextMenuOpen ||
+            if (generation != _stackPopoverShowGeneration || !ReferenceEquals(host, _stackPopoverHostWindow) ||
+                _stackPopoverModalDialogOpenCount > 0 ||
+                !_stackPopoverPopupOpen || _stackPopoverContextMenuOpen || _stackPopoverSystemContextMenuOpen ||
                 _stackPopoverDragActive || _pendingMenuRenameHandoffDepth > 0) return;
             IntPtr fg = Win32Helper.GetForegroundWindow();
             if (Win32Helper.GetForegroundWindow() != host.WindowHandle && fg != host.WindowHandle &&
@@ -3271,9 +3164,10 @@ public sealed partial class FileSurfaceContent
                     payload.DataView,
                     e.AllowedOperations,
                     destinationFolderPath: ViewModel.CurrentFolderPath);
+                DataPackageOperation intended = ToDataPackageOperation(resolvedIntent);
                 e.AcceptedOperation = DeskBoxDragData.ResolveFileDragFeedbackOperation(
                     e.DataView,
-                    ToDataPackageOperation(resolvedIntent),
+                    intended,
                     e.AllowedOperations);
                 string popoverTargetName = _stackPopoverKey is { } key &&
                     ViewModel.FindStackByKey(key) is { } targetStack
@@ -3287,9 +3181,7 @@ public sealed partial class FileSurfaceContent
                 if (payload.IsDeskBoxFileDrag)
                 {
                     e.DragUIOverride.IsGlyphVisible =
-                        e.AcceptedOperation !=
-                        Windows.ApplicationModel.DataTransfer
-                            .DataPackageOperation.None;
+                        DeskBoxDragData.ShouldShowFileDragGlyph(intended, e.AcceptedOperation);
                     e.DragUIOverride.IsCaptionVisible = true;
                     e.DragUIOverride.Caption = popoverCaption;
                 }
@@ -3330,7 +3222,7 @@ public sealed partial class FileSurfaceContent
             e.AllowedOperations,
             DataPackageOperation.None);
         TraceInternalDragDecision("stack-reorder", payload, e);
-        e.DragUIOverride.IsGlyphVisible = true;
+        e.DragUIOverride.IsGlyphVisible = false;
         e.DragUIOverride.IsCaptionVisible = true;
         e.DragUIOverride.Caption = T("Widget.DragCaption.Reorder");
         Windows.Foundation.Point position = e.GetPosition(view);
@@ -3576,41 +3468,16 @@ public sealed partial class FileSurfaceContent
         ListViewBase view,
         int visibleInsertionIndex)
     {
-        WidgetItem[] visibleItems = view.Items
-            .OfType<WidgetItem>()
-            .ToArray();
-        if (visibleItems.Length == 0)
+        int count = view.Items.Count;
+        if (count == 0) return 0;
+        int slot = Math.Clamp(visibleInsertionIndex, 0, count - 1);
+        if (view.Items[slot] is WidgetItem reference)
         {
-            return 0;
+            for (int i = 0; i < _stackPopoverMembers.Count; i++)
+                if (IsSameStackPopoverItem(_stackPopoverMembers[i], reference))
+                    return visibleInsertionIndex < count ? i : i + 1;
         }
-
-        WidgetItem reference = visibleInsertionIndex < visibleItems.Length
-            ? visibleItems[visibleInsertionIndex]
-            : visibleItems[^1];
-        int fullIndex = Array.FindIndex(
-            _stackPopoverMembers,
-            candidate => ReferenceEquals(candidate, reference));
-        if (fullIndex < 0)
-        {
-            fullIndex = Array.FindIndex(
-                _stackPopoverMembers,
-                candidate => string.Equals(
-                    candidate.Path,
-                    reference.Path,
-                    StringComparison.OrdinalIgnoreCase));
-        }
-
-        if (fullIndex < 0)
-        {
-            return Math.Clamp(
-                visibleInsertionIndex,
-                0,
-                _stackPopoverMembers.Length);
-        }
-
-        return visibleInsertionIndex < visibleItems.Length
-            ? fullIndex
-            : fullIndex + 1;
+        return Math.Clamp(visibleInsertionIndex, 0, _stackPopoverMembers.Count);
     }
 
     private void UpdateStackPopoverReorderIndicator(
@@ -3756,15 +3623,12 @@ public sealed partial class FileSurfaceContent
 
         if (_stackPopoverKey is not { } stackKey)
         {
-            if (!string.IsNullOrEmpty(_stackPopoverItemsStackKey) &&
-                ViewModel.FindStackByKey(_stackPopoverItemsStackKey) is null &&
-                _stackPopoverItems.Count > 0)
+            if (_stackPopoverItemsStackKey is { } parked &&
+                !ReferenceEquals(ViewModel.FindStackByKey(parked)?.Members, _boundPopoverMembers))
             {
-                // A parked stack was dissolved while the popover was closed.
-                // Drop stale member references immediately while retaining
-                // _stackPopoverItemsStackKey so the next open treats the host
-                // as switchingStacks and rebuilds its inner view cleanly.
                 _stackPopoverItems.Clear();
+                _boundPopoverMembers = null;
+                if (_stackPopoverSurface is { } surface) surface.DataContext = null;
             }
 
             return;
@@ -3781,7 +3645,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        _stackPopoverMembers = stack.Members.ToArray();
+        _stackPopoverMembers = stack.Members;
         if (_stackPopoverSurface is not null)
         {
             _stackPopoverSurface.DataContext = stack;
@@ -3798,13 +3662,13 @@ public sealed partial class FileSurfaceContent
         if (_stackPopoverItemsView is { } itemsView)
         {
             ReconcileStackPopoverItems(_stackPopoverMembers);
-            UpdateStackPopoverScrollPolicy(_stackPopoverMembers.Length);
+            UpdateStackPopoverScrollPolicy(_stackPopoverMembers.Count);
         }
         ApplyStackPopoverLayout(stack);
         UpdateStackFolderPreviewModes();
     }
 
-    private void ApplyStackPopoverLayout(WidgetStackItem stack)
+    private void ApplyStackPopoverLayout(WidgetStackItem stack, StackPopoverLayout? prepared = null)
     {
         if (_stackPopoverHostWindow is null ||
             _stackPopoverItemsView is not { } itemsView ||
@@ -3813,7 +3677,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        StackPopoverLayout layout = CalculateStackPopoverLayout(
+        StackPopoverLayout layout = prepared ?? CalculateStackPopoverLayout(
             stack.Members.Count);
         _stackPopoverLayout = layout;
         UpdateStackPopoverIconItemContainerStyle(itemsView, layout);
@@ -3847,7 +3711,7 @@ public sealed partial class FileSurfaceContent
         }
         UpdateStackPopoverScrollPolicy(itemsView.Items.Count);
 
-        if (FindStackSurface(stack.StackKey) is not { } anchor)
+        if (!_stackPopoverHostWindow.IsVisible || FindStackSurface(stack.StackKey) is not { } anchor)
         {
             return;
         }
@@ -4987,7 +4851,7 @@ public sealed partial class FileSurfaceContent
             (isDeskBoxOwnedSource ||
              allItemsTemporary ||
              (allowedEffects & NativeDropEffectPolicy.Copy) != 0);
-        bool sourceCanMove = !allItemsTemporary &&
+        bool sourceCanMove = !args.ContainsTemporaryFiles && !allItemsTemporary &&
             !sourceOrigin.HasAppExecutionAliasSource &&
             !sourceOrigin.IsMoveProtectedSystemOrSharedSource &&
             (isDeskBoxOwnedSource ||
@@ -5231,9 +5095,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        uint allowedEffects = payload.ContainsTemporaryFiles
-            ? NativeDropEffectPolicy.Copy
-            : NativeDropEffectPolicy.Copy | NativeDropEffectPolicy.Move | NativeDropEffectPolicy.Link;
+        uint allowedEffects = NativeDropHostBridge.LegacyEffects(payload.ContainsTemporaryFiles);
         _ = ImportStackPopoverNativeDropAsync(
             payload.StagedPaths,
             payload.ContainsTemporaryFiles,
@@ -5329,7 +5191,8 @@ public sealed partial class FileSurfaceContent
                         !string.IsNullOrWhiteSpace(p) &&
                         (File.Exists(p) || Directory.Exists(p)))
                     .ToArray());
-                if (existingPaths.Length == 0)
+                if (existingPaths.Length == 0 || existingPaths.Length != paths.Count ||
+                    materializationSkippedCount != 0)
                 {
                     if (!_isDisposed)
                     {
@@ -5478,7 +5341,9 @@ public sealed partial class FileSurfaceContent
 
             if (childBehavior == ItemDropBehavior.RecycleBinDelete)
             {
-                if (sourcePaths.Contains(childTarget.Path, StringComparer.OrdinalIgnoreCase))
+                if (!RecycleDropPolicy.AllowsBatch(sourcePaths, childTarget.Path) ||
+                    !RecycleDropPolicy.AllowsOrigin(PathOriginClassifier.ClassifySources(
+                        sourcePaths, PathOriginClassifier.DefaultHoverProbeBudget)))
                 {
                     ClearFolderDropTarget();
                     return string.Empty;
@@ -5656,7 +5521,10 @@ public sealed partial class FileSurfaceContent
 
         if (isRecycleBinTarget)
         {
-            if (!allItemsTemporary)
+            if (sourceCanMove && !allItemsTemporary && RecycleDropPolicy.AllowsEffect(allowedEffects) &&
+                RecycleDropPolicy.AllowsBatch(sourcePaths, targetItem?.Path, containsTemporaryFiles) &&
+                RecycleDropPolicy.AllowsOrigin(PathOriginClassifier.ClassifySources(
+                    sourcePaths, PathOriginClassifier.DefaultHoverProbeBudget)))
             {
                 AddItem(
                     T("Widget.DropOnRecycleBinHint"),
@@ -5679,7 +5547,8 @@ public sealed partial class FileSurfaceContent
                 !allItemsTemporary &&
                 !sourceOrigin.HasAppExecutionAliasSource &&
                 !sourceOrigin.IsMoveProtectedSystemOrSharedSource;
-            bool canShortcutOption = !allItemsTemporary &&
+            bool canShortcutOption = !containsTemporaryFiles && !allItemsTemporary &&
+                (isDeskBoxOwnedSource || (allowedEffects & NativeDropEffectPolicy.Link) != 0) &&
                 (hasTargetFolder || sourceOrigin.HasAppExecutionAliasSource);
 
             StackPopoverRightDropChoice defaultChoice = StackPopoverRightDropChoice.Cancel;
@@ -5775,6 +5644,8 @@ public sealed partial class FileSurfaceContent
             AddItem(T("Common.Cancel"), StackPopoverRightDropChoice.Cancel);
         }
 
+        using var choiceOperation = InteractionManager?.BeginWidgetInteraction(
+            "right-drop", WidgetInteractionKind.Choice, _hostWindowHandle);
         bool isPopoverHost = trackPopoverContextMenu ||
             (_stackPopoverHostWindow is { WindowHandle: not 0 } popHostWindow &&
              placementWindowHandle == popHostWindow.WindowHandle);
@@ -5941,6 +5812,11 @@ public sealed partial class FileSurfaceContent
                 StackPopoverRightDropChoice.Shortcut => FileDropIntent.Shortcut,
                 _ => null,
             };
+        }
+        else if (childBehavior == ItemDropBehavior.RecycleBinDelete)
+        {
+            if (controlDown == true || altDown == true || !canSourceMove) return false;
+            forcedIntent = FileDropIntent.Move;
         }
         else if (!shouldLaunch)
         {

@@ -9,6 +9,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
@@ -31,8 +32,11 @@ public sealed partial class SearchPopupWindow
         SearchResultItem Item,
         SearchResultRowControl Row,
         Point StartPoint,
-        bool IsRightButtonDrag = false);
+        long InputRevision,
+        bool IsRightButtonDrag = false,
+        IReadOnlyList<SearchResultItem>? Selection = null);
     private SearchDragOutCandidate? _dragOutCandidate;
+    private SearchDragOutCandidate? _platformResultSource;
     private SearchResultItem? _pendingCtrlToggleOffOnRelease;
     private bool _dragOutInProgress;
     private bool _suppressNextSearchRightTap;
@@ -56,15 +60,23 @@ public sealed partial class SearchPopupWindow
     private static bool IsCurrentProcessElevatedForDrag() =>
         DragDropPermissionService.IsCurrentProcessElevatedCached();
 
+    private bool IsCurrentDragSource(SearchDragOutCandidate candidate) =>
+        candidate.InputRevision == _resultInputRevision &&
+        ReferenceEquals(candidate.Row.Item, candidate.Item) && CanActivateResult(candidate.Item) &&
+        (candidate.Selection is null || _viewModel.CanUseSelection(candidate.Selection));
+
     private void StartDragOut(SearchDragOutCandidate candidate, PointerRoutedEventArgs e)
     {
         _pendingCtrlToggleOffOnRelease = null;
-        IReadOnlyList<SearchResultItem> draggedItems =
-            SearchResultSelectionPolicy.ResolveDraggedItems(
-                candidate.Item,
-                _viewModel.CurrentResults
-                    .Where(_multiSelectedItems.Contains)
-                    .ToList());
+        var selected = _viewModel.CurrentResults.Where(_multiSelectedItems.Contains).ToList();
+        if (selected.Count != _multiSelectedItems.Count || !IsCurrentDragSource(candidate))
+        {
+            candidate.Row.ClearTransientPointerStates();
+            _dragOutInProgress = false;
+            return;
+        }
+        var draggedItems = SearchResultSelectionPolicy.ResolveDraggedItems(candidate.Item, selected);
+        candidate = candidate with { Selection = draggedItems };
         // Keep the complete selection through the asynchronous availability check.
         string[] draggedPaths = draggedItems
             .Select(result => result.DetailPath)
@@ -86,6 +98,7 @@ public sealed partial class SearchPopupWindow
         {
             UIElement dragSource = candidate.Row;
             _activeDragOutPaths = draggedPaths;
+            _platformResultSource = candidate;
             dragSource.DragStarting += ResultsRow_DragStarting;
             StartExternalDragFadeTimer();
             App.SafeFireAndForget(
@@ -117,7 +130,7 @@ public sealed partial class SearchPopupWindow
         try
         {
             var dragPoint = e.GetCurrentPoint(dragSource);
-            if (!await CheckSearchDragSourcesAsync(draggedPaths)) return;
+            if (!await CheckSearchDragSourcesAsync(draggedPaths) || !IsCurrentDragSource(candidate)) return;
             dropResult = await dragSource.StartDragAsync(dragPoint);
             if (_hasEnteredPlatformDragLoop)
             {
@@ -138,7 +151,7 @@ public sealed partial class SearchPopupWindow
                                         droppedOnShellSurface;
                 bool completed = dropResult != DataPackageOperation.None || sourceMovedOut;
                 if (completed && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
-                shouldAutoHide = completed && !keepOpen;
+                shouldAutoHide = AutoHideEnabled && completed && !keepOpen;
             }
         }
         catch (Exception ex)
@@ -155,6 +168,7 @@ public sealed partial class SearchPopupWindow
             StopExternalDragFadeTimer(restoreOpacity: !shouldAutoHide);
             FileDragSourceGuardDataObject.ClearActiveManagedRoot();
             dragSource.DragStarting -= ResultsRow_DragStarting;
+            _platformResultSource = null;
             candidate.Row.ClearTransientPointerStates();
             ClearAllResultRowTransientStates();
             _dragOutInProgress = false;
@@ -174,6 +188,11 @@ public sealed partial class SearchPopupWindow
 
     private void ResultsRow_DragStarting(UIElement sender, DragStartingEventArgs args)
     {
+        if (_platformResultSource is not { } candidate || !IsCurrentDragSource(candidate))
+        {
+            args.Cancel = true;
+            return;
+        }
         string[] paths = _activeDragOutPaths ?? [];
         if (paths.Length == 0 || IsCurrentProcessElevatedForDrag())
         {
@@ -270,9 +289,11 @@ public sealed partial class SearchPopupWindow
                 draggedPaths,
                 forceCopyOnly,
                 originTag: "search-results",
-                useSecondaryDragButton: candidate.IsRightButtonDrag);
+                preview: FileIconArtwork.SearchIcon(candidate.Item) ?? FileIconArtwork.Current[FileIconArtwork.Kind.Document],
+                useSecondaryDragButton: candidate.IsRightButtonDrag,
+                resultSource: candidate);
             if (dropSucceeded && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
-            shouldAutoHide = dropSucceeded &&
+            shouldAutoHide = AutoHideEnabled && dropSucceeded &&
                              !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
         }
         catch (Exception ex)
@@ -389,7 +410,7 @@ public sealed partial class SearchPopupWindow
                         DropTargetWindowKind.DeskBoxOwnWindow);
                 shouldSuppressDesktop = dropResult != DataPackageOperation.None ||
                                         droppedOnShellSurface;
-                shouldAutoHide = dropResult != DataPackageOperation.None &&
+                shouldAutoHide = AutoHideEnabled && dropResult != DataPackageOperation.None &&
                                  !RecommendedAppsGrid.IsEditMode &&
                                  !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
             }
@@ -518,8 +539,9 @@ public sealed partial class SearchPopupWindow
             dropSucceeded = await ExecuteElevatedSearchOutboundDragAsync(
                 draggedPaths,
                 forceCopyOnly: true,
-                originTag);
-            shouldAutoHide = dropSucceeded &&
+                originTag,
+                preview: FileIconArtwork.Current[FileIconArtwork.Kind.Application]);
+            shouldAutoHide = AutoHideEnabled && dropSucceeded &&
                              !RecommendedAppsGrid.IsEditMode &&
                              !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
         }
@@ -560,7 +582,9 @@ public sealed partial class SearchPopupWindow
         string[] draggedPaths,
         bool forceCopyOnly,
         string originTag,
-        bool useSecondaryDragButton = false)
+        ImageSource preview,
+        bool useSecondaryDragButton = false,
+        SearchDragOutCandidate? resultSource = null)
     {
         if (!await CheckSearchDragSourcesAsync(draggedPaths))
         {
@@ -568,6 +592,7 @@ public sealed partial class SearchPopupWindow
             return false;
         }
 
+        if (resultSource is { } source && !IsCurrentDragSource(source)) return false;
         bool hasAppAlias = FileItemDragPackage.ContainsAppExecutionAliasSource(draggedPaths);
         _hasEnteredPlatformDragLoop = true;
 
@@ -590,6 +615,7 @@ public sealed partial class SearchPopupWindow
                 draggedPaths,
                 forceCopyOnly,
                 originTag,
+                preview,
                 useSecondaryDragButton,
                 hasAppAlias);
         }
@@ -723,6 +749,7 @@ public sealed partial class SearchPopupWindow
         string[] draggedPaths,
         bool forceCopyOnly,
         string originTag,
+        ImageSource preview,
         bool useSecondaryDragButton = false,
         bool hasAppAlias = false)
     {
@@ -731,7 +758,7 @@ public sealed partial class SearchPopupWindow
         string title = draggedPaths.Length == 1
             ? Path.GetFileName(draggedPaths[0])
             : draggedPaths.Length.ToString();
-        ghost.BeginSession(icon: null, fallbackGlyph: "\uE8A5", title, draggedPaths.Length);
+        ghost.BeginSession(preview, title, draggedPaths.Length);
 
         DeskBox.Controls.WidgetContents.FileSurfaceContent? hoveredPopover = null;
         ContentWidgetWindow? hoveredWidget = null;
@@ -1007,16 +1034,19 @@ public sealed partial class SearchPopupWindow
                     }
                 }
 
-                IReadOnlySet<string> deleted = await binFileService.DeleteEntriesWithShellAsync(
-                    draggedPaths,
-                    recycle: true,
-                    ownerHandle: _hwnd, onOutcome: null, requireAllSources: true);
+                IntPtr owner = _hwnd;
+                using var operation = WidgetManager.TrackWindowOperation(owner, "search-recycle", WidgetInteractionKind.Shell);
+                var batch = await Task.Run(() => RecycleDropPolicy.Capture(draggedPaths, null));
+                if (batch is null || owner != _hwnd || operation is { IsCurrent: false }) return false;
+                var receipt = await binFileService.RecycleDroppedEntriesAsync(batch, owner);
+                var deleted = receipt.DeletedPaths;
                 if (deleted.Count > 0)
                 {
                     DesktopToastHudService.Shared.TryShow(
                         new DesktopToastRequest(
                             HintId: "search-outbound-recycle-bin-receipt",
-                            Message: _localizationService.Format("Widget.MovedToRecycleBin", deleted.Count),
+                            Message: FileDeleteFeedback.Completed(_localizationService.CurrentCultureName,
+                                deleted.Count, receipt.PermanentlyDeletedPaths.Count),
                             Severity: DesktopToastSeverity.Success,
                             Priority: DesktopToastPriority.ContextualGuide,
                             DurationMs: 4000),

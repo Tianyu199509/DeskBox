@@ -1300,31 +1300,31 @@ public sealed partial class CustomWidgetNativeRenderer
     {
         try
         {
-            if (tb.XamlRoot is null || !AllowMotion)
+            if (!tb.IsLoaded || tb.XamlRoot is null || tb.OpacityTransition is not null || !AllowMotion)
             {
                 return;
             }
 
-            ElementCompositionPreview.SetIsTranslationEnabled(tb, true);
-            Visual visual = ElementCompositionPreview.GetElementVisual(tb);
-            Compositor compositor = visual.Compositor;
+            Compositor compositor = Microsoft.UI.Xaml.Media.CompositionTarget.GetCompositorForCurrentThread();
 
             CubicBezierEasingFunction decelerate = compositor.CreateCubicBezierEasingFunction(
                 new System.Numerics.Vector2(0.1f, 0.9f),
                 new System.Numerics.Vector2(0.2f, 1.0f));
 
             Vector3KeyFrameAnimation slideAnim = compositor.CreateVector3KeyFrameAnimation();
-            slideAnim.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, Design.Motion=="expressive" ? -5f : -3f, 0f));
-            slideAnim.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, decelerate);
+            slideAnim.Target = nameof(UIElement.Translation);
+            slideAnim.InsertKeyFrame(0f, tb.Translation + new System.Numerics.Vector3(0f, Design.Motion == "expressive" ? -5f : -3f, 0f));
+            slideAnim.InsertKeyFrame(1f, tb.Translation, decelerate);
             slideAnim.Duration = TimeSpan.FromMilliseconds(Design.ChangeMilliseconds);
 
             ScalarKeyFrameAnimation opacityAnim = compositor.CreateScalarKeyFrameAnimation();
-            opacityAnim.InsertKeyFrame(0f, 0.38f);
-            opacityAnim.InsertKeyFrame(1f, 1f, decelerate);
+            opacityAnim.Target = nameof(UIElement.Opacity);
+            opacityAnim.InsertKeyFrame(0f, (float)tb.Opacity * 0.38f);
+            opacityAnim.InsertKeyFrame(1f, (float)tb.Opacity, decelerate);
             opacityAnim.Duration = slideAnim.Duration;
 
-            visual.StartAnimation("Translation", slideAnim);
-            visual.StartAnimation("Opacity", opacityAnim);
+            tb.StartAnimation(slideAnim);
+            tb.StartAnimation(opacityAnim);
         }
         catch
         {

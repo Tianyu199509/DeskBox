@@ -23,7 +23,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _recommendationCts;
     private long _recommendationGeneration;
     private readonly object _metadataTaskGate = new();
-    private readonly Dictionary<(SearchResultItem Item, bool Stats, CancellationToken Token), Task> _metadataTasks = [];
+    private readonly Dictionary<(SearchResultItem Item, bool Stats, CancellationToken Token, int ArtworkRevision), Task> _metadataTasks = [];
     private long _searchGeneration;
     private bool _isDisposed;
     private int _nextFileResultOffset;
@@ -74,6 +74,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _settingsService = settingsService;
         _localizationService = localizationService;
         _historyService = historyService;
+        _historyService.ResultPins.Changed += OnResultPinsChanged;
+        _historyService.RecentResultsForgotten += OnRecentResultsForgotten;
         _searchEngine.History = historyService;
         _fileMetaService = fileMetaService;
         _recommendationLayoutService = recommendationLayoutService
@@ -266,15 +268,52 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _userQueryTask = SearchAsync(value, SearchRefreshKind.UserQuery, restore);
     }
 
+    // The editor can be ahead of Query during debounce or composition. The
+    // results can in turn be one query behind while providers finish. Only the
+    // published frame may dispatch a command, regardless of its input device.
+    internal Func<string?>? ReadCommandInput { get; set; }
+    private string? CommandInput => ReadCommandInput is { } read ? read() : Query;
+
+    private bool MatchesPublishedQuery(string? input) =>
+        !_isDisposed && !IsBatchUpdatingResults && !QuickCreateKind.HasValue && IsQueryActive &&
+        !string.IsNullOrWhiteSpace(input) && input == Query && input == _appliedQuery;
+
+    internal bool CanActivateDisplayedResult(string? input, SearchResultItem item) =>
+        MatchesPublishedQuery(input) && CurrentResults.Contains(item);
+
+    internal bool CanUseResults => MatchesPublishedQuery(CommandInput);
+    internal bool CanUseResult(SearchResultItem item) => CanActivateDisplayedResult(CommandInput, item);
+
+    internal bool CanUseSelection(IReadOnlyCollection<SearchResultItem> items)
+    {
+        if (!CanUseResults || items.Count == 0) return false;
+        return items.Count == 1
+            ? CurrentResults.Contains(items.First())
+            : CurrentResults.ToHashSet().IsSupersetOf(items);
+    }
+
+    // Shortcuts such as copy path and properties are shared by recommendations
+    // and query rows. A click on a particular surface uses its narrower check.
+    internal bool CanUseItem(SearchResultItem item) =>
+        IsQueryActive ? CanUseResult(item) : CanUseRecommendation(item);
+
+    internal bool CanUseRecommendation(SearchResultItem item) =>
+        !_isDisposed && !IsBatchUpdatingResults && !IsQueryActive && !QuickCreateKind.HasValue &&
+        CommandInput is { } input && string.IsNullOrWhiteSpace(input) &&
+        string.IsNullOrWhiteSpace(Query) && _recentContentItems.Contains(item);
+
     // The previous rows stay visible while typing. Enter must await the query
     // in the text box and never execute a row left over from an older query.
     internal async Task<bool> EnsureQueryResultsAsync(string query)
     {
         Query = query;
-        long generation = Volatile.Read(ref _searchGeneration);
-        await _userQueryTask;
-        return !_isDisposed && generation == Volatile.Read(ref _searchGeneration) &&
-               string.Equals(query, _appliedQuery, StringComparison.Ordinal) && SelectedItem is not null;
+        // A provider refresh can resume first on the same dispatcher and
+        // advance the page generation. Only a new user request (including
+        // typing away and back again), a clear or a hide replaces this task.
+        var request = _userQueryTask;
+        await request;
+        return ReferenceEquals(request, _userQueryTask) &&
+               SelectedItem is { } item && CanActivateDisplayedResult(query, item);
     }
 
     partial void OnSelectedTabChanged(SearchTabItem? value)
@@ -346,7 +385,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 string.Equals(query, Query, StringComparison.Ordinal) &&
                 !IsSearching)
             {
-                await SearchAsync(query, SearchRefreshKind.ProviderUpdate);
+                await RefreshCurrentQueryAsync();
             }
         }
         catch (OperationCanceledException)
@@ -365,8 +404,24 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _recommendationCts = new CancellationTokenSource();
         CancellationToken token = _recommendationCts.Token;
         long generation = Interlocked.Increment(ref _recommendationGeneration);
+        // The superseded warmup's finally cannot clear a newer generation.
+        _isRecommendationEnrichmentInFlight = false;
         long startedAt = Environment.TickCount64;
         bool hadRecommendationCache = HasRecommendationCache;
+        int artworkRevision = _fileMetaService.ArtworkRevision;
+        bool CanReplaceRecommendations()
+        {
+            if (token.IsCancellationRequested || generation != Volatile.Read(ref _recommendationGeneration))
+                return false;
+            if (artworkRevision == _fileMetaService.ArtworkRevision) return true;
+
+            // A Shell change refreshes the live list in place. A private
+            // replacement can contain both old logos and rejected replies.
+            // Keep the live list and rebuild once on the next open.
+            _lastRecommendationLoadUtc = DateTime.MinValue;
+            return false;
+        }
+
         var loadedItems = new List<SearchResultItem>();
         bool recommendationsEnabled =
             _settingsService.Settings.SearchShowRecommendations;
@@ -376,19 +431,23 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             try
             {
                 var previousByKey = _recentContentItems
-                    .Where(existing => !existing.IconResolved && !existing.NeedsIcon)
+                    .Where(existing => !existing.IconResolved && !existing.NeedsIconFor(artworkRevision))
                     .GroupBy(Services.SearchResultRanker.GetIdentityKey, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
                 var engineItems = await _searchEngine.GetRecommendationsAsync(token);
                 // History entries may still need .lnk reads. Only touch the live icons on the UI thread.
                 loadedItems = await Task.Run(() => BuildRecommendationItems(
-                    engineItems.Concat(_historyService.RecentResults), token), token);
+                    engineItems, _historyService.RecentResults, token), token);
                 token.ThrowIfCancellationRequested();
                 // The old list remains visible until this refresh finishes. Path and
                 // AUMID identify a row, not a version of its artwork. Revalidate via
                 // the versioned icon cache, preserving only active retry cooldowns.
-                if (hadRecommendationCache) _fileMetaService.InvalidatePackageLogos();
+                if (hadRecommendationCache)
+                {
+                    if (!CanReplaceRecommendations()) return;
+                    _fileMetaService.InvalidatePackageLogos();
+                }
                 foreach (var item in loadedItems)
                 {
                     if (previousByKey.TryGetValue(Services.SearchResultRanker.GetIdentityKey(item), out SearchResultItem? cached))
@@ -396,6 +455,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                         item.Icon = cached.Icon;
                         item.IconResolved = cached.IconResolved;
                         item.IconRetryAt = cached.IconRetryAt;
+                        item.IconArtworkRevision = cached.IconArtworkRevision;
                     }
                 }
             }
@@ -455,12 +515,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             token: token,
             hideShortcutArrowOverlay: true);
 
-        if (token.IsCancellationRequested ||
-            generation != Volatile.Read(ref _recommendationGeneration))
-        {
-            return;
-        }
-
+        if (!CanReplaceRecommendations()) return;
         ReplaceRecommendationItems(loadedItems);
 
         // Mark the cache timestamp so subsequent popup opens can skip the load
@@ -469,11 +524,12 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     }
 
     private static List<SearchResultItem> BuildRecommendationItems(
-        IEnumerable<SearchRecommendationItem> candidates, CancellationToken token)
+        IEnumerable<SearchRecommendationItem> candidates, IReadOnlyList<SearchRecommendationItem> recent,
+        CancellationToken token)
     {
         var result = new List<SearchResultItem>();
         var deduplicator = new Helpers.AppRecommendationDeduplicator();
-        foreach (var candidate in candidates)
+        foreach (var candidate in candidates.Concat(recent))
         {
             token.ThrowIfCancellationRequested();
             if (!candidate.IsApplication || Services.SearchApplication.IsUninstaller(candidate.Title)) continue;
@@ -482,11 +538,27 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 candidate.DetailPath, candidate.Title, candidate.AppUserModelId);
             if (!deduplicator.TryAccept(candidate.DetailPath, candidate.Title, keys, out string canonicalKey)) continue;
 
-            var item = ToResultItem(candidate);
+            var item = ToResultItem(candidate, recent.Contains(candidate));
             item.RecommendationKey = canonicalKey;
             result.Add(item);
         }
         return result;
+    }
+
+    internal async Task RefreshRecommendationArtworkAsync()
+    {
+        if (_isDisposed || !HasRecommendationCache) return;
+        long generation = Volatile.Read(ref _recommendationGeneration);
+        int revision = _fileMetaService.ArtworkRevision;
+        var items = BuildPrioritizedRecommendationEnrichmentList(_recentContentItems)
+            .Where(item => item.NeedsIconFor(revision)).ToArray();
+        if (items.Length == 0) return;
+        var token = _recommendationCts is { IsCancellationRequested: false } active
+            ? active.Token : CancellationToken.None;
+        await _fileMetaService.EnrichRecommendationIconsAsync(items, null, token);
+        if (!_isDisposed && !token.IsCancellationRequested &&
+            generation == Volatile.Read(ref _recommendationGeneration))
+            RecommendationIconsResolved?.Invoke(items);
     }
 
     private async Task CompletePublishedRecommendationEnrichmentAsync(
@@ -978,7 +1050,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             RebuildTabs();
             if (IsQueryActive && !string.IsNullOrWhiteSpace(Query))
             {
-                _ = SearchAsync(Query, SearchRefreshKind.ProviderUpdate);
+                _ = RefreshCurrentQueryAsync();
             }
             else if (!IsQueryActive)
             {
@@ -998,7 +1070,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         RebuildTabs();
         if (rerunSearch && IsQueryActive && !string.IsNullOrWhiteSpace(Query))
         {
-            _ = SearchAsync(Query, SearchRefreshKind.ProviderUpdate);
+            _ = RefreshCurrentQueryAsync();
         }
         else
         {
@@ -1132,8 +1204,9 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         IsEverythingPromptVisible = false;
     }
 
-    private static SearchResultItem ToResultItem(SearchRecommendationItem rec) => new()
+    private static SearchResultItem ToResultItem(SearchRecommendationItem rec, bool fromHistory) => new()
     {
+        RecentOrigin = fromHistory ? rec : null,
         Kind = rec.Kind,
         Title = rec.Title,
         Subtitle = rec.Subtitle,
@@ -1153,6 +1226,20 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     /// Performs search with debouncing, then rebuilds the tab bar from the flat
     /// result pool and kicks off lazy metadata enrichment.
     /// </summary>
+    // Settings, file operations and explicit reloads can all land between
+    // a keystroke and its first page. They must not cancel Enter's request.
+    private async Task RefreshCurrentQueryAsync(SearchRefreshKind kind = SearchRefreshKind.ProviderUpdate)
+    {
+        var query = Query;
+        if (IsSearching && _appliedQuery != query)
+        {
+            long pending = Volatile.Read(ref _searchGeneration);
+            await _userQueryTask;
+            if (_isDisposed || pending != Volatile.Read(ref _searchGeneration) || Query != query) return;
+        }
+        await SearchAsync(query, kind);
+    }
+
     private async Task SearchAsync(string query, SearchRefreshKind refreshKind,
         Services.SearchPosition? restore = null)
     {
@@ -1244,9 +1331,12 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 return;
             }
 
+            // Incomplete background results did not publish a frame.
+            if (refreshKind == SearchRefreshKind.ProviderUpdate && !response.IsComplete) return;
             ApplySearchResponse(response, token, refreshKind);
-            if (restore is not null) RestoreResultSelection(restore);
+            if (token.IsCancellationRequested || generation != Volatile.Read(ref _searchGeneration)) return;
             _appliedQuery = query;
+            if (restore is not null) RestoreResultSelection(restore);
         }
         catch (OperationCanceledException)
         {
@@ -1269,8 +1359,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     public async Task LoadMoreResultsAsync()
     {
         if (_isDisposed ||
-            !HasMoreResults ||
-            string.IsNullOrWhiteSpace(Query) ||
+            !HasMoreResults || IsSearching || !CanUseResults ||
             Interlocked.Exchange(ref _loadMoreRunning, 1) != 0)
         {
             return;
@@ -1293,13 +1382,6 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         CancellationToken token,
         SearchRefreshKind refreshKind)
     {
-        // Preserve compatibility with incomplete provider responses without
-        // replacing a stable background snapshot.
-        if (refreshKind == SearchRefreshKind.ProviderUpdate && !response.IsComplete)
-        {
-            return;
-        }
-
         List<SearchResultItem> incoming = response.RankedItems.Count > 0
             ? response.RankedItems.ToList()
             : response.Groups.SelectMany(g => g.Items).ToList();
@@ -1324,7 +1406,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             incoming = MergeLoadedPage(_allResults, incoming);
         }
 
-        bool backgroundResultUnchanged = refreshKind == SearchRefreshKind.ProviderUpdate &&
+        bool backgroundResultUnchanged = refreshKind == SearchRefreshKind.ProviderUpdate && _appliedQuery == Query &&
             Services.SearchResultCollectionReconciler.HasSameIdentitySequence(
                 _allResults,
                 incoming);
@@ -1572,7 +1654,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             !Services.FileMetaService.CanEnrich(item)) return Task.CompletedTask;
 
         CancellationToken token = _searchCts?.Token ?? CancellationToken.None;
-        var key = (item, stats, token);
+        var key = (item, stats, token, stats ? 0 : Helpers.IconHelper.ShellArtworkRevision);
         lock (_metadataTaskGate)
         {
             if (_metadataTasks.TryGetValue(key, out var existing)) return existing;
@@ -1940,7 +2022,10 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         // applies to file-style tabs.
         if (!tab.SupportsFileSort || SortColumn == ResultSortColumn.Relevance)
         {
-            return items.ToList();
+            var visible = items.ToList();
+            if (!IsQueryActive) return visible;
+            var ordered = _historyService.OrderResults(visible, Query, _settingsService.Settings.Search.SearchSaveHistory);
+            return ReferenceEquals(ordered, visible) ? visible : ordered.ToList();
         }
 
         return SortColumn switch
@@ -2075,7 +2160,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     {
         int previousCount = CurrentResults.Count;
         await LoadMoreResultsAsync();
-        if (anchor is null || !ReferenceEquals(SelectedItem, anchor) ||
+        if (anchor is null || !CanUseResult(anchor) || !ReferenceEquals(SelectedItem, anchor) ||
             CurrentResults.Count <= previousCount)
         {
             return;
@@ -2095,19 +2180,36 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     /// </summary>
     public bool ExecuteSelectedItem()
     {
-        var item = SelectedItem;
-        if (item is null)
-        {
-            return false;
-        }
-
-        return ExecuteItem(item);
+        return SelectedItem is { } item && ExecuteItem(item);
     }
 
     /// <summary>
     /// Executes the default action for a specific item.
     /// </summary>
-    public bool ExecuteItem(SearchResultItem item, bool batch = false)
+    public bool ExecuteItem(SearchResultItem item, bool batch = false) =>
+        CanUseItem(item) && ExecuteItemCore(item, CaptureExecution(batch));
+
+    // Opening the first item may hide the popup and clear both the editor
+    // and results. Every item belongs to the same query and history boundary.
+    internal void ExecuteBatch(IReadOnlyList<SearchResultItem> items)
+    {
+        if (!CanUseSelection(items)) return;
+        var execution = CaptureExecution(batch: true);
+        foreach (var item in items.ToArray()) ExecuteItemCore(item, execution);
+    }
+
+    private readonly record struct ResultExecution(
+        string Query, Services.SearchHistoryService.HistoryWrite? History, bool Batch);
+
+    private ResultExecution CaptureExecution(bool batch = false)
+    {
+        var query = Query;
+        bool remember = _settingsService.Settings.SearchSaveHistory &&
+            (string.IsNullOrEmpty(query) || Services.SearchSessionMemory.CanRememberQuery(query) && !Session.MatchesDraft(query));
+        return new(query, remember ? _historyService.ResultGeneration : null, batch);
+    }
+
+    private bool ExecuteItemCore(SearchResultItem item, ResultExecution execution)
     {
         switch (item.Kind)
         {
@@ -2121,14 +2223,14 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                     // Shell/COM work runs on the bounded STA pool off the UI
                     // thread, and pass IntPtr.Zero because HidePopupCallback
                     // immediately hides the popup window.
-                    var choice = _settingsService.Settings.Search.SearchSaveHistory && IsQueryActive &&
-                        CurrentResults.Contains(item) && !batch
-                        ? _historyService.PrepareApplicationChoice(Query, item) : null;
+                    var generation = execution.History;
+                    var choice = generation is not null && !execution.Batch && IsQueryActive
+                        ? _historyService.PrepareResultChoice(execution.Query, item, generation) : null;
                     DeskBox.Platform.UiDispatch.PostAfterCallback(() =>
                     {
-                        _ = OpenSearchFileItemAsync(filePath, choice);
+                        _ = OpenSearchFileItemAsync(filePath, item, generation, choice);
                     });
-                    CommitExecution(item);
+                    CommitExecution(item, execution, recordResult: false);
                     HidePopupCallback?.Invoke();
                     return true;
                 }
@@ -2141,18 +2243,19 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 if (!string.IsNullOrWhiteSpace(item.DetailPath))
                 {
                     string folderPath = item.DetailPath;
+                    var generation = execution.History;
                     DeskBox.Platform.UiDispatch.PostAfterCallback(() =>
                     {
-                        _ = OpenSearchFileItemAsync(folderPath);
+                        _ = OpenSearchFileItemAsync(folderPath, item, generation);
                     });
-                    CommitExecution(item);
+                    CommitExecution(item, execution, recordResult: false);
                     HidePopupCallback?.Invoke();
                     return true;
                 }
                 break;
 
             case SearchResultKind.Action:
-                CommitExecution(item, recordResult: false);
+                CommitExecution(item, execution, recordResult: false);
                 // Actions open windows (settings / todo / quick capture) —
                 // same callback-isolation rule as the File/Folder branches
                 // above; the window work leaves the input frame.
@@ -2170,7 +2273,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 return true;
 
             case SearchResultKind.Todo:
-                CommitExecution(item);
+                CommitExecution(item, execution);
                 ContentRequested?.Invoke(this, item);
                 return true;
 
@@ -2196,14 +2299,14 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 break;
 
             case SearchResultKind.QuickCapture:
-                CommitExecution(item);
+                CommitExecution(item, execution);
                 ContentRequested?.Invoke(this, item);
                 return true;
 
             case SearchResultKind.CustomWidget:
                 if (!string.IsNullOrWhiteSpace(item.CustomWidgetId))
                 {
-                    CommitExecution(item);
+                    CommitExecution(item, execution);
                     ContentRequested?.Invoke(this, item);
                     return true;
                 }
@@ -2216,7 +2319,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     public bool OpenSelectedLocation()
     {
         var item = SelectedItem;
-        if (item is null || string.IsNullOrWhiteSpace(item.DetailPath) ||
+        if (item is null || !CanUseItem(item) || string.IsNullOrWhiteSpace(item.DetailPath) ||
             item.Kind is not (SearchResultKind.File or SearchResultKind.Folder))
         {
             return false;
@@ -2239,7 +2342,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 DeskBox.Services.ShellLaunchService.FireAndForgetRevealInExplorer(path);
             }
 
-            CommitExecution(item);
+            CommitExecution(item, CaptureExecution());
             HidePopupCallback?.Invoke();
             return true;
         }
@@ -2250,21 +2353,20 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void CommitExecution(SearchResultItem item, bool recordResult = true)
+    private void CommitExecution(SearchResultItem item, ResultExecution execution, bool recordResult = true)
     {
         _completedAction = item.IsApplication || item.Kind is not (SearchResultKind.File or SearchResultKind.Folder);
         if (item.CalculationValue is { } value)
         {
-            _historyService.Session.AcceptCalculation(Query, value);
+            _historyService.Session.AcceptCalculation(execution.Query, value);
             return;
         }
-        if (_settingsService.Settings.SearchSaveHistory &&
-            (string.IsNullOrEmpty(Query) || Services.SearchSessionMemory.CanRememberQuery(Query)))
+        if (execution.History is { } generation && _settingsService.Settings.SearchSaveHistory)
         {
-            _historyService.RecordQuery(Query);
+            _historyService.RecordQuery(execution.Query, generation);
             if (recordResult)
             {
-                _historyService.RecordResult(item);
+                _historyService.RecordResult(item, generation);
             }
         }
     }
@@ -2272,6 +2374,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     // Drafts are editor state, not queries. Keep them out of Everything,
     // provider refreshes, result selection and the search history.
     internal WidgetKind? QuickCreateKind { get; private set; }
+    internal string? QuickCreatePrefix { get; private set; }
 
     internal Func<Helpers.TodoSchedule, bool, Task>? SaveScheduledTodo { get; init; }
     internal Helpers.TodoScheduleDraft ScheduleDraft { get; private set; } = new();
@@ -2281,25 +2384,14 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     {
         body = input;
         if (QuickCreateKind.HasValue) return false;
-        var kind = Services.SearchQuerySyntaxParser.SplitQuickCreateInput(input, out string remainder);
-        var draft = new Helpers.TodoScheduleDraft();
-        if (!kind.HasValue)
-        {
-            if (SuppressNaturalTodo || !_settingsService.Settings.Todo.TodoRecognizeTime ||
-                !Helpers.TodoNaturalDateParser.HasRequest(input) || !CanBeginQuickCreate(WidgetKind.Todo) ||
-                Services.SearchQuerySyntaxParser.Parse(input).HasScopeFilter) return false;
-            draft.Update(input, DateTimeOffset.Now, _settingsService.Settings.Todo);
-            if (!draft.Current.ShouldLatch) return false;
-            kind = WidgetKind.Todo;
-        }
-        else if (!CanBeginQuickCreate(kind.Value)) return false;
-        else if (kind == WidgetKind.Todo)
-            draft.Update(remainder, DateTimeOffset.Now, _settingsService.Settings.Todo);
+        if (Services.SearchQuickCreate.Begin(input, _settingsService.Settings, SuppressNaturalTodo) is not { } entry)
+            return false;
 
         _completedAction = false;
-        ScheduleDraft = draft;
-        QuickCreateKind = kind;
-        body = remainder;
+        ScheduleDraft = entry.Schedule;
+        QuickCreateKind = entry.Kind;
+        QuickCreatePrefix = entry.Prefix;
+        body = entry.Body;
         ClearSearch();
         return true;
     }
@@ -2307,6 +2399,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     internal void EndQuickCreate()
     {
         QuickCreateKind = null;
+        QuickCreatePrefix = null;
         ScheduleDraft = new();
         SuppressNaturalTodo = false;
     }
@@ -2322,8 +2415,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     internal bool CanSubmitQuickCreate(string? body)
     {
         UpdateSchedule(body);
-        return QuickCreateKind is { } kind && !string.IsNullOrWhiteSpace(body) && CanBeginQuickCreate(kind)
-            && (kind != WidgetKind.Todo || ScheduleDraft.Current.CanSave);
+        return QuickCreateKind is { } kind && CanBeginQuickCreate(kind) &&
+            Services.SearchQuickCreate.CanSave(kind, body, ScheduleDraft);
     }
 
     internal bool TrySubmitQuickCreate(string body, bool openAfterSave)
@@ -2339,9 +2432,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
 
         // The body is literal, even if it starts with another command.
-        string command = QuickCreateKind == WidgetKind.Todo ? "quick-todo" : "quick-note";
-        string suffix = openAfterSave ? "-open:" : ":";
-        InvokeAction(command + suffix + body.Trim());
+        InvokeAction(Services.SearchQuickCreate.Command(QuickCreateKind!.Value, body, openAfterSave));
         return true;
     }
 
@@ -2512,6 +2603,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             item.Icon = null;
             item.IconResolved = false;
             item.IconRetryAt = 0;
+            item.IconArtworkRevision = null;
         }
     }
 
@@ -2519,7 +2611,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     {
         return string.IsNullOrWhiteSpace(Query)
             ? LoadRecommendationsAsync()
-            : SearchAsync(Query, SearchRefreshKind.UserQuery);
+            : RefreshCurrentQueryAsync(SearchRefreshKind.UserQuery);
     }
 
     /// <summary>
@@ -2624,7 +2716,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task OpenSearchFileItemAsync(string filePath,
+    private async Task OpenSearchFileItemAsync(string filePath, SearchResultItem item, Services.SearchHistoryService.HistoryWrite? generation,
         Services.SearchHistoryService.PendingChoice? choice = null)
     {
         try
@@ -2634,8 +2726,11 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                     filePath,
                     IntPtr.Zero).ConfigureAwait(false);
             if (result == DeskBox.Services.FileService.OpenItemResult.OpenedOrHandled &&
-                choice is { } confirmed && _settingsService.Settings.Search.SearchSaveHistory)
-                _historyService.ConfirmApplicationChoice(confirmed);
+                generation is not null && _settingsService.Settings.Search.SearchSaveHistory)
+            {
+                if (choice is { } confirmed) _historyService.ConfirmApplicationChoice(confirmed);
+                _historyService.RecordResult(item, generation);
+            }
             if (result != DeskBox.Services.FileService.OpenItemResult.OpenedOrHandled &&
                 result != DeskBox.Services.FileService.OpenItemResult.ShortcutDeleted)
             {
@@ -2694,6 +2789,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
 
         _isDisposed = true;
+        _historyService.ResultPins.Changed -= OnResultPinsChanged;
+        _historyService.RecentResultsForgotten -= OnRecentResultsForgotten;
         _searchEngine.ResultsChanged -= OnResultsChanged;
         _searchEngine.EverythingProvider.ConnectionChanged -= OnEverythingConnectionChanged;
         _settingsService.SettingsChanged -= OnSettingsChanged;

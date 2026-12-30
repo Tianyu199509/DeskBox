@@ -79,6 +79,14 @@ After signing, `Sign-DeskBoxFiles.ps1` re-reads each file's signature and throws
 
 The updater and the app verify installers and the UIAccess helper with `WinVerifyTrust` using `WTD_REVOKE_NONE`: no CRL or OCSP lookup is made, so verification works offline and cannot be stalled by an unreachable revocation endpoint. Trust rests on root SPKI pinning (the Certum roots) plus subject and EKU pinning, not on a leaf thumbprint, so yearly certificate rotation needs no release. The cost is that a certificate revoked inside its validity window is still accepted for already-downloaded packages; the response to a revocation is a new release signed with the replacement certificate.
 
+### Profile selection during installation
+
+An ordinary Direct install uses the regular Windows user's profile, including a configured custom data root. This also applies to same-version repair, a change of signature and an upgrade from a legacy uninstall registration without an owner field. The unsigned build opt-in only authorizes creation of a local artifact. The installer records manual updates for that build. Existing signature checks still apply to automatic updates.
+
+- For an isolated test, use an unpacked build in its own unregistered directory, or build Setup with `/DDeskBoxIsolatedProfile=1` for a clean test machine. Setup also accepts `/DESKBOXOWNER=INDEPENDENT` for a fresh installation or an in-place update of a test install. An isolated installer cannot take over a regular installation. Both installer modes share the Inno application ID.
+- When regular Setup finds a previous independent install, the interactive choice keeps the profiles separate. Select the regular profile to reopen it or keep the existing isolated profile. Setup leaves both data sets in place. An unattended run cannot make that choice. Do not change scope while switching profiles.
+- Automatic updates require the original channel, scope, architecture and directory and a newer version. Package-manager deployments must retain their owner argument. A manual downgrade with these installers requires confirmation and a separate rollback profile. After returning to at least the recorded original version the previous owner resumes. Older installers already in circulation follow their own rules. Back up data before rolling back, including files in mapped folders.
+
 ## Post-Release Reputation & Package Manager SOP (Maintainer)
 
 After `Verify-DeskBoxSignedReleaseAssets.ps1` passes for a new release:

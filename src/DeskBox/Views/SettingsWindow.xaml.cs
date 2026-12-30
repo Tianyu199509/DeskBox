@@ -79,6 +79,7 @@ public sealed partial class SettingsWindow : Window
     // Set only by the settings-host process (batch 3c-3b): user close means
     // real close there — the process exits with the window.
     internal bool _isHostProcessWindow;
+    private readonly AppLifecycleRecoveryWatcher.SessionEnd _hostSession = new();
     private bool _hasShownOnce;
     private NavigationViewPaneDisplayMode? _activeResponsivePaneMode;
     private SettingsWindowPlacement? _lastNormalPlacement;
@@ -700,7 +701,6 @@ public sealed partial class SettingsWindow : Window
         _sectionLayoutSettleTimer.Stop();
         _sectionLayoutSettleTimer.Tick -= SectionLayoutSettleTimer_Tick;
         ClearSettingsSearchHighlight();
-        ClearFeatureSettingsExpanderCallbacks();
         if (AboutDiagnosticsSubPagePanel is { } aboutDiagSubPage)
         {
             aboutDiagSubPage.DataContext = null;
@@ -1259,23 +1259,21 @@ public sealed partial class SettingsWindow : Window
             RemoveMinimumSizeHook();
         }
 
-        if (_isHostProcessWindow &&
-            (message == WmQueryEndSession || message == WmEndSession))
+        if (_isHostProcessWindow && message is WmQueryEndSession or WmEndSession)
         {
-            // Session end never raises Window.Closed — without this the
-            // host's debounced (1s) pending save was silently lost on
-            // "edit setting → sign out". ExitSettingsHost flushes it while
-            // the pipe to the main process is still alive (batch R6).
-            // QUERYENDSESSION must answer TRUE — returning zero would
-            // REFUSE the sign-off system-wide. Flushing already on QUERY
-            // (not only ENDSESSION) covers a death mid-broadcast; a second
-            // call from ENDSESSION is an idempotent no-op.
-            PersistWindowPlacement();
-            App.Current.ExitSettingsHost();
-            return new IntPtr(1);
+            // A canceled sign-out leaves the controls and pipe alive.
+            // Confirmed session end may never raise Window.Closed.
+            return _hostSession.Handle(message, wParam, ExitForSessionEnd);
         }
 
         return Win32Helper.DefSubclassProc(hWnd, message, wParam, lParam);
+    }
+
+    private void ExitForSessionEnd()
+    {
+        try { PersistWindowPlacement(); }
+        catch (Exception ex) { App.Log($"[SettingsHost] End-session placement failed hr=0x{ex.HResult:X8}"); }
+        App.Current.ExitSettingsHost();
     }
 
     private sealed record SettingsSectionRoute(

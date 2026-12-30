@@ -48,6 +48,138 @@ public sealed class AdaptiveDisplayLayoutTests(ITestOutputHelper output)
     private static WidgetSurfaceLayoutProfile Entry(AppSettings settings, string id) =>
         settings.WidgetTopologyLayouts[settings.ActiveWidgetTopologyKey!].Surfaces[id];
 
+    private static AppSettings Restart(AppSettings settings, WidgetDisplayTopologySnapshot display)
+    {
+        var json = SettingsJsonContext.Default.AppSettings;
+        var restored = JsonSerializer.Deserialize(JsonSerializer.Serialize(settings,json),json)!;
+        new WidgetTopologyLayoutService().Activate(restored, display);
+        return restored;
+    }
+
+    [Theory]
+    [InlineData(1500, 1040, 1)]
+    [InlineData(1920, 1040, 1.25)]
+    [InlineData(1600, 900, 1.5)]
+    public void ManualStackDoesNotDisableSeparationBetweenUnrelatedWindows(int width, int height, double scale)
+    {
+        var original = Frame(Screen(1920,1040));
+        var service = new WidgetTopologyLayoutService();
+        var s = Setup(Box("a",100,50,280,200), Box("b",180,90,280,200),
+            Box("c",600,500,300,200), Box("d",1020,500,300,200));
+        s.WidgetDisplayScalingMode = "FixedSize";
+        s.WidgetShell.WidgetCollapseBehavior = "Expanded";
+        service.Activate(s,original);
+        service.CaptureSurface(s,s.Widgets[1],original);
+        service.Activate(s,Frame(Screen(width,height,scale)));
+        var actual = s.Widgets.Select(w => new RectInt32((int)w.X,(int)w.Y,
+            (int)Math.Round(w.Width*scale),(int)Math.Round(w.Height*scale))).ToArray();
+        Assert.True(WorkspaceLayout.InBounds(actual,width,height));
+        for (int i=0; i<actual.Length; i++)
+        for (int j=0; j<i; j++)
+            Assert.Equal(i == 1 && j == 0, WorkspaceLayout.Intersects(actual[i],actual[j]));
+        service.Activate(s,original);
+        Assert.Equal(new double[] {100,180,600,1020},s.Widgets.Select(w=>w.X));
+    }
+
+    [Theory]
+    [InlineData(WidgetKind.Weather)]
+    [InlineData(WidgetKind.Todo)]
+    [InlineData(WidgetKind.Search)]
+    [InlineData(WidgetKind.QuickCapture)]
+    public void SwitchingOffAFeatureThenEditingAPeerRetainsItsPosition(WidgetKind kind)
+    {
+        var screen = Frame(Screen(1920,1040));
+        var service = new WidgetTopologyLayoutService();
+        var other = Box("b",200,80,280,200);
+        other.WidgetKind = kind;
+        var s = Setup(Box("a",100,50,280,200), other);
+        s.WidgetShell.WidgetCollapseBehavior = "Expanded";
+        FeatureWidgetSettings.SetEnabled(s,kind,true);
+        service.Activate(s,screen);
+        service.CaptureSurface(s,other,screen);
+        FeatureWidgetSettings.SetEnabled(s,kind,false);
+        other.IsVisible=false;
+        Assert.False(other.IsDisabled);
+        s.Widgets[0].X = s.Widgets[0].PositionMarginX = 130;
+        service.CaptureSurface(s,s.Widgets[0],screen);
+        FeatureWidgetSettings.SetEnabled(s,kind,true);
+        other.IsVisible=true;
+        var restored = Restart(s,screen);
+        Assert.Equal((200d,80d),(restored.Widgets[1].X,restored.Widgets[1].Y));
+        Assert.Equal(130,restored.Widgets[0].X);
+    }
+
+    [Fact]
+    public void UnpluggingAnotherMonitorPreservesTheLocalStackAndDoesNotPromoteVisitors()
+    {
+        var primary = Screen(1920,1040);
+        var two = Frame(primary,Screen(1500,920,1,"left",-1500));
+        var one = Frame(primary);
+        var service = new WidgetTopologyLayoutService();
+        var visitor = Box("c",120,80,280,200,"left");
+        visitor.X = -1380;
+        visitor.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
+        visitor.BoundScreenId = "left";
+        var s=Setup(Box("a",50,50,280,200), Box("b",110,100,280,200),visitor);
+        s.WidgetShell.WidgetCollapseBehavior="Expanded";
+        service.Activate(s,two);
+        service.CaptureSurface(s,s.Widgets[1],two);
+        var source = Assert.Single(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!);
+        service.Activate(s,one);
+        var local = Assert.Single(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!);
+        Assert.NotSame(source.Members,local.Members);
+        Assert.DoesNotContain("c",local.Members.Keys);
+        Assert.False(Entry(s,"c").IsAuthoritative);
+        Assert.Equal((110d,100d,200d),(s.Widgets[1].X,s.Widgets[1].Y,s.Widgets[1].Height));
+        service.Activate(s,two);
+        Assert.Equal((110d,100d,200d),(s.Widgets[1].X,s.Widgets[1].Y,s.Widgets[1].Height));
+        Assert.Equal(-1380,visitor.X);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CrowdedCreationSurvivesRestartWithoutResizingExistingWidgets(bool recorded)
+    {
+        var screen = Frame(Screen(1920,1040));
+        var service = new WidgetTopologyLayoutService();
+        var s = Setup(Box("a",0,0,1920,1040));
+        s.WidgetShell.WidgetCollapseBehavior = "Expanded";
+        service.Activate(s,screen);
+        service.CaptureSurface(s,s.Widgets[0],screen);
+        var created = Box("b",1616,72,280,400);
+        created.LastUserPlacementUtc=DateTimeOffset.UtcNow;
+        created.LastUserPlacementTopologyKey=s.ActiveWidgetTopologyKey;
+        s.Widgets.Add(created);
+        if (recorded) service.RecordCreatedSurfaces(s,[created],screen);
+        var restored = Restart(s,screen);
+        Assert.Equal((0d,1920d),(restored.Widgets[0].X,restored.Widgets[0].Width));
+        Assert.Equal((1616d,280d),(restored.Widgets[1].X,restored.Widgets[1].Width));
+        Assert.Equal(2,Assert.Single(restored.WidgetTopologyLayouts[restored.ActiveWidgetTopologyKey!].Arrangements!).Members.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EnablingAdaptiveUsesCurrentLegacyPositionsEvenWithAStaleCheckpoint(bool stale)
+    {
+        var display=Frame(Screen(1920,1040));
+        var service=new WidgetTopologyLayoutService();
+        var s=Setup(Box("a",100,50,280,200), Box("b",530,50,280,200));
+        s.WidgetShell.WidgetCollapseBehavior="Expanded";
+        s.AdaptiveDisplayLayout=stale;
+        service.Activate(s,display);
+        if (stale) service.CaptureSurface(s,s.Widgets[1],display);
+        s.AdaptiveDisplayLayout=false;
+        s.Widgets[1].PositionMarginX=s.Widgets[1].X=230;
+        service.CaptureSurface(s,s.Widgets[1],display);
+        service.SetAdaptiveLayout(s,true,display);
+        service.Recalibrate(s,display);
+        var restored=Restart(s,display);
+        Assert.True(restored.AdaptiveDisplayLayout);
+        Assert.Equal((230d,280d),(restored.Widgets[1].X,restored.Widgets[1].Width));
+    }
+
     [Theory]
     [InlineData("FixedSize")]
     [InlineData("ElasticScale")]

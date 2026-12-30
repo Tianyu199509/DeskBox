@@ -3,10 +3,21 @@
   "id": "deskbox.sys-pulse",
   "origin": "official",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
+  "requiredFeatures": [
+    "design",
+    "system.usageHistory"
+  ],
   "author": "DeskBox",
   "description": "${$i18n.widgetDescription}",
   "icon": "📊",
+  "design": {
+    "accent": "indigo",
+    "typography": "numeric",
+    "density": "compact",
+    "material": "outline"
+  },
   "minSize": {
     "width": 284,
     "height": 220
@@ -178,7 +189,8 @@
     }
   ],
   "state": {
-    "chartStyle": "wave"
+    "chartStyle": "wave",
+    "compareProcesses": false
   },
   "sources": [
     {
@@ -196,8 +208,9 @@
     "summary": "↓ ${$sys.net.downText} · ↑ ${$sys.net.upText}",
     "glyph": "📊",
     "progress": "${$sys.cpu.percent}",
-    "badge": "${$sys.cpu.percent >= $settings.warnThreshold ? $i18n.highLoadBadge : ''}",
-    "badgeIsWarning": "${$sys.cpu.percent >= $settings.warnThreshold}"
+    "badge": "${$sys.cpu.percent >= $settings.warnThreshold || $sys.memory.percent >= $settings.warnThreshold || $sys.gpu.percent >= $settings.warnThreshold ? $i18n.highLoadBadge : ''}",
+    "badgeIsWarning": "${$sys.cpu.percent >= $settings.warnThreshold || $sys.memory.percent >= $settings.warnThreshold || $sys.gpu.percent >= $settings.warnThreshold}",
+    "enableBounceOnUpdate": false
   },
   "root": "main",
   "elements": {
@@ -229,9 +242,9 @@
       "compactPair": true,
       "pairGroup": "metrics",
       "type": "Card",
-      "tone": "subtle",
-      "padding": "10,8",
-      "spacing": 5,
+      "tone": "default",
+      "padding": "10,6",
+      "spacing": 3,
       "onClick": {
         "type": "state.set",
         "key": "chartStyle",
@@ -256,18 +269,19 @@
     "txt_cpu_label": {
       "type": "Text",
       "column": 0,
-      "text": "CPU",
-      "style": "caption",
-      "color": "secondary",
+      "text": "${$i18n.processorLabel}",
+      "style": "bodyStrong",
+      "color": "default",
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1
     },
     "txt_cpu_percent": {
       "type": "Text",
       "column": 1,
       "text": "${$sys.cpu.percent}%",
       "style": "mono",
-      "fontSize": 16,
+      "fontSize": 20,
       "fontWeight": "bold",
       "color": "${$sys.cpu.percent >= $settings.warnThreshold ? 'warning' : 'cyan'}",
       "verticalAlignment": "center"
@@ -279,7 +293,7 @@
       "min": 0,
       "max": 100,
       "variant": "${$settings.chartBackdrop}",
-      "color": "cyan",
+      "color": "${$sys.cpu.percent >= $settings.warnThreshold ? 'warning' : 'cyan'}",
       "height": 42,
       "showArea": true
     },
@@ -288,22 +302,26 @@
       "when": "${state.chartStyle == 'meter'}",
       "value": "${$sys.cpu.percent}",
       "max": 100,
-      "color": "${$sys.cpu.percent >= $settings.warnThreshold ? 'warning' : 'cyan'}"
+      "color": "${$sys.cpu.percent >= $settings.warnThreshold ? 'warning' : 'cyan'}",
+      "variant": "segmented",
+      "height": 10,
+      "tickStep": 18
     },
     "txt_cpu_subtitle": {
       "type": "Text",
-      "text": "${$i18n.cpuSubtitle}",
+      "text": "${t('cpuHistory', $sys.cpu.average, $sys.cpu.peak)}",
       "style": "caption",
-      "color": "muted",
-      "maxLines": 1
+      "color": "secondary",
+      "maxLines": 1,
+      "tooltip": "${$i18n.cpuSubtitle}"
     },
     "memory": {
       "compactPair": true,
       "pairGroup": "metrics",
       "type": "Card",
-      "tone": "subtle",
-      "padding": "10,8",
-      "spacing": 5,
+      "tone": "default",
+      "padding": "10,6",
+      "spacing": 3,
       "onClick": {
         "type": "state.set",
         "key": "chartStyle",
@@ -329,17 +347,18 @@
       "type": "Text",
       "column": 0,
       "text": "${$i18n.memTitle}",
-      "style": "caption",
-      "color": "secondary",
+      "style": "bodyStrong",
+      "color": "default",
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1
     },
     "txt_memory_percent": {
       "type": "Text",
       "column": 1,
       "text": "${$sys.memory.percent}%",
       "style": "mono",
-      "fontSize": 16,
+      "fontSize": 20,
       "fontWeight": "bold",
       "color": "${$sys.memory.percent >= $settings.warnThreshold ? 'warning' : 'accent'}",
       "verticalAlignment": "center"
@@ -351,7 +370,7 @@
       "min": 0,
       "max": 100,
       "variant": "${$settings.chartBackdrop}",
-      "color": "accent",
+      "color": "${$sys.memory.percent >= $settings.warnThreshold ? 'warning' : 'accent'}",
       "height": 42,
       "showArea": true
     },
@@ -360,20 +379,23 @@
       "when": "${state.chartStyle == 'meter'}",
       "value": "${$sys.memory.percent}",
       "max": 100,
-      "color": "${$sys.memory.percent >= $settings.warnThreshold ? 'warning' : 'accent'}"
+      "color": "${$sys.memory.percent >= $settings.warnThreshold ? 'warning' : 'accent'}",
+      "variant": "segmented",
+      "height": 10,
+      "tickStep": 18
     },
     "txt_memory_summary": {
       "type": "Text",
       "text": "${$sys.memory.summaryText}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "maxLines": 1
     },
     "gpu": {
       "type": "Card",
-      "tone": "subtle",
-      "padding": "10,8",
-      "spacing": 5,
+      "tone": "default",
+      "padding": "10,6",
+      "spacing": 3,
       "onClick": {
         "type": "state.set",
         "key": "chartStyle",
@@ -400,17 +422,18 @@
     "txt_gpu_name": {
       "type": "Text",
       "column": 0,
-      "text": "GPU · ${$sys.gpu.name}",
+      "text": "${$i18n.gpuLabel}${$sys.gpu.name == 'GPU' || $sys.gpu.name == '' ? '' : ' · ' + $sys.gpu.name}",
       "style": "bodyStrong",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$sys.gpu.name}"
     },
     "txt_gpu_percent": {
       "type": "Text",
       "column": 1,
       "text": "${$sys.gpu.percent}%",
       "style": "mono",
-      "fontSize": 15,
+      "fontSize": 16,
       "fontWeight": "bold",
       "color": "${$sys.gpu.percent >= $settings.warnThreshold ? 'warning' : 'emerald'}",
       "verticalAlignment": "center"
@@ -418,7 +441,7 @@
     "btn_toggle_chart_style": {
       "type": "IconButton",
       "column": 2,
-      "icon": "line-chart",
+      "icon": "${state.chartStyle == 'meter' ? 'line-chart' : 'bar-chart'}",
       "size": 24,
       "variant": "subtle",
       "tooltip": "${$i18n.tipToggleChart}",
@@ -435,7 +458,7 @@
       "min": 0,
       "max": 100,
       "variant": "${$settings.chartBackdrop}",
-      "color": "emerald",
+      "color": "${$sys.gpu.percent >= $settings.warnThreshold ? 'warning' : 'emerald'}",
       "height": 40,
       "showArea": true
     },
@@ -444,7 +467,10 @@
       "when": "${state.chartStyle == 'meter'}",
       "value": "${$sys.gpu.percent}",
       "max": 100,
-      "color": "${$sys.gpu.percent >= $settings.warnThreshold ? 'warning' : 'emerald'}"
+      "color": "${$sys.gpu.percent >= $settings.warnThreshold ? 'warning' : 'emerald'}",
+      "variant": "segmented",
+      "height": 10,
+      "tickStep": 38
     },
     "gpu_vram_grid": {
       "type": "Grid",
@@ -459,9 +485,9 @@
     "txt_gpu_vram_label": {
       "type": "Text",
       "column": 0,
-      "text": "VRAM",
+      "text": "${$i18n.vramLabel}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center"
     },
     "prog_gpu_vram_usage": {
@@ -469,7 +495,7 @@
       "column": 1,
       "value": "${$sys.gpu.vramPercent}",
       "max": 100,
-      "color": "secondary",
+      "color": "${$sys.gpu.vramPercent >= $settings.warnThreshold ? 'warning' : 'emerald'}",
       "verticalAlignment": "center"
     },
     "txt_gpu_vram_summary": {
@@ -483,8 +509,8 @@
     "processes": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "10,8",
-      "spacing": 5,
+      "padding": "10,6",
+      "spacing": 4,
       "children": [
         "processes_header_grid",
         "grid_top_processes"
@@ -492,11 +518,12 @@
     },
     "processes_header_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
-      "columnSpacing": 6,
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 4,
       "children": [
         "txt_processes_title",
-        "seg_process_sort"
+        "seg_process_sort",
+        "btn_compare_processes"
       ]
     },
     "txt_processes_title": {
@@ -504,7 +531,8 @@
       "column": 0,
       "text": "${$i18n.procTitle}",
       "style": "bodyStrong",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1
     },
     "seg_process_sort": {
       "type": "Segmented",
@@ -517,7 +545,7 @@
         },
         {
           "value": "cpu",
-          "label": "CPU"
+          "label": "${$i18n.processorLabel}"
         }
       ]
     },
@@ -525,19 +553,20 @@
       "type": "ItemsGrid",
       "items": "$sys.topProcesses",
       "columns": "1",
-      "spacing": 3,
+      "spacing": 2,
       "itemTemplate": "row_top_process_item"
     },
     "row_top_process_item": {
       "type": "Grid",
-      "columns": "*,Auto,42,Auto",
+      "columns": "*,Auto,Auto,Auto",
       "columnSpacing": 6,
-      "padding": "2,2",
-      "tooltip": "${$item.name}${$item.subtitle != '' ? ' ' + $item.subtitle : ''} · ${$item.valueText} (${$item.percent}%)",
+      "padding": "0,1",
+      "tooltip": "${$item.name}  ·  CPU ${$item.cpuText}  ·  ${$i18n.capMemLabel} ${$item.memoryText}",
       "children": [
         "txt_process_name",
         "txt_process_subtitle",
         "prog_process_load",
+        "txt_process_alternate",
         "txt_process_value"
       ]
     },
@@ -555,7 +584,7 @@
       "column": 1,
       "text": "${$item.subtitle}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "maxLines": 1,
       "verticalAlignment": "center"
     },
@@ -565,7 +594,9 @@
       "value": "${$item.barPercent}",
       "max": 100,
       "color": "${$item.percent >= $settings.warnThreshold ? 'warning' : 'cyan'}",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "when": "${!state.compareProcesses}",
+      "width": 54
     },
     "txt_process_value": {
       "type": "Text",
@@ -573,27 +604,35 @@
       "text": "${$item.valueText}",
       "style": "mono",
       "color": "${$item.percent >= $settings.warnThreshold ? 'warning' : 'default'}",
-      "minWidth": 46,
+      "minWidth": 54,
       "horizontalAlignment": "right",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "fontWeight": "semiBold"
     },
     "network": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "10,7",
+      "padding": "10,6",
       "children": [
         "network_traffic_grid"
-      ]
+      ],
+      "spacing": 6,
+      "onClick": {
+        "type": "popover.toggle",
+        "popoverId": "traffic"
+      },
+      "tooltip": "${$i18n.networkDetail}"
     },
     "network_traffic_grid": {
       "type": "Grid",
-      "columns": "*,Auto,*",
-      "columnSpacing": 10,
+      "columns": "*,Auto,*,Auto",
+      "columnSpacing": 7,
       "children": [
         "network_down_grid",
         "txt_network_divider",
-        "network_up_grid"
+        "network_up_grid",
+        "btn_network_history"
       ]
     },
     "network_down_grid": {
@@ -609,10 +648,12 @@
     "txt_network_down_label": {
       "type": "Text",
       "column": 0,
-      "text": "${$i18n.netDown}",
+      "text": "↓",
       "style": "caption",
-      "color": "secondary",
-      "verticalAlignment": "center"
+      "color": "cyan",
+      "verticalAlignment": "center",
+      "fontWeight": "semiBold",
+      "tooltip": "${$i18n.netDown}"
     },
     "txt_network_down_rate": {
       "type": "Text",
@@ -621,16 +662,17 @@
       "style": "mono",
       "fontWeight": "semiBold",
       "color": "cyan",
-      "horizontalAlignment": "right",
+      "horizontalAlignment": "left",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "fontSize": 13
     },
     "txt_network_divider": {
       "type": "Text",
       "column": 1,
       "text": "|",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center"
     },
     "network_up_grid": {
@@ -646,10 +688,12 @@
     "txt_network_up_label": {
       "type": "Text",
       "column": 0,
-      "text": "${$i18n.netUp}",
+      "text": "↑",
       "style": "caption",
-      "color": "secondary",
-      "verticalAlignment": "center"
+      "color": "accent",
+      "verticalAlignment": "center",
+      "fontWeight": "semiBold",
+      "tooltip": "${$i18n.netUp}"
     },
     "txt_network_up_rate": {
       "type": "Text",
@@ -658,27 +702,34 @@
       "style": "mono",
       "fontWeight": "semiBold",
       "color": "accent",
-      "horizontalAlignment": "right",
+      "horizontalAlignment": "left",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "fontSize": 13
     },
     "storage": {
       "type": "Card",
-      "tone": "subtle",
-      "padding": "10,8",
-      "spacing": 5,
+      "tone": "default",
+      "padding": "10,5",
+      "spacing": 3,
       "children": [
         "storage_header_grid",
         "grid_storage_drives"
-      ]
+      ],
+      "onClick": {
+        "type": "popover.toggle",
+        "popoverId": "diskDetails"
+      },
+      "tooltip": "${$i18n.setDrive}"
     },
     "storage_header_grid": {
       "type": "Grid",
-      "columns": "Auto,*",
-      "columnSpacing": 8,
+      "columns": "Auto,*,Auto",
+      "columnSpacing": 5,
       "children": [
         "txt_storage_title",
-        "txt_system_status"
+        "txt_system_status",
+        "btn_disk_details"
       ]
     },
     "txt_storage_title": {
@@ -694,7 +745,7 @@
       "column": 1,
       "text": "${$sys.status.label} · ${$sys.status.value}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "horizontalAlignment": "right",
       "maxLines": 1,
       "verticalAlignment": "center"
@@ -702,16 +753,17 @@
     "grid_storage_drives": {
       "type": "ItemsGrid",
       "items": "drives",
-      "minItemWidth": 132,
-      "maxItems": 8,
-      "spacing": 6,
-      "itemTemplate": "row_storage_drive_item"
+      "minItemWidth": 108,
+      "maxItems": 4,
+      "spacing": 7,
+      "itemTemplate": "row_storage_drive_item",
+      "filter": "${$settings.targetDrive == 'auto' || $settings.targetDrive == '' || $item.name == $settings.targetDrive}",
+      "columns": "${$settings.targetDrive != 'auto' && $settings.targetDrive != '' ? '1' : ($drives.count > 4 ? '4' : ($drives.count > 0 ? $drives.count : '1'))}"
     },
     "row_storage_drive_item": {
       "type": "Stack",
-      "when": "${$settings.targetDrive == 'auto' || $settings.targetDrive == '' || $item.name == $settings.targetDrive}",
       "spacing": 3,
-      "padding": "2,1",
+      "padding": "0",
       "tooltip": "${$item.title} · ${$i18n.diskSubFree}${$item.freeGb}${$i18n.diskSubOf}${$item.totalGb} GB",
       "children": [
         "drive_metrics_grid",
@@ -721,7 +773,7 @@
     "drive_metrics_grid": {
       "type": "Grid",
       "columns": "Auto,*,Auto",
-      "columnSpacing": 4,
+      "columnSpacing": 2,
       "children": [
         "txt_drive_name",
         "txt_drive_free_space",
@@ -732,16 +784,17 @@
       "type": "Text",
       "column": 0,
       "text": "${$item.name}",
-      "style": "caption",
+      "style": "bodyStrong",
       "fontWeight": "semiBold"
     },
     "txt_drive_free_space": {
       "type": "Text",
       "column": 1,
-      "text": "${$i18n.diskSubFree}${$item.freeGb}G",
+      "text": "${$i18n.diskSubFree}${$item.freeGb} GB",
       "style": "caption",
-      "color": "muted",
-      "maxLines": 1
+      "color": "secondary",
+      "maxLines": 1,
+      "when": "${$drives.count <= 2 || ($settings.targetDrive != 'auto' && $settings.targetDrive != '')}"
     },
     "txt_drive_percent": {
       "type": "Text",
@@ -749,13 +802,13 @@
       "text": "${$item.percent}%",
       "style": "mono",
       "horizontalAlignment": "right",
-      "color": "${$item.percent >= 92 ? 'danger' : ($item.percent >= $settings.warnThreshold ? 'warning' : 'secondary')}"
+      "color": "${$item.percent < $settings.warnThreshold ? 'secondary' : ($item.percent >= 92 ? 'danger' : 'warning')}"
     },
     "prog_drive_usage": {
       "type": "ProgressBar",
       "value": "${$item.percent}",
       "max": 100,
-      "color": "${$item.percent >= 92 ? 'danger' : ($item.percent >= $settings.warnThreshold ? 'warning' : 'accent')}"
+      "color": "${$item.percent < $settings.warnThreshold ? 'accent' : ($item.percent >= 92 ? 'danger' : 'warning')}"
     },
     "recycle_bin": {
       "id": "recycleBin",
@@ -815,6 +868,282 @@
       "text": "${$sys.searchShortcut}",
       "tone": "subtle",
       "verticalAlignment": "center"
+    },
+    "btn_compare_processes": {
+      "type": "IconButton",
+      "icon": "${state.compareProcesses ? 'bar-chart' : 'table'}",
+      "size": 24,
+      "variant": "subtle",
+      "tooltip": "${$i18n.tipCompare}",
+      "onClick": {
+        "type": "state.toggle",
+        "key": "compareProcesses"
+      },
+      "column": 2,
+      "verticalAlignment": "center"
+    },
+    "txt_process_alternate": {
+      "type": "Text",
+      "text": "${$settings.defaultProcessSort == 'cpu' ? $item.memoryText : $item.cpuText}",
+      "style": "mono",
+      "color": "secondary",
+      "column": 2,
+      "when": "${state.compareProcesses}",
+      "verticalAlignment": "center",
+      "horizontalAlignment": "right",
+      "maxLines": 1
+    },
+    "btn_network_history": {
+      "type": "IconButton",
+      "size": 24,
+      "icon": "line-chart",
+      "variant": "subtle",
+      "tooltip": "${$i18n.networkDetail}",
+      "popover": "traffic",
+      "column": 3
+    },
+    "spark_download_history": {
+      "type": "Sparkline",
+      "sparkline": "$sys.net.history",
+      "max": 1,
+      "min": 0,
+      "height": 52,
+      "color": "cyan",
+      "showArea": true,
+      "variant": "${$settings.chartBackdrop}"
+    },
+    "traffic_details": {
+      "type": "Stack",
+      "spacing": 8,
+      "children": [
+        "traffic_download",
+        "traffic_upload"
+      ],
+      "padding": "10"
+    },
+    "traffic_download": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "10,8",
+      "spacing": 5,
+      "children": [
+        "download_stats",
+        "spark_download_history"
+      ]
+    },
+    "download_stats": {
+      "type": "Grid",
+      "columns": "Auto,*,Auto",
+      "columnSpacing": 7,
+      "children": [
+        "download_label",
+        "download_speed",
+        "download_peak"
+      ]
+    },
+    "download_label": {
+      "type": "Text",
+      "text": "${$i18n.netDown}",
+      "style": "bodyStrong",
+      "color": "default",
+      "column": 0,
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "download_speed": {
+      "type": "Text",
+      "text": "${$sys.net.downText}",
+      "style": "mono",
+      "color": "cyan",
+      "column": 1,
+      "fontWeight": "semiBold",
+      "fontSize": 14,
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "download_peak": {
+      "type": "Text",
+      "text": "${t('netPeak', $sys.net.downPeak)}",
+      "style": "caption",
+      "color": "secondary",
+      "column": 2,
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "traffic_upload": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "10,8",
+      "spacing": 5,
+      "children": [
+        "upload_stats",
+        "spark_upload_history"
+      ]
+    },
+    "upload_stats": {
+      "type": "Grid",
+      "columns": "Auto,*,Auto",
+      "columnSpacing": 7,
+      "children": [
+        "upload_label",
+        "upload_speed",
+        "upload_peak"
+      ]
+    },
+    "upload_label": {
+      "type": "Text",
+      "text": "${$i18n.netUp}",
+      "style": "bodyStrong",
+      "color": "default",
+      "column": 0,
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "upload_speed": {
+      "type": "Text",
+      "text": "${$sys.net.upText}",
+      "style": "mono",
+      "color": "accent",
+      "column": 1,
+      "fontWeight": "semiBold",
+      "fontSize": 14,
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "upload_peak": {
+      "type": "Text",
+      "text": "${t('netPeak', $sys.net.upPeak)}",
+      "style": "caption",
+      "color": "secondary",
+      "column": 2,
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "spark_upload_history": {
+      "type": "Sparkline",
+      "sparkline": "$sys.net.upHistory",
+      "max": 1,
+      "min": 0,
+      "height": 52,
+      "color": "accent",
+      "showArea": true,
+      "variant": "${$settings.chartBackdrop}"
+    },
+    "btn_disk_details": {
+      "type": "IconButton",
+      "icon": "chevron-down",
+      "variant": "subtle",
+      "size": 24,
+      "column": 2,
+      "tooltip": "${$i18n.setDrive}",
+      "popover": "diskDetails"
+    },
+    "drive_details": {
+      "type": "Stack",
+      "spacing": 7,
+      "children": [
+        "btn_all_drives",
+        "drive_list"
+      ],
+      "padding": "10"
+    },
+    "btn_all_drives": {
+      "type": "Button",
+      "text": "${$i18n.optDriveAuto}",
+      "icon": "${$settings.targetDrive == 'auto' || $settings.targetDrive == '' ? 'check' : 'grid'}",
+      "variant": "${$settings.targetDrive == 'auto' || $settings.targetDrive == '' ? 'accent' : 'standard'}",
+      "onClick": [
+        {
+          "type": "settings.set",
+          "key": "targetDrive",
+          "value": "auto"
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "diskDetails"
+        }
+      ],
+      "horizontalAlignment": "stretch"
+    },
+    "drive_list": {
+      "type": "List",
+      "items": "drives",
+      "itemTemplate": "drive_command",
+      "maxHeight": 300,
+      "variant": "divided",
+      "spacing": 0
+    },
+    "drive_command": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "9,7",
+      "spacing": 4,
+      "onClick": [
+        {
+          "type": "settings.set",
+          "key": "targetDrive",
+          "value": "${$item.name}"
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "diskDetails"
+        }
+      ],
+      "tooltip": "${$i18n.setDrive}",
+      "children": [
+        "drive_caption",
+        "drive_size",
+        "drive_meter"
+      ]
+    },
+    "drive_caption": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "drive_title",
+        "drive_used"
+      ]
+    },
+    "drive_title": {
+      "type": "Text",
+      "text": "${$item.title}",
+      "style": "bodyStrong",
+      "color": "default",
+      "column": 0,
+      "maxLines": 1
+    },
+    "drive_used": {
+      "type": "Text",
+      "text": "${$item.percent}%",
+      "style": "mono",
+      "color": "${$item.percent < $settings.warnThreshold ? 'secondary' : ($item.percent >= 92 ? 'danger' : 'warning')}",
+      "column": 1
+    },
+    "drive_size": {
+      "type": "Text",
+      "text": "${$i18n.diskSubFree}${$item.freeGb}${$i18n.diskSubOf}${$item.totalGb} GB",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 2
+    },
+    "drive_meter": {
+      "type": "ProgressBar",
+      "value": "${$item.percent}",
+      "color": "${$item.percent < $settings.warnThreshold ? 'accent' : ($item.percent >= 92 ? 'danger' : 'warning')}",
+      "height": 4
+    }
+  },
+  "popovers": {
+    "traffic": {
+      "title": "${$i18n.networkDetail}",
+      "root": "traffic_details",
+      "width": 304
+    },
+    "diskDetails": {
+      "title": "${$i18n.setDrive}",
+      "width": 306,
+      "root": "drive_details"
     }
   }
 }

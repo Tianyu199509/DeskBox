@@ -127,7 +127,9 @@ public abstract partial class WidgetWindowBase
     /// True while an expanded capsule lease owns this window's layer; derived
     /// hosts must not force-demote the window until the collapse re-beds it.
     /// </summary>
-    protected internal bool HasExpandedWidgetLayerLease => _expandedWidgetLayerLeaseGeneration != 0;
+    protected internal bool HasExpandedWidgetLayerLease =>
+        _expandedWidgetLayerLeaseGeneration != 0 &&
+        LayerManager?.OwnsExpandedWidgetLayer(HWnd, _expandedWidgetLayerLeaseGeneration) == true;
 
     /// <summary>
     /// Ends the expanded capsule lease without touching the layer. Manager
@@ -766,6 +768,7 @@ public abstract partial class WidgetWindowBase
 
         _collapseInitialized = true;
         WidgetShellControl.CollapseRequested += WidgetShellControl_CollapseRequested;
+        WidgetShellControl.TemporaryPinActionButton.Click += TemporaryPinButton_Click;
         WidgetShellControl.ExpandRequested += WidgetShellControl_ExpandRequested;
         WidgetShellControl.OverlayDragCueArmRequested += WidgetShellControl_OverlayDragCueArmRequested;
         WidgetShellControl.CompactBodyExpandRequested += WidgetShellControl_CompactBodyExpandRequested;
@@ -836,6 +839,7 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.HideCompactHint();
 
         WidgetShellControl.CollapseRequested -= WidgetShellControl_CollapseRequested;
+        WidgetShellControl.TemporaryPinActionButton.Click -= TemporaryPinButton_Click;
         WidgetShellControl.ExpandRequested -= WidgetShellControl_ExpandRequested;
         WidgetShellControl.OverlayDragCueArmRequested -= WidgetShellControl_OverlayDragCueArmRequested;
         ReleaseOverlayDragCuePollTimer();
@@ -1740,6 +1744,7 @@ public abstract partial class WidgetWindowBase
         // so merely warming the new tree can leave Smart expansion permanently
         // unarmed until the user clicks.
         _hostedContentSwapTimestamp = Stopwatch.GetTimestamp();
+        if (SupportsBackdropRefresh && IsWindowVisibleForBackdrop) QueueBackdropRefresh();
         CancelTimer(ref _collapseHoverTimer);
         CancelPendingCompactExpansion();
         InvalidateCompactExpansionReadiness();
@@ -2350,10 +2355,7 @@ public abstract partial class WidgetWindowBase
                 UpdateCompactViewState();
             }
 
-            // The trailing action strip may use the longer anti-accidental
-            // dwell, but the left identity strip remains drag-only.
-            TryScheduleCompactHoverExpansion(
-                allowInteractionRegionDwell: !pointerInsideMoveHandle);
+            TryScheduleCompactHoverExpansion(allowInteractionRegionDwell: true);
             return;
         }
 
@@ -2465,6 +2467,7 @@ public abstract partial class WidgetWindowBase
     private void ApplyCompactTooltips()
     {
         var localization = App.Current.LocalizationService;
+        UpdateTemporaryPinAction();
         bool usesCapsuleBar = SettingsService.NormalizeWidgetCapsuleArrangementMode(
                 SettingsService.Settings.WidgetCapsuleArrangementMode) ==
             SettingsService.WidgetCapsuleArrangementBar;
@@ -2695,8 +2698,8 @@ public abstract partial class WidgetWindowBase
         bool usesCapsuleBar = SettingsService.NormalizeWidgetCapsuleArrangementMode(
                 SettingsService.Settings.WidgetCapsuleArrangementMode) ==
             SettingsService.WidgetCapsuleArrangementBar;
-        WidgetShellControl.SetCollapseActionAvailable(canCollapse);
         WidgetShellControl.SetCompactInteractionMode(behavior == WidgetCollapseBehavior.Smart);
+        WidgetShellControl.SetCollapseActionAvailable(canCollapse);
         WidgetShellControl.SetCompactReorderEnabled(usesCapsuleBar && canCollapse);
         OnCollapseBehaviorChanged(behavior);
     }
@@ -2706,6 +2709,32 @@ public abstract partial class WidgetWindowBase
         CancelTimer(ref _collapseHoverTimer);
         CancelTimer(ref _collapseLeaveTimer);
         CollapseWidgetFromHost();
+    }
+
+    private void UpdateTemporaryPinAction()
+    {
+        var button = WidgetShellControl.TemporaryPinActionButton;
+        string label = App.Current.LocalizationService.T(
+            _isSmartPinnedOpen ? "Widget.Compact.UnpinOpen" : "Widget.Compact.PinOpen");
+        ToolTipService.SetToolTip(button, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+        if (button.Content is FontIcon icon)
+            icon.Glyph = _isSmartPinnedOpen ? "\uE77A" : "\uE718";
+    }
+
+    private void TemporaryPinButton_Click(object sender, RoutedEventArgs e) => ToggleTemporaryExpansionPin();
+
+    // The shared host owns Smart expansion across group tabs. Pinning changes
+    // only its existing transient state, never placement, preferences or z-order.
+    protected void ToggleTemporaryExpansionPin()
+    {
+        if (IsClosing || !_collapseInitialized || _targetCollapsed || !UsesSmartCollapseBehavior() ||
+            IsCompactTransitionActive || _isBoundsInteractionActive) return;
+        CancelTimer(ref _collapseLeaveTimer);
+        _isSmartPinnedOpen = !_isSmartPinnedOpen;
+        _compactState = _isSmartPinnedOpen ? WidgetCompactState.ExpandedPinned : WidgetCompactState.ExpandedTransient;
+        UpdateCompactViewState();
+        if (!_isSmartPinnedOpen) ScheduleSmartCollapse();
     }
 
     private void WidgetShellControl_ExpandRequested(object? sender, RoutedEventArgs e)
@@ -2856,7 +2885,7 @@ public abstract partial class WidgetWindowBase
         {
             _isPointerOverCompactMoveHandle = true;
             _isPointerOverCompactExpansionZone = false;
-            CancelTimer(ref _collapseHoverTimer);
+            TryScheduleCompactHoverExpansion();
             UpdateCompactViewState();
             return;
         }
@@ -2957,8 +2986,10 @@ public abstract partial class WidgetWindowBase
     private void WidgetShellControl_CompactMoveHandlePointerEntered(object? sender, EventArgs e)
     {
         MarkCompactRoutedPointerActivity();
+        _isPointerOverWidget = true;
+        _isPointerOverCompactExpansionZone = false;
         _isPointerOverCompactMoveHandle = true;
-        CancelTimer(ref _collapseHoverTimer);
+        CancelTimer(ref _collapseLeaveTimer);
         if (_targetCollapsed)
         {
             _compactState = WidgetCompactState.Collapsed;
@@ -2966,31 +2997,31 @@ public abstract partial class WidgetWindowBase
             QueueCompactExpansionWarmup(urgent: true);
         }
         UpdateCompactViewState();
-        // The identity strip is drag-only. Hover expansion begins only after
-        // the pointer crosses into the middle body region.
+        TryScheduleCompactHoverExpansion();
     }
 
     private void WidgetShellControl_CompactMoveHandlePointerExited(object? sender, EventArgs e)
     {
         _isPointerOverCompactMoveHandle = false;
+        CancelTimer(ref _collapseHoverTimer);
         UpdateCompactViewState();
+    }
+
+    private WidgetCompactInteractionSnapshot CaptureCompactHoverSnapshot()
+    {
+        var snapshot = CaptureCompactInteractionSnapshot();
+        if (!snapshot.IsPointerOverMoveHandle && IsNativePointerOverCompactMoveHandle())
+            snapshot = snapshot with { IsPointerOverMoveHandle = true };
+        return WidgetCompactInteractionPolicy.ForHover(snapshot, IsPositionLocked,
+            WidgetShellControl.HasCompactPress || (snapshot.IsPointerOverMoveHandle && Win32Helper.IsAnyMouseButtonDown()));
     }
 
     private void TryScheduleCompactHoverExpansion(
         bool allowInteractionRegionDwell = false)
     {
-        // The routed child events can briefly disagree while the compact layer
-        // is being re-laid out. The native cursor position is authoritative for
-        // the left drag strip: it must never start an expansion timer.
-        if (IsNativePointerOverCompactMoveHandle())
-        {
-            _isPointerOverCompactMoveHandle = true;
-            CancelTimer(ref _collapseHoverTimer);
-            return;
-        }
-
-        WidgetCompactInteractionSnapshot snapshot =
-            CaptureCompactInteractionSnapshot();
+        WidgetCompactInteractionSnapshot snapshot = CaptureCompactHoverSnapshot();
+        if (snapshot.IsPointerOverActions) allowInteractionRegionDwell = true;
+        else if (snapshot.IsExpansionZoneActive) allowInteractionRegionDwell = false;
         if (!WidgetCompactInteractionPolicy.CanHoverExpand(
                 EffectiveCollapseBehavior,
                 snapshot,
@@ -3001,10 +3032,8 @@ public abstract partial class WidgetWindowBase
 
         if (_collapseHoverTimer is not null)
         {
-            // Moving from an interaction region into the body upgrades the
-            // conservative dwell to the user's normal hover response delay.
-            if (_collapseHoverTimerAllowsInteractionRegionDwell &&
-                !allowInteractionRegionDwell)
+            // Crossing a grip boundary changes the delay in either direction.
+            if (_collapseHoverTimerAllowsInteractionRegionDwell != allowInteractionRegionDwell)
             {
                 CancelTimer(ref _collapseHoverTimer);
             }
@@ -3037,14 +3066,9 @@ public abstract partial class WidgetWindowBase
             {
                 _collapseHoverTimer = null;
                 _collapseHoverTimerAllowsInteractionRegionDwell = false;
-                if (IsNativePointerOverCompactMoveHandle())
-                {
-                    _isPointerOverCompactMoveHandle = true;
-                    return;
-                }
                 if (WidgetCompactInteractionPolicy.CanHoverExpand(
                         EffectiveCollapseBehavior,
-                        CaptureCompactInteractionSnapshot(),
+                        CaptureCompactHoverSnapshot(),
                         scheduledForInteractionRegion) &&
                     IsPointerRoutedToThisWindow())
                 {
@@ -3494,6 +3518,7 @@ public abstract partial class WidgetWindowBase
         CancelDeferredExpandedContentHydration();
         StopCollapseAnimation();
         WidgetShellControl.CancelResponsiveLayoutTransition();
+        if (collapsed) _isSmartPinnedOpen = false;
         _targetCollapsed = collapsed;
         IsWidgetCollapsedBoundsActive = collapsed;
         _compactState = collapsed ? WidgetCompactState.Collapsed : WidgetCompactState.Expanded;
@@ -3669,6 +3694,7 @@ public abstract partial class WidgetWindowBase
 
         if (collapsed)
         {
+            _isSmartPinnedOpen = false;
             CancelDeferredExpandedContentHydration();
             CancelPendingCompactExpansion();
             if (!wasTargetCollapsed &&
@@ -4065,7 +4091,7 @@ public abstract partial class WidgetWindowBase
         if (request.RequireHoverEligibility &&
             (!WidgetCompactInteractionPolicy.CanHoverExpand(
                 EffectiveCollapseBehavior,
-                CaptureCompactInteractionSnapshot(),
+                CaptureCompactHoverSnapshot(),
                 request.AllowInteractionRegionDwell) ||
              !IsPointerRoutedToThisWindow()))
         {
@@ -4480,6 +4506,7 @@ public abstract partial class WidgetWindowBase
         }
         else
         {
+            QueueCommittedExpansionOrder(generation);
             WidgetShellControl.ClearCompactBitmaps();
             StopCompactHoverRecoveryProbe();
             ApplyBackdropPreference();
@@ -5418,84 +5445,17 @@ public abstract partial class WidgetWindowBase
         CancelDeferredExpandedLayerRestore();
         if (_isRaisedForExpandedState)
         {
-            if (!WidgetLayerService.TryBringAbovePeerWidgetsAtDesktopLayer(HWnd))
-            {
-                WidgetLayerService.BringAbovePeerWidgets(HWnd);
-            }
             AcquireExpandedWidgetLayerLease("expanded-state-reasserted");
             return;
         }
 
-        // A tray-raised group is already above normal application windows, but
-        // the expanding widget still needs to move above its sibling widgets.
-        // Do not mark it for desktop-layer restoration because the manager owns
-        // the raised lifetime of the whole group.
-        if (App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
-        {
-            WidgetLayerService.BringAbovePeerWidgets(HWnd);
-            HoldExpandedPeerLayerLease(restoreDesktopLayer: false);
-            AcquireExpandedWidgetLayerLease("expanded-state-tray-raised");
-            return;
-        }
-
-        // The widget may physically sit above application windows even though
-        // the tray-raised state was already released: the release only clears
-        // TopMost and leaves the windows in place (e.g. the user opened and
-        // closed another window after the raise).  Marking it for desktop-layer
-        // restoration here would push it to HWND_BOTTOM on collapse — below the
-        // app window — while its siblings stay on top.  Detect the physical
-        // Z-order instead and keep the collapse a pure visual change.
-        //
-        // A pinned group floats only through owner-band promotion residue (an
-        // activation or an Explorer-hosted launch). Hover expansion holds no
-        // interaction lease, so the group is re-bedded first; otherwise the
-        // expanded capsule rides the promoted band and floats above covering
-        // applications (#574). Dynamic mode keeps the float-preserving paths.
-        if (!IsPhysicallyAtDesktopBottom() &&
-            WidgetLayerService.UsesDesktopPinnedMode() &&
-            App.Current.WidgetManager?.TryRebedDesktopPinnedGroupBeforeExpand(
-                HWnd,
-                "expanded-state-floating-rebed") == true &&
-            IsPhysicallyAtDesktopBottom())
-        {
-            // Re-bedded: fall through to the bedded expand path below.
-        }
-        else if (!IsPhysicallyAtDesktopBottom())
-        {
-            // A native hover-recovery probe can expand the exposed part of a
-            // capsule while another application is still foreground. Raising
-            // to the top of the normal band here would overtake that app but
-            // would not create a tray/session restore lifetime, leaving the
-            // capsule visually stuck above it. Preserve the foreign foreground
-            // and only reorder this widget among the windows behind it.
-            if (WidgetLayerService.TryBringAbovePeerWidgetsBehindForeground(HWnd))
-            {
-                HoldExpandedPeerLayerLease(restoreDesktopLayer: false);
-                AcquireExpandedWidgetLayerLease("expanded-state-behind-foreground");
-                App.LogVerbose(
-                    $"[ZOrder] RaiseForExpandedState: preserved foreign foreground " +
-                    $"hwnd=0x{HWnd.ToInt64():X}");
-                return;
-            }
-
-            App.LogVerbose(
-                $"[ZOrder] RaiseForExpandedState: widget floats above app window, " +
-                $"skip desktop-restore mark hwnd=0x{HWnd.ToInt64():X}");
-            if (!WidgetLayerService.TryBringAbovePeerWidgetsAtDesktopLayer(HWnd))
-            {
-                WidgetLayerService.BringAbovePeerWidgets(HWnd);
-            }
-            HoldExpandedPeerLayerLease(restoreDesktopLayer: false);
-            AcquireExpandedWidgetLayerLease("expanded-state-floating");
-            return;
-        }
-
-        HoldExpandedPeerLayerLease(restoreDesktopLayer: true);
-        if (!WidgetLayerService.TryBringAbovePeerWidgetsAtDesktopLayer(HWnd))
-        {
-            WidgetLayerService.BringAbovePeerWidgets(HWnd);
-        }
-        AcquireExpandedWidgetLayerLease("expanded-state-desktop");
+        // Hover is only a preference among siblings in the same uninterrupted
+        // band. Never raise an unrelated window or cross a covering app.
+        bool tray = LayerManager is { WidgetsRaisedFromTray: true };
+        if (!tray && WidgetLayerService.UsesDesktopPinnedMode())
+            LayerManager?.TryRebedDesktopPinnedGroupBeforeExpand(HWnd, "expanded-state-floating-rebed");
+        HoldExpandedPeerLayerLease(restoreDesktopLayer: !tray && IsAtDesktopLayer);
+        AcquireExpandedWidgetLayerLease(tray ? "expanded-state-tray-raised" : "expanded-state-desktop");
     }
 
     private void AcquireExpandedWidgetLayerLease(string reason)
@@ -5553,37 +5513,6 @@ public abstract partial class WidgetWindowBase
         LastElevateForInteractionUtc = DateTime.UtcNow;
     }
 
-    /// <summary>
-    /// Walks the Z-order below this window and reports whether it physically
-    /// rests at the desktop layer: the first visible non-DeskBox window below
-    /// it must be a desktop shell window (Progman/WorkerW).  When the first
-    /// foreign window below is a normal app window, this window is currently
-    /// floating above that app (e.g. after a released tray raise).  Minimized
-    /// and cloaked windows are skipped like the shared bedding classifier:
-    /// iconic windows rest at the normal band's bottom by design, so one
-    /// hanging below this widget is not evidence of floating.
-    /// </summary>
-    private bool IsPhysicallyAtDesktopBottom()
-    {
-        const long WS_MINIMIZE = 0x20000000;
-        IntPtr current = Win32Helper.GetWindow(HWnd, Win32Helper.GW_HWNDNEXT);
-        while (current != IntPtr.Zero)
-        {
-            if (Win32Helper.IsWindowVisible(current) &&
-                !Win32Helper.IsWindowCloaked(current) &&
-                (Win32Helper.GetWindowLongPtr(current, Win32Helper.GWL_STYLE).ToInt64() &
-                    WS_MINIMIZE) == 0 &&
-                !App.Current.IsDeskBoxWindow(current))
-            {
-                return DesktopBlankHitTest.IsVerifiedDesktopShellWindow(current, allowDefView: true);
-            }
-
-            current = Win32Helper.GetWindow(current, Win32Helper.GW_HWNDNEXT);
-        }
-
-        return true;
-    }
-
     private void RestoreLayerAfterExpandedState()
     {
         if (!_isRaisedForExpandedState)
@@ -5597,7 +5526,9 @@ public abstract partial class WidgetWindowBase
         GuardHiddenExpandedLayerRestore(out bool abortRestore);
         if (abortRestore) return;
 
-        if (!restoreDesktopLayer)
+        // A tray reveal or dynamic click may have taken over since expansion.
+        // Its entire group must return together, even if this lease is stale.
+        if (!restoreDesktopLayer || LayerManager?.OwnsRaisedPosition(HWnd) == true)
         {
             ReleaseExpandedWidgetLayerLease("expanded-peer-layer-released");
             return;
@@ -5605,8 +5536,7 @@ public abstract partial class WidgetWindowBase
 
         KeepRaisedUntilDeactivate = false;
         RestoreDesktopLayerWhenIdle = false;
-        IsAtDesktopLayer = true;
-        WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow: false);
+        RestoreWindowToDesktop(showWindow: false, "expanded-state-restored");
         ReleaseExpandedWidgetLayerLease("expanded-state-restored");
     }
 
@@ -5687,6 +5617,8 @@ public abstract partial class WidgetWindowBase
 
         App.LogVerbose(
             $"[Compact] View state {Config.Name}#{Config.Id}: {_compactViewState} -> {next}");
+        if (_compactViewState == WidgetCompactViewState.Pinned || next == WidgetCompactViewState.Pinned)
+            UpdateTemporaryPinAction();
         _compactViewState = next;
     }
 

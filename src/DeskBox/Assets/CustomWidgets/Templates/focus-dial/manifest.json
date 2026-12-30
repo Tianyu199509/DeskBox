@@ -2,7 +2,11 @@
   "schemaVersion": 1,
   "id": "deskbox.focus-dial",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
+  "requiredFeatures": [
+    "design"
+  ],
   "author": "DeskBox",
   "origin": "official",
   "description": "${$i18n.widgetDescription}",
@@ -12,8 +16,8 @@
     "height": 348
   },
   "defaultSize": {
-    "width": 324,
-    "height": 388
+    "width": 336,
+    "height": 392
   },
   "script": {
     "entry": "logic.js",
@@ -42,7 +46,15 @@
     "fadeStep": 0,
     "wavePhase": 0,
     "pointerZone": "",
-    "lastTickDetent": -1
+    "lastTickDetent": -1,
+    "userMuted": false,
+    "pausedSound": "off",
+    "restoreAfterZero": false,
+    "lastAudibleLevel": 70,
+    "rainMix": 0,
+    "pinkMix": 0,
+    "brownMix": 0,
+    "nightMix": 48
   },
   "settings": [
     {
@@ -78,6 +90,36 @@
       "type": "toggle",
       "label": "${$i18n.setShowNoise}",
       "default": true
+    },
+    {
+      "key": "endCue",
+      "type": "toggle",
+      "default": true,
+      "label": "${$i18n.endCue}"
+    },
+    {
+      "key": "fadeSeconds",
+      "type": "choice",
+      "default": "5",
+      "label": "${$i18n.fadeSeconds}",
+      "options": [
+        {
+          "value": "0",
+          "label": "0"
+        },
+        {
+          "value": "5",
+          "label": "5"
+        },
+        {
+          "value": "15",
+          "label": "15"
+        },
+        {
+          "value": "30",
+          "label": "30"
+        }
+      ]
     }
   ],
   "capsule": {
@@ -100,14 +142,14 @@
   "popovers": {
     "mixer": {
       "title": "${$i18n.mixerTitle}",
-      "width": 268,
+      "width": 286,
       "root": "pop_mixer_body"
     }
   },
   "elements": {
     "main": {
       "type": "Stack",
-      "padding": "12",
+      "padding": "10",
       "spacing": 8,
       "children": [
         "dial_hero_card",
@@ -118,7 +160,7 @@
     "dial_hero_card": {
       "type": "Card",
       "tone": "${$computed.heroCardTone}",
-      "padding": "12,10",
+      "padding": "10,8",
       "spacing": 6,
       "children": [
         "dial_header_grid",
@@ -129,7 +171,7 @@
     "dial_header_grid": {
       "type": "Grid",
       "columns": "*,Auto",
-      "columnSpacing": 6,
+      "columnSpacing": 4,
       "verticalAlignment": "center",
       "children": [
         "dial_header_status",
@@ -143,7 +185,8 @@
       "style": "caption",
       "color": "secondary",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "tooltip": "${$computed.todaySummaryText}"
     },
     "dial_header_actions": {
       "type": "Stack",
@@ -152,13 +195,14 @@
       "spacing": 2,
       "children": [
         "btn_toggle_mute",
+        "btn_mix_active",
         "btn_toggle_keep_awake"
       ]
     },
     "btn_toggle_mute": {
       "type": "IconButton",
       "icon": "${state.noiseMode == 'off' ? 'mute' : 'volume'}",
-      "size": 24,
+      "size": 26,
       "variant": "subtle",
       "tooltip": "${$computed.muteTooltip}",
       "onClick": {
@@ -169,7 +213,7 @@
     "btn_toggle_keep_awake": {
       "type": "IconButton",
       "icon": "${$device.keepAwake == 'true' ? 'sun' : 'moon'}",
-      "size": 24,
+      "size": 26,
       "variant": "subtle",
       "tooltip": "${$computed.keepAwakeTooltip}",
       "onClick": [
@@ -214,17 +258,20 @@
       "style": "caption",
       "color": "secondary",
       "horizontalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "maxWidth": 100,
+      "tooltip": "${$computed.centerSceneLabel}"
     },
     "dial_time_display": {
       "type": "Text",
       "dir": "ltr",
       "text": "${$computed.timeDisplay}",
       "fontFamily": "mono",
-      "fontSize": 28,
+      "fontSize": 27,
       "fontWeight": "semiBold",
       "horizontalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "maxWidth": 102
     },
     "dial_sub_status": {
       "type": "Text",
@@ -232,7 +279,8 @@
       "style": "caption",
       "color": "muted",
       "horizontalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "maxWidth": 100
     },
     "dial_interactive_canvas": {
       "type": "Canvas",
@@ -254,7 +302,8 @@
       "onPointerUp": {
         "type": "script.run",
         "fn": "onDialPointerUp"
-      }
+      },
+      "tooltip": "${$i18n.headerReadyHint}"
     },
     "duration_presets_grid": {
       "type": "Grid",
@@ -274,7 +323,7 @@
       "variant": "${state.durationMin == '15' ? 'standard' : 'subtle'}",
       "fontWeight": "${state.durationMin == '15' ? 'semiBold' : 'normal'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3",
+      "padding": "4,4",
       "onClick": {
         "type": "script.run",
         "fn": "setDuration",
@@ -283,7 +332,8 @@
           "autoSound": "${$settings.autoSoundOnStart}",
           "style": "${$settings.displayStyle}"
         }
-      }
+      },
+      "enabledWhen": "${$computed.minDuration <= 15}"
     },
     "btn_preset_30m": {
       "type": "Button",
@@ -292,14 +342,15 @@
       "variant": "${state.durationMin == '30' ? 'standard' : 'subtle'}",
       "fontWeight": "${state.durationMin == '30' ? 'semiBold' : 'normal'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3",
+      "padding": "4,4",
       "onClick": {
         "type": "script.run",
         "fn": "setDuration",
         "args": {
           "mins": "30"
         }
-      }
+      },
+      "enabledWhen": "${$computed.minDuration <= 30}"
     },
     "btn_preset_45m": {
       "type": "Button",
@@ -308,14 +359,15 @@
       "variant": "${state.durationMin == '45' ? 'standard' : 'subtle'}",
       "fontWeight": "${state.durationMin == '45' ? 'semiBold' : 'normal'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3",
+      "padding": "4,4",
       "onClick": {
         "type": "script.run",
         "fn": "setDuration",
         "args": {
           "mins": "45"
         }
-      }
+      },
+      "enabledWhen": "${$computed.minDuration <= 45}"
     },
     "btn_preset_60m": {
       "type": "Button",
@@ -324,14 +376,15 @@
       "variant": "${state.durationMin == '60' ? 'standard' : 'subtle'}",
       "fontWeight": "${state.durationMin == '60' ? 'semiBold' : 'normal'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3",
+      "padding": "4,4",
       "onClick": {
         "type": "script.run",
         "fn": "setDuration",
         "args": {
           "mins": "60"
         }
-      }
+      },
+      "enabledWhen": "${$computed.minDuration <= 60}"
     },
     "soundscape_grid": {
       "type": "Grid",
@@ -349,7 +402,7 @@
       "type": "Card",
       "column": 0,
       "tone": "${$computed.activeScene == 'rain' ? 'cyan' : 'default'}",
-      "padding": "6,7",
+      "padding": "3,6",
       "onClick": {
         "type": "script.run",
         "fn": "selectSound",
@@ -374,7 +427,8 @@
       "type": "Text",
       "text": "🌧️",
       "style": "body",
-      "horizontalAlignment": "center"
+      "horizontalAlignment": "center",
+      "fontSize": 16
     },
     "scene_rain_label": {
       "type": "Text",
@@ -388,7 +442,7 @@
       "type": "Card",
       "column": 1,
       "tone": "${$computed.activeScene == 'pink' ? 'emerald' : 'default'}",
-      "padding": "6,7",
+      "padding": "3,6",
       "onClick": {
         "type": "script.run",
         "fn": "selectSound",
@@ -413,7 +467,8 @@
       "type": "Text",
       "text": "🌿",
       "style": "body",
-      "horizontalAlignment": "center"
+      "horizontalAlignment": "center",
+      "fontSize": 16
     },
     "scene_forest_label": {
       "type": "Text",
@@ -427,7 +482,7 @@
       "type": "Card",
       "column": 2,
       "tone": "${$computed.activeScene == 'brown' ? 'cyan' : 'default'}",
-      "padding": "6,7",
+      "padding": "3,6",
       "onClick": {
         "type": "script.run",
         "fn": "selectSound",
@@ -452,7 +507,8 @@
       "type": "Text",
       "text": "🌊",
       "style": "body",
-      "horizontalAlignment": "center"
+      "horizontalAlignment": "center",
+      "fontSize": 16
     },
     "scene_ocean_label": {
       "type": "Text",
@@ -466,7 +522,7 @@
       "type": "Card",
       "column": 3,
       "tone": "${$computed.activeScene == 'night' ? 'violet' : 'default'}",
-      "padding": "6,7",
+      "padding": "3,6",
       "onClick": {
         "type": "script.run",
         "fn": "selectSound",
@@ -491,7 +547,8 @@
       "type": "Text",
       "text": "🌙",
       "style": "body",
-      "horizontalAlignment": "center"
+      "horizontalAlignment": "center",
+      "fontSize": 16
     },
     "scene_night_label": {
       "type": "Text",
@@ -515,14 +572,15 @@
       "column": 0,
       "icon": "${$computed.primaryActionIcon}",
       "text": "${$computed.primaryActionLabel}",
-      "variant": "standard",
+      "variant": "accent",
       "fontWeight": "semiBold",
       "horizontalAlignment": "stretch",
-      "padding": "12,6",
+      "padding": "8,7",
       "onClick": {
         "type": "script.run",
         "fn": "toggleSession"
-      }
+      },
+      "fontSize": 12
     },
     "btn_secondary_action": {
       "type": "Button",
@@ -530,11 +588,12 @@
       "icon": "${$computed.secondaryActionIcon}",
       "text": "${$computed.secondaryActionLabel}",
       "variant": "subtle",
-      "padding": "10,6",
+      "padding": "7,7",
       "onClick": {
         "type": "script.run",
         "fn": "handleSecondaryAction"
-      }
+      },
+      "tooltip": "${state.hasStarted ? $i18n.btnReset : $i18n.mixerTitle}"
     },
     "pop_mixer_body": {
       "type": "Stack",
@@ -542,6 +601,7 @@
       "spacing": 10,
       "children": [
         "mixer_volume_card",
+        "mixer_end_cue",
         "mixer_footer_grid"
       ]
     },
@@ -551,12 +611,13 @@
       "padding": "10,8",
       "spacing": 8,
       "children": [
-        "slider_ambient_volume"
+        "slider_ambient_volume",
+        "slider_overlay_blend"
       ]
     },
     "slider_ambient_volume": {
       "type": "Slider",
-      "title": "${$i18n.volumeLabel}",
+      "title": "${$computed.mixPrimary}",
       "bind": "state.level",
       "min": 0,
       "max": 100,
@@ -599,6 +660,40 @@
           "fn": "toggleMute"
         }
       ]
+    },
+    "btn_mix_active": {
+      "type": "IconButton",
+      "when": "${state.hasStarted}",
+      "icon": "sliders",
+      "variant": "subtle",
+      "size": 26,
+      "tooltip": "${$i18n.mixerTitle}",
+      "popover": "mixer"
+    },
+    "slider_overlay_blend": {
+      "type": "Slider",
+      "title": "${$computed.mixLayer}",
+      "value": "${$computed.layerLevel}",
+      "min": 0,
+      "max": 100,
+      "step": 2,
+      "unit": "%",
+      "onChange": {
+        "type": "script.run",
+        "fn": "setLayer",
+        "arg": "${$value}"
+      }
+    },
+    "mixer_end_cue": {
+      "type": "Toggle",
+      "bind": "settings.endCue",
+      "title": "${$i18n.endCue}"
     }
+  },
+  "design": {
+    "accent": "teal",
+    "corners": "soft",
+    "motion": "system",
+    "typography": "numeric"
   }
 }

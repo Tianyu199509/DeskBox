@@ -26,7 +26,7 @@ public sealed class RelativeLayerRestorePolicyTests
     }
 
     [Fact]
-    public void RegularForegroundPage_PlacesWidgetDirectlyBehindIt()
+    public void RegularForegroundPage_EndsTheWholeDynamicRaise()
     {
         RelativeLayerRestoreDisposition disposition = RelativeLayerRestorePolicy.Decide(
             hasForeground: true,
@@ -34,13 +34,13 @@ public sealed class RelativeLayerRestorePolicyTests
             foregroundIsSelf: false,
             foregroundIsDeskBox: false);
 
-        Assert.Equal(RelativeLayerRestoreDisposition.BehindForeground, disposition);
+        Assert.Equal(RelativeLayerRestoreDisposition.DesktopBottom, disposition);
     }
 
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
-    public void MissingOrDesktopForeground_ReturnsWidgetToDesktopBottom(
+    public void MissingForegroundDefersWhileDesktopForegroundReturnsToDesktop(
         bool hasForeground,
         bool foregroundIsDesktopShell)
     {
@@ -50,7 +50,8 @@ public sealed class RelativeLayerRestorePolicyTests
             foregroundIsSelf: false,
             foregroundIsDeskBox: false);
 
-        Assert.Equal(RelativeLayerRestoreDisposition.DesktopBottom, disposition);
+        Assert.Equal(hasForeground ? RelativeLayerRestoreDisposition.DesktopBottom :
+            RelativeLayerRestoreDisposition.Deferred, disposition);
     }
 
     [Theory]
@@ -206,26 +207,11 @@ public sealed class RelativeLayerRestorePolicyTests
     }
 
     [Fact]
-    public void MultiMonitorBehindForeground_NeverMapsTopMostForegroundToHwndTopAndSinksOtherMonitors()
+    public void ExternalHandoffDoesNotReanchorToTheFirstForegroundApplication()
     {
-        string layerSource = File.ReadAllText(
-            TestPaths.FromRepository("src/DeskBox/Services/WidgetLayerService.cs"));
-        string zOrderSource = File.ReadAllText(
-            TestPaths.FromRepository("src/DeskBox/Services/WidgetManager.ZOrder.cs"));
-
-        int groupBehindStart = layerSource.IndexOf(
-            "case RelativeLayerRestoreDisposition.BehindForeground:",
-            layerSource.IndexOf("internal static bool RestoreGroupPreservingForeground(", StringComparison.Ordinal),
-            StringComparison.Ordinal);
-        int groupBehindEnd = layerSource.IndexOf("default:", groupBehindStart, StringComparison.Ordinal);
-        string groupBehind = layerSource[groupBehindStart..groupBehindEnd];
-
-        Assert.DoesNotContain("Win32Helper.HWND_TOP", groupBehind, StringComparison.Ordinal);
-        Assert.Contains("RelativeLayerRestorePolicy.PartitionByMonitor(", groupBehind, StringComparison.Ordinal);
-        Assert.Contains("RestoreGroupToDesktopBottomAtomically(", groupBehind, StringComparison.Ordinal);
-        Assert.Contains("ResolveSameMonitorBehindForegroundAnchor(", groupBehind, StringComparison.Ordinal);
-
-        Assert.Contains("UsesDynamicAllDisplaysClickRaiseMode()", zOrderSource, StringComparison.Ordinal);
-        Assert.Contains("RelativeLayerRestorePolicy.FilterToMonitor(", zOrderSource, StringComparison.Ordinal);
+        string source = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/WidgetLayerService.cs"));
+        Assert.DoesNotContain("ResolveSameMonitorBehindForegroundAnchor", source);
+        Assert.Contains("RestoreDesktopPosition(handles, false, reason)", source);
+        Assert.Contains("PlaceDesktopMembers(handles, view, showWindow, reason, attach)", source);
     }
 }

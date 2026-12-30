@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using DeskBox.Models;
+using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
@@ -126,7 +127,7 @@ public static class CustomWidgetTemplates
         DeskBox Custom Widgets render **100% native WinUI 3 Fluent 2 controls** from a single declarative `manifest.json` file located at:
         `{{CUSTOM_WIDGETS_DIR}}\<widgetId>\manifest.json` (Direct install: `%LOCALAPPDATA%\DeskBox\data\custom-widgets\<widgetId>\manifest.json`; Microsoft Store install: `%USERPROFILE%\.deskbox\data\custom-widgets\<widgetId>\manifest.json` — with optional sidecar `logic.js` for isolated QuickJS ES2023 pure computation and optional `locales/<culture>.json` + `locales/_meta.json` directory for multi-locale copy).
 
-        Writing through `deskbox_upsert_widget` is STAGE-BY-DEFAULT: it validates the bundle, creates a pending stage and returns a `stageId` without changing the desktop. Only an explicit user confirmation (`commit: true` with the same `stageId` — `manifestJson` may be omitted on `stageId`-only commits — or the Workshop's `Place on desktop` button) writes the widget to the desktop. Editing a file inside a Workshop draft workspace refreshes the preview only; never assume a file save is a desktop commit.
+        Writing through `deskbox_upsert_widget` is STAGE-BY-DEFAULT: it validates the bundle, creates a pending stage and returns a `stageId` without changing the desktop. Only an explicit user confirmation (`commit: true` with the same `stageId` — `manifestJson` may be omitted on `stageId`-only commits — or the Workshop's `Place on desktop` button) writes the widget to the desktop. Direct saves in an installed widget folder can change the desktop immediately. Use staged updates for review.
 
         Committing the same `stageId` twice is idempotent: the second call returns `idempotent: true` together with the resolved `widgetId` and does NOT write the desktop again. So after a timeout or a dropped connection, retry with the same `stageId` instead of staging a new batch.
 
@@ -157,7 +158,7 @@ public static class CustomWidgetTemplates
           - `$todo.*` (`$todo.pendingCount`, `$todo.completedCount`, `$todo.totalCount`, `$todo.todayPendingCount`, `$todo.todayCompletedCount`, `$todo.overdueCount`, `$todo.importantPendingCount`, `$todo.completionPercent`, `$todo.nextTaskTitle`, `$todo.nextTaskDueText`, `$todo.summary`; plus privacy-safe rows in `collections.todos` with `$item.title`, `$item.done`, `$item.important`, `$item.dueDate`, `$item.priority`, `$item.listName`, `$item.isOverdue` and `ctx.env.todo` in `logic.js`) when `"sources": [{ "type": "todo", "targetCollection": "todos", "maxItems": 12, "intervalMs": 30000 }]`.
           - `$sys.*` (`$sys.cpu.percent`, `$sys.cpu.history`, `$sys.memory.percent`, `$sys.memory.summaryText`, `$sys.memory.history`, `$sys.gpu.name`, `$sys.gpu.percent`, `$sys.gpu.history`, `$sys.gpu.vramSummary`, `$sys.gpu.vramPercent`, `$sys.disk.selectedName`, `$sys.disk.selectedPercent`, `$sys.disk.selectedFreeGb`, `$sys.net.downText`, `$sys.net.upText`, `$sys.uptime.text`, `$sys.battery.statusText`) when `"sources": [{ "type": "systemMetrics", "intervalMs": 2000 }]`.
           - `$pomodoro.*` when `"sources": [{ "type": "pomodoro", "intervalMs": 1000 }]`.
-          - `$countdown.*` (supports solar + 1901-2100 Chinese lunar recurring birthdays/anniversaries via `"calendarType": "lunar"`, `"recurrence": "yearly"`, payday weekend rules, count-up milestones, `${$countdown.work.percent}` work-hour progress, and `${$countdown.holiday.days}` next-China-statutory-holiday countdown from the built-in 2025–2027 schedule) when `"sources": [{ "type": "countdown", "intervalMs": 60000 }]`.
+          - `$countdown.*` (supports solar + 1902-2099 Chinese lunar recurring birthdays/anniversaries via `"calendarType": "lunar"`, `"recurrence": "yearly"`, payday weekend rules, count-up milestones, `${$countdown.work.percent}` work-hour progress, and `${$countdown.holiday.days}` next-China-statutory-holiday countdown from the built-in 2025–2027 schedule) when `"sources": [{ "type": "countdown", "intervalMs": 60000 }]`.
           - `$ai.*` when `"sources": [{ "type": "aiMonitor", "intervalMs": 60000 }]`.
         """
 #if DESKBOX_STORE
@@ -1524,12 +1525,12 @@ public static class CustomWidgetTemplates
             }
         }
 
-        await File.WriteAllTextAsync(skillPath, effectiveSkillMarkdown, AgentSkillPackage.Utf8NoBom);
-        await File.WriteAllTextAsync(
+        await LocalStateFileOps.WriteTextAtomicallyAsync(skillPath, effectiveSkillMarkdown, AgentSkillPackage.Utf8NoBom);
+        await LocalStateFileOps.WriteTextAtomicallyAsync(
             apiRefPath,
             CustomWidgetCapabilityRegistry.GenerateApiReferenceMarkdown(activeCulture),
             Encoding.UTF8);
-        await File.WriteAllTextAsync(schemaPath, ManifestJsonSchema, AgentSkillPackage.Utf8NoBom);
+        await LocalStateFileOps.WriteTextAtomicallyAsync(schemaPath, ManifestJsonSchema, AgentSkillPackage.Utf8NoBom);
 
         if (includeWorkspaceAgentGuides)
         {
@@ -1546,7 +1547,7 @@ public static class CustomWidgetTemplates
             rootGuide.AppendLine("- JSON Schema (Draft 2020-12): `manifest.schema.json`.");
             rootGuide.AppendLine("- Each desktop widget lives in `<widgetId>/manifest.json` (plus user runtime data in `<widgetId>/store.json` — never overwrite `store.json` unless requested; read/update `<widgetId>/brief.md` to stay aligned with the user's confirmed design brief and rejected ideas).");
             rootGuide.AppendLine("- Prefer `deskbox_upsert_widget` / `DeskBox.exe widget create|update`: they validate and STAGE a change (desktop unchanged) and return a `stageId`; after the user confirms, commit with `--commit --stage-id <stageId>` (CLI) or `commit: true` + the same `stageId` (MCP).");
-            rootGuide.AppendLine("- Editing files in the Widget Workshop's draft workspace refreshes the preview only; the desktop changes only after the user clicks `Place on desktop` / `Save changes`.");
+            rootGuide.AppendLine("- Direct saves in an installed widget folder can change the desktop immediately. Use staged updates for review.");
             rootGuide.AppendLine();
             rootGuide.AppendLine("## DeskBox Native CLI (Works in Any Terminal)");
             rootGuide.Append("- Check live bridge status: `\"").Append(exePath).AppendLine("\" widget status`");
@@ -1560,8 +1561,10 @@ public static class CustomWidgetTemplates
             rootGuide.AppendLine(stampMarker);
 
             string rootMarkdown = rootGuide.ToString();
-            await File.WriteAllTextAsync(agentsMdPath, rootMarkdown, Encoding.UTF8);
-            await File.WriteAllTextAsync(claudeMdPath, rootMarkdown, Encoding.UTF8);
+            // The fast path reads the generation stamp from AGENTS.md.
+            // Publish it only once all companion files have been replaced.
+            await LocalStateFileOps.WriteTextAtomicallyAsync(claudeMdPath, rootMarkdown, Encoding.UTF8);
+            await LocalStateFileOps.WriteTextAtomicallyAsync(agentsMdPath, rootMarkdown, Encoding.UTF8);
         }
 
         return workspaceDir;
@@ -1569,8 +1572,7 @@ public static class CustomWidgetTemplates
 
     public static async Task<string> EnsureAgentWorkspacePreparedAsync(
         string widgetDirectory,
-        string? widgetId = null,
-        string? initialIdea = null)
+        string? widgetId = null)
     {
         Directory.CreateDirectory(widgetDirectory);
         await EnsureAiAgentWorkspaceDocsAsync(widgetDirectory, includeWorkspaceAgentGuides: false);
@@ -1583,8 +1585,8 @@ public static class CustomWidgetTemplates
         agentInstructions.AppendLine("- Shared design memory (if present): `brief.md` (read before editing; keep confirmed requirements & rejected ideas in sync).");
         agentInstructions.AppendLine("- Full component & expression reference: `SKILL.md` + `API_REFERENCE.md`.");
         agentInstructions.AppendLine("- JSON Schema for validation & IntelliSense: `manifest.schema.json`.");
-        agentInstructions.AppendLine("- Saving `manifest.json` validates and refreshes the Widget Workshop preview within ~200ms. In a draft workspace the desktop is unchanged; only the user's `Place on desktop` / `Save changes` (or an explicit `commit: true`) writes to it.");
-        agentInstructions.AppendLine("- Exception: if this directory is an already-placed `<widgetId>` folder (Widget Workshop edit mode), a direct file save is a manual local edit and can also refresh that live desktop instance. When a review-before-apply flow is required, use `deskbox_upsert_widget` (stage) instead of editing that file.");
+        agentInstructions.AppendLine("- Saving files here can change a live desktop widget immediately. Keep user data in `store.json` intact.");
+        agentInstructions.AppendLine("- For review, stage a proposed bundle via `deskbox_upsert_widget`. Commit the returned `stageId` only after the user confirms.");
 
         if (!string.IsNullOrWhiteSpace(widgetId))
         {
@@ -1598,16 +1600,9 @@ public static class CustomWidgetTemplates
                 .AppendLine(" --set status=\"Running\"`");
         }
 
-        if (!string.IsNullOrWhiteSpace(initialIdea))
-        {
-            agentInstructions.AppendLine();
-            agentInstructions.AppendLine("## Current User Goal");
-            agentInstructions.AppendLine(initialIdea.Trim());
-        }
-
         string markdownContent = agentInstructions.ToString();
-        await File.WriteAllTextAsync(Path.Combine(widgetDirectory, "AGENTS.md"), markdownContent, Encoding.UTF8);
-        await File.WriteAllTextAsync(Path.Combine(widgetDirectory, "CLAUDE.md"), markdownContent, Encoding.UTF8);
+        await LocalStateFileOps.WriteTextAtomicallyAsync(Path.Combine(widgetDirectory, "AGENTS.md"), markdownContent, Encoding.UTF8);
+        await LocalStateFileOps.WriteTextAtomicallyAsync(Path.Combine(widgetDirectory, "CLAUDE.md"), markdownContent, Encoding.UTF8);
         return widgetDirectory;
     }
 
@@ -2702,115 +2697,6 @@ public static class CustomWidgetTemplates
         }
 
         return sb.ToString();
-    }
-
-    public static string BuildLocalAgentPrompt(
-        string userIdea,
-        string skillFilePath,
-        string? targetManifestPath,
-        string workspaceDirectory,
-        string? preferredEmoji = null,
-        string? uiLanguage = null,
-        IReadOnlyList<string>? pinnedCapabilityIds = null)
-    {
-        bool isChinese = CustomWidgetRemotePromptService.IsChineseCulture(uiLanguage);
-        string targetLanguage = CustomWidgetRemotePromptService.DescribeTargetLanguage(uiLanguage);
-        string normalizedIdea = !string.IsNullOrWhiteSpace(userIdea)
-            ? userIdea.Trim()
-            : (isChinese ? "设计一个美观实用的原生桌面小组件" : "Design a clean, practical native desktop widget");
-        string? explicitEmoji = IsEmojiIcon(preferredEmoji) ? preferredEmoji!.Trim() : null;
-        IReadOnlyList<CustomWidgetCapabilitySpec> expandedSpecs =
-            CustomWidgetCapabilityRegistry.ExpandWithDependencies(pinnedCapabilityIds);
-
-        var promptBuilder = new StringBuilder(1536);
-        if (isChinese)
-        {
-            promptBuilder.AppendLine("请先阅读 DeskBox 原生自定义格子开发规范、API 字典与 JSON Schema：");
-            promptBuilder.Append("- 规范文档：`").Append(skillFilePath).AppendLine("`");
-            promptBuilder.Append("- 能力与 API 参考手册：`").Append(Path.Combine(workspaceDirectory, "API_REFERENCE.md")).AppendLine("`");
-            promptBuilder.Append("- Schema：`").Append(Path.Combine(workspaceDirectory, "manifest.schema.json")).AppendLine("`");
-            promptBuilder.AppendLine();
-            if (!string.IsNullOrWhiteSpace(targetManifestPath))
-            {
-                promptBuilder.Append("然后在代码工具中编辑并保存该工作区的 `manifest.json`：`")
-                    .Append(targetManifestPath)
-                    .AppendLine("`。保存后格子工坊会校验并刷新预览舞台（约 200ms），桌面不会自动改变，需我在工坊点击「放到桌面 / 保存修改」才会生效。");
-                promptBuilder.AppendLine("例外：若该目录是已放到桌面的 `<widgetId>` 实例目录（工坊编辑态），直接保存属于手动本地编辑，也可能同步刷新桌面实例；需要「先审阅再生效」时请改用 `deskbox_upsert_widget` 暂存，不要直接改这个文件。");
-                promptBuilder.AppendLine("若本次会话已加载 `deskbox_*` MCP 工具，优先改用 `deskbox_upsert_widget`：默认只暂存并返回 `stageId`，我确认后只需传 `commit: true` 与同一 `stageId` 即可落盘（无需重传整份 `manifestJson`）。");
-            }
-            else
-            {
-                promptBuilder.Append("然后在草稿工作区目录 `")
-                    .Append(workspaceDirectory)
-                    .AppendLine("` 下生成一份符合规范的 `manifest.json`，保存后格子工坊会刷新预览舞台；把文件路径告诉我以便一键导入，确认无误后由我点击「放到桌面」写入桌面。");
-            }
-
-            promptBuilder.AppendLine();
-            promptBuilder.Append("需求描述：").AppendLine(normalizedIdea);
-            if (expandedSpecs.Count > 0)
-            {
-                promptBuilder.Append("指定启用能力模块：")
-                    .AppendLine(string.Join("、", expandedSpecs.Select(static spec => $"`@{spec.Id}` ({spec.TitleZh})")));
-            }
-
-            promptBuilder
-                .Append("语言规则：优先遵循需求中明确指定的语言；否则与需求描述语言一致；若不明确则使用当前界面语言（")
-                .Append(targetLanguage)
-                .AppendLine("）。日常单语言格子直接输出纯文本字符串，无需生成 `\"i18n\"`。");
-            if (explicitEmoji is not null)
-            {
-                promptBuilder.Append("图标要求：请将顶层 `\"icon\"` 与 `\"capsule.glyph\"` 设为 `").Append(explicitEmoji).AppendLine("`。");
-            }
-            else
-            {
-                promptBuilder.AppendLine("图标要求：请为顶层 `\"icon\"` 与 `\"capsule.glyph\"` 设置一个贴合格子用途的单个彩色 Emoji（如 💧、📝、📊、🎯、🚀、💡），让该格子在桌面和设置中拥有独特图标。");
-            }
-        }
-        else
-        {
-            promptBuilder.AppendLine("First read the DeskBox native Custom Widget specification, API Reference, and JSON Schema:");
-            promptBuilder.Append("- Specification: `").Append(skillFilePath).AppendLine("`");
-            promptBuilder.Append("- Capability & API Reference: `").Append(Path.Combine(workspaceDirectory, "API_REFERENCE.md")).AppendLine("`");
-            promptBuilder.Append("- JSON Schema: `").Append(Path.Combine(workspaceDirectory, "manifest.schema.json")).AppendLine("`");
-            promptBuilder.AppendLine();
-            if (!string.IsNullOrWhiteSpace(targetManifestPath))
-            {
-                promptBuilder.Append("Then edit and save `manifest.json` in this workspace: `")
-                    .Append(targetManifestPath)
-                    .AppendLine("`. The Widget Workshop validates it and refreshes the preview within ~200ms; the desktop is unchanged until I click `Place on desktop` / `Save changes`.");
-                promptBuilder.AppendLine("Exception: if this directory is an already-placed `<widgetId>` folder (Workshop edit mode), a direct save is a manual local edit and can also refresh that live desktop instance. For a review-before-apply flow, use `deskbox_upsert_widget` to stage instead of editing that file.");
-                promptBuilder.AppendLine("If `deskbox_*` MCP tools are available in this session, prefer `deskbox_upsert_widget`: it stages by default and returns a `stageId`; after I confirm, call again with `commit: true` and the same `stageId` (no need to resend `manifestJson`).");
-            }
-            else
-            {
-                promptBuilder.Append("Then create a valid `manifest.json` inside the draft workspace `")
-                    .Append(workspaceDirectory)
-                    .AppendLine("` and share the file path for one-click import. Saving refreshes the Workshop preview; I will click `Place on desktop` to commit it.");
-            }
-
-            promptBuilder.AppendLine();
-            promptBuilder.Append("Goal: ").AppendLine(normalizedIdea);
-            if (expandedSpecs.Count > 0)
-            {
-                promptBuilder.Append("Required Capabilities to Integrate: ")
-                    .AppendLine(string.Join(", ", expandedSpecs.Select(static spec => $"`@{spec.Id}` ({spec.TitleEn})")));
-            }
-
-            promptBuilder
-                .Append("Language rule: Follow any explicit language requested in the goal; otherwise match the goal's language; otherwise use the active DeskBox UI language (")
-                .Append(targetLanguage)
-                .AppendLine("). Output clean single-language plain strings unless multi-language switching is explicitly requested.");
-            if (explicitEmoji is not null)
-            {
-                promptBuilder.Append("Icon requirement: Set both top-level `\"icon\"` and `\"capsule.glyph\"` to `").Append(explicitEmoji).AppendLine("`.");
-            }
-            else
-            {
-                promptBuilder.AppendLine("Icon requirement: Set both top-level `\"icon\"` and `\"capsule.glyph\"` to a single expressive Unicode Emoji matching the widget's purpose (e.g. 💧, 📝, 📊, 🎯, 🚀, 💡).");
-            }
-        }
-
-        return promptBuilder.ToString().Trim();
     }
 
     private static string ResolveRuntimeSkillMarkdown(string rawSkillMarkdown)

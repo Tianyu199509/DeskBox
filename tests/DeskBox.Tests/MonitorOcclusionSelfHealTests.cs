@@ -61,6 +61,39 @@ public sealed class MonitorOcclusionSelfHealTests
     // ── Snapshot evaluation: authoritative, idempotent, history-free ──
 
     [Fact]
+    public void UncoverBeforeNativeShow_ResumesOnceWithoutASecondMonitorChangeOrClick()
+    {
+        var covered = Evaluate([Maximized((IntPtr)0x2001, MonPrimary)]);
+        var uncovered = Evaluate([Maximized((IntPtr)0x2001, MonPrimary, isMinimized: true)]);
+        bool suspended = false;
+        WidgetOcclusionTransition Observe(HashSet<IntPtr> snapshot, bool nativeVisible)
+        {
+            var action = WidgetManager.ResolveOcclusionTransition(
+                true, suspended, snapshot.Contains(MonPrimary), nativeVisible);
+            if (action == WidgetOcclusionTransition.Suspend) suspended = true;
+            if (action == WidgetOcclusionTransition.Resume) suspended = false;
+            return action;
+        }
+
+        Assert.Equal(WidgetOcclusionTransition.Suspend, Observe(covered, true));
+        Assert.Equal(WidgetOcclusionTransition.None, Observe(uncovered, false));
+        Assert.True(suspended);
+        Assert.Equal(WidgetOcclusionTransition.Resume, Observe(uncovered, true));
+        Assert.Equal(WidgetOcclusionTransition.None, Observe(uncovered, true));
+    }
+
+    [Fact]
+    public void NativeShowDoesNotWakeHiddenClosingOrStillCoveredContent()
+    {
+        Assert.Equal(WidgetOcclusionTransition.None, WidgetManager.ResolveOcclusionTransition(
+            visible: false, suspended: true, shouldSuspend: false, nativeVisible: true));
+        Assert.Equal(WidgetOcclusionTransition.None, WidgetManager.ResolveOcclusionTransition(
+            visible: true, suspended: true, shouldSuspend: true, nativeVisible: true));
+        Assert.Equal(WidgetOcclusionTransition.None, WidgetManager.ResolveOcclusionTransition(
+            visible: false, suspended: false, shouldSuspend: true, nativeVisible: false));
+    }
+
+    [Fact]
     public void SnapshotEvaluation_IsIdempotentForTheSameSnapshot()
     {
         MonitorOcclusionTracker.WindowOcclusionCandidate[] snapshot =

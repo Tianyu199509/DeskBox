@@ -80,6 +80,174 @@ public sealed class AiSetupTests : IDisposable
     }
 
     [Fact]
+    public void TokenLimitChecksTheSentTopLevelFieldOnly()
+    {
+        Assert.False(AiTokenLimitNegotiation.HasTokenLimitField("""{"messages":[{"max_tokens":8}]}"""u8, false));
+        Assert.False(AiTokenLimitNegotiation.HasTokenLimitField("""{"max_tokens":42}"""u8, true));
+        Assert.True(AiTokenLimitNegotiation.HasTokenLimitField("""{"stream":true,"max_completion_tokens":42}"""u8, true));
+    }
+
+    [Fact]
+    public async Task ProbeLearnsTokenFieldForExactRouteAndKeepsItsLimit()
+    {
+        var bodies = new List<string>();
+        using var client = new HttpClient(new ModelHandler(async (request, ct) =>
+        {
+            bodies.Add(await request.Content!.ReadAsStringAsync(ct));
+            return bodies.Count == 1
+                ? Reply("""{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}""", HttpStatusCode.BadRequest)
+                : Reply();
+        }));
+        var ai = new DeskBoxAiService(_store, _prefs, client);
+        var route = ai.ResolveEffectiveSettings("openai", modelOverride: "gpt-5-chat-latest", apiKeyOverride: "test");
+        Assert.True((await ai.TestConnectionAsync("openai", modelOverride: route.Model, apiKeyOverride: "test")).Success);
+        Assert.Equal(2, bodies.Count);
+        Assert.Contains("\"max_tokens\":16", bodies[0]);
+        Assert.Equal(bodies[0].Replace("\"max_tokens\":", "\"max_completion_tokens\":"), bodies[1]);
+        Assert.True((await AiChatTransportClient.SendMicroTaskStreamingCompletionAsync(
+            ai, route, null, "max_tokens", false, 1024)).Success);
+        Assert.Equal(3, bodies.Count);
+        Assert.Contains("\"max_completion_tokens\":1024", bodies[2]);
+        Assert.Contains("\"content\":\"max_tokens\"", bodies[2]);
+        Assert.False(ai.UsesCompletionTokenLimit(route with { Model = "another-alias" }));
+        Assert.False(ai.UsesCompletionTokenLimit(route with { Endpoint = "https://other.invalid/v1" }));
+        ai.ClearRouteFallbacks();
+        Assert.False(ai.UsesCompletionTokenLimit(route));
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public async Task StudioNegotiatesReverseDirectionWithinExistingRequestBudget(int allowance, bool succeeds)
+    {
+        var bodies = new List<string>();
+        using var client = new HttpClient(new ModelHandler(async (request, ct) =>
+        {
+            bodies.Add(await request.Content!.ReadAsStringAsync(ct));
+            return bodies.Count == 1
+                ? Reply("""{"error":{"param":"max_completion_tokens","code":"unsupported_parameter"}}""", HttpStatusCode.UnprocessableEntity)
+                : Reply();
+        }));
+        var ai = new DeskBoxAiService(_store, _prefs, client);
+        var route = ai.ResolveEffectiveSettings("openai", modelOverride: "gpt-5", apiKeyOverride: "test");
+        var result = await AiChatTransportClient.SendStudioStreamingRoundAsync(
+            ai, route, "system", "system", "hello", [], true, false, Stopwatch.StartNew(), null, default,
+            requestBudget: new StudioRequestBudget(allowance));
+        Assert.Equal(succeeds, result.Success);
+        Assert.Equal(allowance, bodies.Count);
+        Assert.Contains("\"max_completion_tokens\":", bodies[0]);
+        if (succeeds) Assert.Equal(bodies[0].Replace("\"max_completion_tokens\":", "\"max_tokens\":"), bodies[1]);
+        Assert.Equal(!succeeds, ai.UsesCompletionTokenLimit(route));
+    }
+
+    [Theory]
+    [InlineData("probe")]
+    [InlineData("structured")]
+    [InlineData("studio")]
+    [InlineData("translation")]
+    public async Task BothTokenFieldsRejected_StopsGenericRetriesAndDoesNotLearn(string path)
+    {
+        var sent = new List<string>();
+        using var client = new HttpClient(new ModelHandler(async (request, ct) =>
+        {
+            string body = await request.Content!.ReadAsStringAsync(ct);
+            string field = body.Contains("\"max_completion_tokens\":", StringComparison.Ordinal)
+                ? "max_completion_tokens" : "max_tokens";
+            sent.Add(field);
+            return Reply($"Unsupported parameter: '{field}'", HttpStatusCode.BadRequest);
+        }));
+        var ai = new DeskBoxAiService(_store, _prefs, client);
+        var route = ai.ResolveEffectiveSettings("deepseek");
+        using var gate = new SemaphoreSlim(1, 1);
+        var plan = new CustomWidgetLocaleTaskPlan("fr-FR", "Français", "French",
+            CustomWidgetLocaleSyncStatus.PendingFull, 1, ["title"], [], ["title"], new Dictionary<string, string>());
+        bool success = path switch
+        {
+            "probe" => (await ai.TestConnectionAsync("deepseek")).Success,
+            "structured" => (await ai.CompleteJsonAsync("hello")).Success,
+            "studio" => (await AiChatTransportClient.SendStudioStreamingRoundAsync(ai, route,
+                "system", "system", "hello", [], false, false, Stopwatch.StartNew(), null, default)).Success,
+            "translation" => (await new WidgetAiI18nTranslationService(ai).SendLocaleDeltaWithRetryAsync(
+                route, null, "system", "hello", plan, ["title"], 0, gate, () => false, () => { }, null, default)).Success,
+            _ => throw new ArgumentException(nameof(path))
+        };
+        Assert.False(success);
+        Assert.Equal(["max_tokens", "max_completion_tokens"], sent);
+        Assert.False(ai.UsesCompletionTokenLimit(route));
+    }
+
+    [Fact]
+    public async Task IndependentParameterRejection_PreservesNegotiatedFieldAcrossFallback()
+    {
+        var bodies = new List<string>();
+        using var client = new HttpClient(new ModelHandler(async (request, ct) =>
+        {
+            bodies.Add(await request.Content!.ReadAsStringAsync(ct));
+            return bodies.Count switch
+            {
+                1 => Reply("Unsupported parameter: 'max_tokens'", HttpStatusCode.BadRequest),
+                2 => Reply("Unsupported parameter: 'temperature'", HttpStatusCode.UnprocessableEntity),
+                _ => Reply()
+            };
+        }));
+        var ai = new DeskBoxAiService(_store, _prefs, client);
+        var route = ai.ResolveEffectiveSettings("openai", modelOverride: "gpt-4.1-mini", apiKeyOverride: "test");
+        Assert.True((await ai.TestConnectionAsync("openai", modelOverride: route.Model, apiKeyOverride: "test")).Success);
+        Assert.Equal(3, bodies.Count);
+        Assert.Contains("\"max_tokens\":", bodies[0]);
+        Assert.Contains("\"temperature\":", bodies[1]);
+        Assert.DoesNotContain("\"temperature\":", bodies[2]);
+        Assert.All(bodies.Skip(1), body => Assert.Contains("\"max_completion_tokens\":", body));
+        Assert.True(ai.UsesCompletionTokenLimit(route));
+    }
+
+    [Theory]
+    [InlineData(false, "Please use max_completion_tokens instead of max_tokens.")]
+    [InlineData(true, "Use 'max_tokens' instead of 'max_completion_tokens'.")]
+    public void TokenFieldAdviceCanNameTheReplacementFirst(bool usedCompletion, string message)
+    {
+        Assert.True(AiTokenLimitNegotiation.RejectsTokenLimitField(HttpStatusCode.BadRequest, message, usedCompletion));
+        Assert.False(AiTokenLimitNegotiation.RejectsTokenLimitField(HttpStatusCode.BadRequest, message, !usedCompletion));
+    }
+
+    [Theory]
+    [InlineData("probe")]
+    [InlineData("studio")]
+    [InlineData("stream")]
+    public async Task AFailedReplyWithOkStatusCannotTeachTheAlternateLimit(string path)
+    {
+        var attempts = 0;
+        using var client = new HttpClient(new ModelHandler((_, _) =>
+            Task.FromResult(++attempts == 1
+                ? Reply("Use max_completion_tokens instead of max_tokens.", HttpStatusCode.BadRequest)
+                : Reply("""{"error":{"message":"No model available"}}"""))));
+        var ai = new DeskBoxAiService(_store, _prefs, client);
+        var route = ai.ResolveEffectiveSettings("deepseek");
+        bool success = path switch
+        {
+            "probe" => (await ai.TestConnectionAsync("deepseek")).Success,
+            "studio" => (await AiChatTransportClient.SendStudioStreamingRoundAsync(ai, route,
+                "system", "system", "hello", [], false, false, Stopwatch.StartNew(), null, default)).Success,
+            _ => (await AiChatTransportClient.SendMicroTaskStreamingCompletionAsync(
+                ai, route, null, "hello", false, 1024)).Success
+        };
+        Assert.False(success);
+        Assert.Equal(2, attempts);
+        Assert.False(ai.UsesCompletionTokenLimit(route));
+    }
+
+    [Theory]
+    [InlineData(400, "max_tokens must be <= 8192")]
+    [InlineData(400, "The value for 'max_tokens' is not supported")]
+    [InlineData(400, "Unsupported parameter: temperature, max_tokens must be <= 8192")]
+    [InlineData(400, "maximum context length exceeded: max_tokens")]
+    [InlineData(429, "Unsupported parameter max_tokens")]
+    [InlineData(422, "Unsupported parameter max_completion_tokens. Use max_tokens instead.")]
+    [InlineData(400, "{\"error\":{\"param\":\"temperature\",\"message\":\"unsupported parameter max_tokens\"}}")]
+    public void TokenFieldNegotiationIgnoresUnrelatedFailures(int status, string body) =>
+        Assert.False(AiTokenLimitNegotiation.RejectsTokenLimitField((HttpStatusCode)status, body, false));
+
+    [Fact]
     public async Task CandidateIsNotActiveUntilExactEndpointAndModelReplyAndSurvivesReload()
     {
         var draft = new AiProviderCredentialEntry("lmstudio", "", CustomModel: "catalog-x",

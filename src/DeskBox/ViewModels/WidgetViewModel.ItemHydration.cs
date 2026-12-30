@@ -70,18 +70,23 @@ public partial class WidgetViewModel
         using var perfScope = PerformanceLogger.Measure(
             "WidgetViewModel.LoadFolderContents",
             $"id={Config.Id} path={folderPath}");
+        long requestStarted = Environment.TickCount64;
         var loadStopwatch = System.Diagnostics.Stopwatch.StartNew();
         long enumerateMs = -1;
 
         IReadOnlyList<WidgetItem> items;
         var (userDesktop, publicDesktop) = FileService.GetDesktopPaths();
         bool desktop = PathsEqual(folderPath, userDesktop);
+        // During navigation CurrentFolderPath still denotes the old directory.
+        // Both halves of the merged desktop belong to the target root.
+        bool classify = CanAutoStackIn(folderPath) &&
+            FileStackGroupBy == SettingsService.FileStackGroupByKind;
         bool incomplete = false;
         string[] confirmedRoots;
         if (desktop)
         {
-            var user = await ReadFolderSnapshotAsync(userDesktop, cancellationToken);
-            var shared = await ReadFolderSnapshotAsync(publicDesktop, cancellationToken);
+            var user = await ReadFolderSnapshotAsync(userDesktop, classify, cancellationToken);
+            var shared = await ReadFolderSnapshotAsync(publicDesktop, classify, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var snapshot = DesktopFolderSnapshot.Combine(userDesktop, user, publicDesktop, shared, Items);
             incomplete = snapshot.ConfirmedRoots.Length != 2;
@@ -102,7 +107,7 @@ public partial class WidgetViewModel
         else
         {
             var enumerateStopwatch = System.Diagnostics.Stopwatch.StartNew();
-            FolderEnumerationResult result = await ReadFolderSnapshotAsync(folderPath, cancellationToken);
+            FolderEnumerationResult result = await ReadFolderSnapshotAsync(folderPath, classify, cancellationToken);
             confirmedRoots = [folderPath];
             enumerateStopwatch.Stop();
             enumerateMs = enumerateStopwatch.ElapsedMilliseconds;
@@ -144,185 +149,153 @@ public partial class WidgetViewModel
         }
 
         long afterEnumerateMs = loadStopwatch.ElapsedMilliseconds;
-        _activeAddedAtDirectories = confirmedRoots.Select(NormalizeAddedAtDirectoryKey).ToArray();
-        ApplyPersistedAddedTimes(items);
+        if (_deferredFolderRenames is { } renames && PathsEqual(folderPath, CurrentFolderPath))
+        {
+            EnsureAddedAtDictionaryComparer();
+            if (!renames.TryReconcile(items, confirmedRoots, Config.FileAddedAtByPath, RebaseWatchedItem))
+            {
+                WaitForRenameContinuation(renames);
+                return false;
+            }
+            _deferredFolderRenames = null;
+        }
+        InvalidateClassification();
+        ApplyPersistedAddedTimes(items, confirmedRoots);
         cancellationToken.ThrowIfCancellationRequested();
-        beforeItemsReplaced?.Invoke();
-        SetFolderUnavailable(folderPath, incomplete);
         long afterAddedMs = loadStopwatch.ElapsedMilliseconds;
-        long afterSyncMs;
-        long afterSortMs;
-        using (DeferStackDisplayRebuild())
+        Interlocked.Increment(ref _tagVersion);
+        if (!PathsEqual(folderPath, CurrentFolderPath))
         {
-            SyncFolderItems(items);
-            _incompleteDesktopPath = incomplete ? folderPath : null;
-            // Never prune manual order for a desktop root we could not read.
-            if (!incomplete) PersistManualOrderSnapshotIfChanged();
-            // A refresh may reuse a WidgetItem after the path was replaced.
-            Interlocked.Increment(ref _tagVersion);
-            foreach (var item in Items) item.TagIdentity = null;
-            // Same-path replacements and date/size changes can leave the count
-            // and order unchanged. An active filter still needs a new projection.
-            _filterSourceChanged = GroupBy != FileGrouping.None;
-            afterSyncMs = loadStopwatch.ElapsedMilliseconds;
-            SortItems();
-            afterSortMs = loadStopwatch.ElapsedMilliseconds;
+            PublishDirectory(items, beforeItemsReplaced);
         }
-        if (_dispatcherQueue is null || _dispatcherQueue.HasThreadAccess)
+        else
         {
-            EnsureProjectionAndRenderWindowSynchronizedForHydration();
+            beforeItemsReplaced?.Invoke();
+            using (DeferStackDisplayRebuild())
+            {
+                SyncFolderItems(items);
+                // Same-path replacements may reuse models with stale metadata.
+                foreach (var item in Items) item.TagIdentity = null;
+                _filterSourceChanged = GroupBy != FileGrouping.None;
+            }
+            if (_dispatcherQueue is null || _dispatcherQueue.HasThreadAccess)
+                EnsureProjectionAndRenderWindowSynchronizedForHydration();
         }
+        _incompleteDesktopPath = incomplete ? folderPath : null;
+        SetFolderUnavailable(folderPath, incomplete);
+        // Never prune manual order for a desktop root we could not read.
+        if (!incomplete) PersistManualOrderSnapshotIfChanged();
+        long afterSyncMs = loadStopwatch.ElapsedMilliseconds;
         if (clearIconCacheBeforeHydration)
         {
             ClearCurrentItemIconCache();
         }
 
+        _nextLoadStarted = requestStarted;
         StartItemHydration();
         if (loadStopwatch.ElapsedMilliseconds > 300)
         {
             // Folder entry is the one interaction users expect to be instant;
             // log slow loads by default so big-folder regressions surface
             // without opting into performance logging. enumMs includes
-            // thread-pool queueing, addedMs covers persisted-time merge and
-            // the pre-replace callback, syncMs the Items collection sync,
-            // sortMs the final sort pass.
+            // thread-pool queueing, addedMs covers persisted times and
+            // syncMs includes the directory commit.
             App.Log(
                 $"[FolderLoad] Slow load items={items.Count} " +
                 $"totalMs={loadStopwatch.ElapsedMilliseconds} " +
                 $"enumMs={(enumerateMs < 0 ? afterEnumerateMs : enumerateMs)} " +
                 $"addedMs={afterAddedMs - afterEnumerateMs} " +
                 $"syncMs={afterSyncMs - afterAddedMs} " +
-                $"sortMs={afterSortMs - afterSyncMs} " +
                 $"path='{folderPath}'");
         }
 
         return true;
     }
 
-    private Task<FolderEnumerationResult> ReadFolderSnapshotAsync(string path, CancellationToken cancellationToken)
+    private async Task<FolderEnumerationResult> ReadFolderSnapshotAsync(
+        string path, bool classify, CancellationToken cancellationToken)
     {
         bool hideArrow = _hideShortcutArrowOverlay;
         bool asIcons = _showImageFilesAsIcons;
         bool extensions = _showFileExtensions;
         bool hideLink = _hideShortcutExtensionWhenShowingFileExtensions;
-        return Task.Run(() => DesktopFolderSnapshot.ReadStableAsync(
-            () => _fileService.EnumerateDirectoryForRefreshAsync(path, hideArrow, asIcons, extensions,
-                hideLink, loadIcons: false, loadFolderItemCounts: false), cancellationToken),
-            cancellationToken).WaitAsync(cancellationToken);
+        bool prime = !_isIconHydrationDormant && _dispatcherQueue is not null;
+        // The reader owns the worker hop for both passes. WaitAsync also lets a
+        // cancelled visit leave immediately if a remote provider is blocked.
+        var snapshot = await DesktopFolderSnapshot.ReadStableAsync(
+            () => _fileService.EnumerateDirectoryForRefreshAsync(path, hideArrow, asIcons,
+                extensions, hideLink, cancellationToken: cancellationToken),
+            cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (classify && snapshot.Items.Count != 0) ClassifySnapshot(snapshot.Items, cancellationToken);
+        if (prime && !cancellationToken.IsCancellationRequested)
+            WidgetIconService.Shared.PrimeTypes(snapshot.Items);
+        return snapshot;
+    }
+
+    private IReadOnlyList<WidgetItem> OrderFolderSnapshot(IReadOnlyList<WidgetItem> snapshot, bool entering = false)
+    {
+        var order = ResolveEffectiveFolderSortState();
+        if (order.SortMode == WidgetSortMode.Manual)
+        {
+            var persisted = GetPersistedManualOrderItemsForCurrentFolder();
+            IReadOnlyList<string> live = entering ? [] : _incompleteDesktopPath is not null &&
+                PathsEqual(_incompleteDesktopPath, CurrentFolderPath)
+                ? DesktopFolderSnapshot.RestoreMissingSlots(Items, persisted)
+                : Items.Select(static item => item.Path).ToArray();
+            return WidgetManualOrderPolicy.Reconcile(snapshot, live, persisted, static item => item.Path);
+        }
+
+        // The directory stream is normally in this order already. Check
+        // display-name ties, extension visibility and descending sorts too.
+        for (int i = 1; i < snapshot.Count; i++)
+        {
+            if (CompareItems(snapshot[i - 1], snapshot[i], order) <= 0) continue;
+            var orderedItems = snapshot.ToList();
+            if (!FolderSession.TryRestoreOrder(CurrentFolderPath, orderedItems, order))
+            {
+                orderedItems.Sort((left, right) => CompareItems(left, right, order));
+                FolderSession.RememberOrder(CurrentFolderPath, orderedItems, order);
+            }
+            return orderedItems;
+        }
+        return snapshot;
     }
 
     private void SyncFolderItems(IReadOnlyList<WidgetItem> refreshedItems)
     {
-        var existingByPath = Items
-            .GroupBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
-        var refreshedPaths = refreshedItems
-            .Select(item => item.Path)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        if (EffectiveSortMode == WidgetSortMode.Manual)
+        var orderedItems = OrderFolderSnapshot(refreshedItems);
+        if (Items.Count == 0)
         {
-            var persisted = GetPersistedManualOrderItemsForCurrentFolder();
-            IReadOnlyList<string> liveOrderPaths = _incompleteDesktopPath is not null &&
-                PathsEqual(_incompleteDesktopPath, CurrentFolderPath)
-                ? DesktopFolderSnapshot.RestoreMissingSlots(Items, persisted)
-                : Items.Select(item => item.Path).ToList();
-            List<WidgetItem> snapshotItems = refreshedItems
-                .Select(refreshedItem =>
-                {
-                    if (existingByPath.TryGetValue(refreshedItem.Path, out WidgetItem? existingItem))
-                    {
-                        ApplyRuntimeItemData(
-                            existingItem,
-                            refreshedItem,
-                            preserveExistingIconWhenMissing: true);
-                        return existingItem;
-                    }
-
-                    return refreshedItem;
-                })
-                .ToList();
-            IReadOnlyList<WidgetItem> reconciled = WidgetManualOrderPolicy.Reconcile(
-                snapshotItems,
-                liveOrderPaths,
-                persisted,
-                item => item.Path);
-
-            ApplyReconciledManualOrder(reconciled);
-            NormalizeSortOrder();
+            for (int i = 0; i < orderedItems.Count; ++i) orderedItems[i].SortOrder = i;
+            if (!_items.TryInitialize(orderedItems))
+                foreach (var item in orderedItems) Items.Add(item);
             return;
         }
 
-        IReadOnlyList<WidgetItem> orderedItems = refreshedItems;
-        if (Items.Count == 0 && refreshedItems.Count > 1)
+        // Keep live object identities and individual remove/move events on
+        // refresh. A Reset here would discard selection and pending cut state.
+        var existingByPath = new Dictionary<string, WidgetItem>(Items.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in Items) existingByPath.TryAdd(item.Path, item);
+        var desired = new WidgetItem[orderedItems.Count];
+        for (int index = 0; index < orderedItems.Count; index++)
         {
-            // Pre-sorting the initial folder snapshot lets SyncFolderItems
-            // append in final order instead of inserting unsorted items and
-            // turning the trailing SortItems() into an O(N^2) Move storm.
-            var preSorted = refreshedItems.ToList();
-            preSorted.Sort(CompareItems);
-            orderedItems = preSorted;
-        }
-
-        for (int index = Items.Count - 1; index >= 0; index--)
-        {
-            if (!refreshedPaths.Contains(Items[index].Path))
+            var refreshedItem = orderedItems[index];
+            if (existingByPath.Remove(refreshedItem.Path, out var existingItem))
             {
-                Items.RemoveAt(index);
+                ApplyRuntimeItemData(
+                    existingItem,
+                    refreshedItem,
+                    preserveExistingIconWhenMissing: true);
+                desired[index] = existingItem;
             }
-        }
-
-        for (int targetIndex = 0; targetIndex < orderedItems.Count; targetIndex++)
-        {
-            var refreshedItem = orderedItems[targetIndex];
-            if (!existingByPath.TryGetValue(refreshedItem.Path, out var existingItem))
+            else
             {
-                Items.Insert(targetIndex, refreshedItem);
-                continue;
-            }
-
-            ApplyRuntimeItemData(
-                existingItem,
-                refreshedItem,
-                preserveExistingIconWhenMissing: true);
-            int currentIndex = Items.IndexOf(existingItem);
-            if (currentIndex < 0)
-            {
-                Items.Insert(targetIndex, existingItem);
-            }
-            else if (currentIndex != targetIndex)
-            {
-                Items.Move(currentIndex, targetIndex);
+                desired[index] = refreshedItem;
             }
         }
 
+        FileItemReconciler.Apply(Items, desired);
         NormalizeSortOrder();
-    }
-
-    private void ApplyReconciledManualOrder(IReadOnlyList<WidgetItem> reconciled)
-    {
-        var retained = reconciled.ToHashSet();
-        for (int index = Items.Count - 1; index >= 0; index--)
-        {
-            if (!retained.Contains(Items[index]))
-            {
-                Items.RemoveAt(index);
-            }
-        }
-
-        for (int targetIndex = 0; targetIndex < reconciled.Count; targetIndex++)
-        {
-            WidgetItem item = reconciled[targetIndex];
-            int currentIndex = Items.IndexOf(item);
-            if (currentIndex < 0)
-            {
-                Items.Insert(targetIndex, item);
-            }
-            else if (currentIndex != targetIndex)
-            {
-                Items.Move(currentIndex, targetIndex);
-            }
-        }
     }
 
     internal int ComputeCurrentIconRequestSignature() =>
@@ -345,8 +318,9 @@ public partial class WidgetViewModel
         }
 
         int signature = ComputeCurrentIconRequestSignature();
+        AdvanceIconWindow();
         int applied = 0;
-        foreach (WidgetItem item in ResolveIconHydrationItems(HydrationUniverseItems))
+        foreach (WidgetItem item in IconCandidates())
         {
             if (TryApplyWarmIcon(item, signature)) applied++;
         }
@@ -357,15 +331,31 @@ public partial class WidgetViewModel
     private bool TryApplyWarmIcon(WidgetItem item, int signature)
     {
         if (string.IsNullOrWhiteSpace(item.Path)) return false;
+        if (item.PendingShortcutArtwork)
+        {
+            if (_surfaceActivity.IsSuspended) return false;
+            IconHelper.ApplyPendingShortcutArtwork(item);
+        }
+        signature = IconHelper.ArtworkSignature(item, signature, _showImageFilesAsIcons, IconHelper.ShellArtworkRevision);
         if (item.Icon is not null)
         {
-            if (!item.IsProvisionalIcon && item.HydratedIconRequestSignature != 0 &&
+            if (!item.IsProvisionalIcon && (item.HydratedIconRequestSignature != 0 || IconHelper.ShellArtworkRevision != 0) &&
                 item.HydratedIconRequestSignature != signature)
             {
                 item.IsProvisionalIcon = true;
                 item.HydratedIconRequestSignature = 0;
             }
             return false;
+        }
+
+        if (WidgetIconService.Shared.Find(item, signature) is { } recent)
+        {
+            item.Icon = recent;
+            item.IsProvisionalIcon = true;
+            item.IsSharedTypeIcon = false;
+            item.HydratedIconRequestSignature = signature;
+            IconDeliveryDiagnostics.RecordWidget(true, true);
+            return true;
         }
 
         if (!_fileService.TryGetWarmIcon(
@@ -383,6 +373,22 @@ public partial class WidgetViewModel
         return true;
     }
 
+    private long? _nextLoadStarted;
+    private IconDeliveryDiagnostics.ViewportSample? _sample;
+
+    private void RecordVisibleDelivery()
+    {
+        if (_sample is not { Final: < 0 } sample) return;
+        int ready = 0, final = 0;
+        foreach (var item in _visibleIconItems)
+        {
+            if (item.Icon is null) continue;
+            ready++;
+            if (!item.IsProvisionalIcon) final++;
+        }
+        sample.Update(ready, final);
+    }
+
     private void StartItemHydration()
     {
         if (_isDisposed || _dispatcherQueue is null)
@@ -394,6 +400,12 @@ public partial class WidgetViewModel
         {
             EnsureProjectionAndRenderWindowSynchronizedForHydration();
             TryApplyWarmIconsSynchronously();
+            if (_visibleIconItems.Count > 0 && !_isIconHydrationDormant)
+            {
+                _sample = IconDeliveryDiagnostics.BeginViewport(_nextLoadStarted ?? Environment.TickCount64, _visibleIconItems.Count);
+                RecordVisibleDelivery();
+            }
+            _nextLoadStarted = null;
         }
 
         _pendingHealAfterActiveHydration = false;
@@ -411,6 +423,7 @@ public partial class WidgetViewModel
                 cancellation));
         Interlocked.Increment(ref _itemHydrationActiveCount);
         _ = RunItemHydrationAsync(generation, cancellation);
+        ScheduleClassification();
     }
 
     /// <summary>
@@ -496,9 +509,7 @@ public partial class WidgetViewModel
             await Task.WhenAll(
                 HydrateIconsWithRetryAsync(generation, cooling, cancellation.Token),
                 HydrateFolderItemCountsAsync(generation, cancellation.Token),
-                HydrateShortcutTargetsThenShellKindsAsync(
-                    generation,
-                    cancellation.Token));
+                HydrateShortcutTargetsAsync(generation, cancellation.Token));
 
             // A thumbnail cooldown must not keep the UI "busy" or consume
             // the short retry budget. Coalesce one late pass per generation.
@@ -574,18 +585,23 @@ public partial class WidgetViewModel
     internal void OnFileIconFailed(WidgetItem item)
     {
         if (_isDisposed || _isIconHydrationDormant || !Items.Contains(item)) return;
+        if (item.IsSharedTypeIcon && item.Icon is { } failed)
+            WidgetIconService.Shared.DiscardFailedPreview(item, failed);
         item.Icon = null;
         item.IsProvisionalIcon = false;
         item.IsSharedTypeIcon = false;
         IconDeliveryDiagnostics.RecordWidget(false, false);
 
-        // A non-null BitmapImage can fail after assignment. Keep the glyph on
+        // A non-null BitmapImage can fail after assignment. Keep the embedded image on
         // repeat failures instead of starting another unbounded cache-clear loop.
-        int version = HashCode.Combine(item.Path, IconRequestVersion.Capture(item, ComputeCurrentIconRequestSignature()));
+        int version = FailedImageVersion(item);
         if (item.LastFailedIconVersion == version) return;
         item.LastFailedIconVersion = version;
         _ = RecoverFailedImageAsync(item, version);
     }
+
+    private int FailedImageVersion(WidgetItem item) =>
+        HashCode.Combine(item.Path, IconRequestVersion.Capture(item, ComputeCurrentIconRequestSignature()));
 
     private async Task RecoverFailedImageAsync(WidgetItem item, int version)
     {
@@ -640,6 +656,16 @@ public partial class WidgetViewModel
             return 0;
         }
 
+        // A fully grown flat folder commonly goes idle after a deep scroll.
+        // Verify identity, not just count: a queued filter/stack refresh may
+        // expose a different set of rows of exactly the same length.
+        if (Items.Count == RenderedItems.Count)
+        {
+            int i = 0;
+            while (i < Items.Count && ReferenceEquals(Items[i], RenderedItems[i])) i++;
+            if (i == Items.Count) return 0;
+        }
+
         var displayed = ComputeDisplayedIconKeepSet(RenderedItems);
         int released = 0;
         foreach (var item in Items)
@@ -671,7 +697,10 @@ public partial class WidgetViewModel
             return 0;
         }
 
+        _recentIconItems.Clear();
+        _visibleIconItems.Clear();
         _isIconHydrationDormant = true;
+        InvalidateClassification();
         _waitingIconCooldown = null;
         Interlocked.Increment(ref _itemHydrationGeneration);
         CancelItemHydration(
@@ -713,9 +742,11 @@ public partial class WidgetViewModel
     internal static HashSet<WidgetItem> ComputeDisplayedIconKeepSet(
         IEnumerable<WidgetItem> renderedItems)
     {
-        var displayed = new HashSet<WidgetItem>(renderedItems);
-        foreach (WidgetItem renderedUnit in displayed.ToArray())
+        int capacity = renderedItems.TryGetNonEnumeratedCount(out int count) ? count : 0;
+        var displayed = new HashSet<WidgetItem>(capacity, ReferenceEqualityComparer.Instance);
+        foreach (WidgetItem renderedUnit in renderedItems)
         {
+            displayed.Add(renderedUnit);
             if (renderedUnit is not WidgetStackItem stack)
             {
                 continue;
@@ -747,6 +778,7 @@ public partial class WidgetViewModel
         }
 
         ResumeIconHydrationFromDormancy();
+        ScheduleClassification();
         if (_dispatcherQueue is null || _dispatcherQueue.HasThreadAccess)
         {
             EnsureProjectionAndRenderWindowSynchronizedForHydration();
@@ -759,7 +791,7 @@ public partial class WidgetViewModel
             return;
         }
 
-        foreach (WidgetItem item in ResolveIconHydrationItems(HydrationUniverseItems))
+        foreach (WidgetItem item in IconCandidates())
         {
             if (NeedsIconDelivery(item, _waitingIconCooldown))
             {
@@ -782,13 +814,13 @@ public partial class WidgetViewModel
 
     internal static bool NeedsIconDelivery(
         WidgetItem item, Dictionary<WidgetItem, long>? cooling, bool retryCooling = false) =>
-        (item.Icon is null || item.IsProvisionalIcon) &&
+        !item.PendingShortcutArtwork && (item.Icon is null || item.IsProvisionalIcon) &&
         !string.IsNullOrWhiteSpace(item.Path) &&
         (cooling?.ContainsKey(item) == true) == retryCooling;
 
     private IEnumerable<WidgetItem> PendingIcons(
         Dictionary<WidgetItem, long> cooling, bool retryCooling = false) =>
-        ResolveIconHydrationItems(HydrationUniverseItems)
+        IconCandidates()
             .Where(item => NeedsIconDelivery(item, cooling, retryCooling));
 
     private async Task HydrateIconsWithRetryAsync(
@@ -822,66 +854,90 @@ public partial class WidgetViewModel
             return;
         }
 
-        List<WidgetItem> items = await RunOnHydrationCollectionThreadAsync(() =>
-            PendingIcons(cooling, retryCooling)
-                .OrderByDescending(item => item.IsShortcut)
-                .ThenBy(item => item.SortOrder)
-                .ToList());
+        var items = await RunOnHydrationCollectionThreadAsync(() =>
+            PendingIcons(cooling, retryCooling).Distinct()
+                .OrderByDescending(item => _visibleIconItems.Contains(item))
+                .ThenBy(item => item.Icon is not null).ToArray());
+        if (items.Length == 0) return;
 
-        for (int start = 0; start < items.Count; start += IconHydrationBatchSize)
+        // Each type starts once for the viewport, independently of exact
+        // artwork. A document provider cannot hold up the initial type icon.
+        var hints = tryWarmIcons
+            ? await RunOnHydrationCollectionThreadAsync(() => StartTypePreviews(items, generation, cancellationToken))
+            : Task.CompletedTask;
+
+        int next = 0;
+        var pending = new List<Task<(WidgetItem Item, string ExpectedPath, IconRequestVersion Version,
+            IconHelper.ResolvedWidgetIconResult Result)>>(IconHydrationConcurrency);
+        while (next < items.Length || pending.Count != 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (generation != Volatile.Read(ref _itemHydrationGeneration))
-            {
-                return;
-            }
-
+            if (generation != Volatile.Read(ref _itemHydrationGeneration)) return;
             await WaitForCompactTransitionHydrationPauseAsync(generation, cancellationToken);
-            int batchStart = start;
-            var batch = await RunOnHydrationCollectionThreadAsync(() =>
+            await RunOnHydrationCollectionThreadAsync(() =>
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 int signature = ComputeCurrentIconRequestSignature();
-                var slice = items.Skip(batchStart).Take(IconHydrationBatchSize)
-                    .Where(item => Items.Contains(item) && NeedsIconDelivery(item, cooling, retryCooling))
-                    .ToArray();
-                // Earlier batches may have warmed an extension. Probe just
-                // this slice, not the entire projection for every eight items.
-                if (tryWarmIcons && batchStart > 0)
+                while (next < items.Length && pending.Count < IconHydrationConcurrency)
                 {
-                    foreach (var item in slice) TryApplyWarmIcon(item, signature);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var item = items[next++];
+                    if (!NeedsIconDelivery(item, cooling, retryCooling)) continue;
+                    if (tryWarmIcons && TryApplyWarmIcon(item, signature) && !item.IsProvisionalIcon) continue;
+                    pending.Add(ShellThumbnailProxy.WithDemand(
+                        !_visibleIconItems.Contains(item), cancellationToken,
+                        () => HydrateIconAsync(item, signature, cancellationToken)));
                 }
-                return slice.Where(item => item.Icon is null || item.IsProvisionalIcon)
-                    .Select(item => HydrateIconAsync(item, signature, cancellationToken))
-                    .ToList();
+                return true;
             });
-            if (batch.Count == 0) continue;
-
-            // Drain what is ready without allowing a ninth request to start.
-            // Await UI acknowledgement before the next retry inspects the model.
-            while (batch.Count > 0)
+            if (pending.Count == 0) break;
+            var ready = await TakeCompletedIconResultsAsync(pending, cancellationToken);
+            bool delivered;
+            do
             {
-                var ready = await TakeCompletedIconResultsAsync(batch, cancellationToken);
-                bool delivered;
-                do
+                await WaitForCompactTransitionHydrationPauseAsync(generation, cancellationToken);
+                if (_isDisposed || generation != Volatile.Read(ref _itemHydrationGeneration)) return;
+                delivered = await RunOnHydrationCollectionThreadAsync(() =>
                 {
-                    await WaitForCompactTransitionHydrationPauseAsync(generation, cancellationToken);
-                    if (_isDisposed || generation != Volatile.Read(ref _itemHydrationGeneration)) return;
-                    delivered = await RunOnHydrationCollectionThreadAsync(() =>
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        // A transition can start while this callback is queued.
-                        if (Volatile.Read(ref _compactTransitionHydrationPauseCount) > 0) return false;
-                        foreach (var (item, path, version, result) in ready)
-                            SetItemIconOnCurrentThread(item, result, path, version, generation, cooling);
-                        return true;
-                    });
-                } while (!delivered);
-            }
-
-            await Task.Yield();
-            cancellationToken.ThrowIfCancellationRequested();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (Volatile.Read(ref _compactTransitionHydrationPauseCount) > 0) return false;
+                    foreach (var (item, path, version, result) in ready)
+                        SetItemIconOnCurrentThread(item, result, path, version, generation, cooling);
+                    RecordVisibleDelivery();
+                    return true;
+                });
+            } while (!delivered);
+            // Refill freed slots now. No barrier on the slowest request.
+            if (ready.Count >= IconHydrationConcurrency) await Task.Yield();
         }
+        await hints;
+    }
+
+    private Task StartTypePreviews(WidgetItem[] items, int generation, CancellationToken token)
+    {
+        bool CanPreview(WidgetItem item) => item.Icon is null &&
+            (item.LastFailedIconVersion is not int failed || failed != FailedImageVersion(item));
+        var groups = items.Where(CanPreview)
+            .GroupBy(WidgetIconService.PreviewKey, StringComparer.OrdinalIgnoreCase);
+        return Task.WhenAll(groups.Select(async group =>
+        {
+            var candidates = group.Select(item => (item, path: item.Path)).ToArray();
+            var image = await WidgetIconService.Shared.GetTypeAsync(group.Key).WaitAsync(token);
+            if (image is null) return;
+            await WaitForCompactTransitionHydrationPauseAsync(generation, token);
+            await RunOnHydrationCollectionThreadAsync(() =>
+            {
+                if (_isDisposed || _isIconHydrationDormant || token.IsCancellationRequested) return false;
+                foreach (var (item, path) in candidates)
+                {
+                    if (!CanPreview(item) || !CanApplyHydrationResult(item, path, generation)) continue;
+                    item.IsSharedTypeIcon = true;
+                    item.IsProvisionalIcon = true;
+                    item.Icon = image;
+                }
+                RecordVisibleDelivery();
+                return true;
+            });
+        }));
     }
 
     private Task<T> RunOnHydrationCollectionThreadAsync<T>(Func<T> selector)
@@ -974,7 +1030,8 @@ public partial class WidgetViewModel
         CancellationToken cancellationToken)
     {
         string path = item.Path;
-        var version = IconRequestVersion.Capture(item, signature);
+        var version = IconRequestVersion.Capture(item,
+            IconHelper.ArtworkSignature(item, signature, _showImageFilesAsIcons, IconHelper.ShellArtworkRevision));
 
         try
         {
@@ -1004,7 +1061,7 @@ public partial class WidgetViewModel
         int generation,
         CancellationToken cancellationToken)
     {
-        var folders = ResolveFolderCountHydrationItems(HydrationUniverseItems)
+        var folders = IconCandidates().Distinct()
             .Where(item => item.IsFolder && !item.IsFolderItemCountLoaded)
             .ToList();
         int processed = 0;
@@ -1013,8 +1070,7 @@ public partial class WidgetViewModel
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (generation != Volatile.Read(ref _itemHydrationGeneration) ||
-                !Items.Contains(item) ||
-                !Directory.Exists(item.Path))
+                !Items.Contains(item))
             {
                 return;
             }
@@ -1023,7 +1079,7 @@ public partial class WidgetViewModel
             try
             {
                 int count = await _fileService
-                    .CountVisibleChildrenAsync(path)
+                    .CountVisibleChildrenAsync(path, cancellationToken)
                     .WaitAsync(cancellationToken);
                 SetFolderItemCount(item, count, path, generation);
             }
@@ -1049,14 +1105,6 @@ public partial class WidgetViewModel
         }
     }
 
-    private async Task HydrateShortcutTargetsThenShellKindsAsync(
-        int generation,
-        CancellationToken cancellationToken)
-    {
-        await HydrateShortcutTargetsAsync(generation, cancellationToken);
-        await HydrateShellKindsAsync(generation, cancellationToken);
-    }
-
     private async Task HydrateShortcutTargetsAsync(
         int generation,
         CancellationToken cancellationToken)
@@ -1064,8 +1112,9 @@ public partial class WidgetViewModel
         // Loaded flags keep this proportional: without them every
         // generation re-read the shell link of every shortcut in the
         // universe — the stack-projection scroll amplifier.
-        var shortcuts = ResolveShortcutHydrationItems(HydrationUniverseItems)
-            .Where(item => item.IsShortcut && !item.IsShortcutTargetLoaded)
+        var shortcuts = IconCandidates().Distinct()
+            .Where(item => item.IsShortcut && !item.PendingShortcutArtwork &&
+                !item.IsCloudUnhydrated && !item.IsShortcutTargetLoaded)
             .OrderBy(item => item.SortOrder)
             .ToList();
 
@@ -1084,54 +1133,16 @@ public partial class WidgetViewModel
                 .Select(async item =>
                 {
                     string expectedPath = item.Path;
+                    int revision = item.ShortcutArtworkRevision;
                     string targetPath = await _fileService
-                        .GetStoredShortcutTargetAsync(expectedPath)
+                        .GetStoredShortcutTargetAsync(expectedPath, forPreview: true)
                         .WaitAsync(cancellationToken);
-                    return (Item: item, ExpectedPath: expectedPath, TargetPath: targetPath);
+                    return (Item: item, ExpectedPath: expectedPath, TargetPath: targetPath, Revision: revision);
                 })
                 .ToArray();
             var results = await Task.WhenAll(batch);
 
             SetShortcutTarget(results, generation);
-
-            await Task.Yield();
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-    }
-
-    private async Task HydrateShellKindsAsync(
-        int generation,
-        CancellationToken cancellationToken)
-    {
-        var items = ResolveShellKindHydrationItems(HydrationUniverseItems)
-            .Where(item => !item.IsShellKindLoaded)
-            .OrderBy(item => item.SortOrder)
-            .ToList();
-
-        for (int start = 0; start < items.Count; start += ShellKindHydrationBatchSize)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (generation != Volatile.Read(ref _itemHydrationGeneration))
-            {
-                return;
-            }
-
-            var batch = items
-                .Skip(start)
-                .Take(ShellKindHydrationBatchSize)
-                .Where(item => Items.Contains(item) && !string.IsNullOrWhiteSpace(item.Path))
-                .Select(async item =>
-                {
-                    string expectedPath = item.Path;
-                    string kind = await _fileService
-                        .GetShellKindAsync(item)
-                        .WaitAsync(cancellationToken);
-                    return (Item: item, ExpectedPath: expectedPath, Kind: kind);
-                })
-                .ToArray();
-            var results = await Task.WhenAll(batch);
-
-            ApplyShellKindsBatch(results, generation);
 
             await Task.Yield();
             cancellationToken.ThrowIfCancellationRequested();
@@ -1146,10 +1157,15 @@ public partial class WidgetViewModel
         int generation,
         Dictionary<WidgetItem, long> cooling)
     {
-        if (_isDisposed || _isIconHydrationDormant ||
+        if (_isDisposed || _isIconHydrationDormant || !_recentIconItems.Contains(item) ||
             !CanApplyHydrationResult(item, expectedPath, generation)) return;
-        if (TryApplyIconResult(item, result, version, ComputeCurrentIconRequestSignature(), cooling))
+        int signature = IconHelper.ArtworkSignature(item, ComputeCurrentIconRequestSignature(),
+            _showImageFilesAsIcons, IconHelper.ShellArtworkRevision);
+        if (TryApplyIconResult(item, result, version, signature, cooling))
+        {
+            WidgetIconService.Shared.Remember(item, version.Signature);
             IconDeliveryDiagnostics.RecordWidget(item.Icon is not null, item.IsProvisionalIcon);
+        }
     }
 
     internal static bool TryApplyIconResult(
@@ -1170,6 +1186,7 @@ public partial class WidgetViewModel
         }
 
         item.Icon = result.Icon;
+        item.IconResourcePath = result.ResourcePath;
         item.IsSharedTypeIcon = result.IsSharedTypeIcon;
         item.IsProvisionalIcon = result.Retryable;
         if (!result.Retryable)
@@ -1205,7 +1222,7 @@ public partial class WidgetViewModel
     }
 
     private void SetShortcutTarget(
-        (WidgetItem Item, string ExpectedPath, string TargetPath)[] results,
+        (WidgetItem Item, string ExpectedPath, string TargetPath, int Revision)[] results,
         int generation)
     {
         if (results.Length == 0)
@@ -1215,13 +1232,23 @@ public partial class WidgetViewModel
 
         void Apply()
         {
-            foreach (var (item, expectedPath, targetPath) in results)
+            foreach (var (item, expectedPath, targetPath, revision) in results)
             {
-                if (!CanApplyHydrationResult(item, expectedPath, generation))
+                if (revision != item.ShortcutArtworkRevision ||
+                    !CanApplyHydrationResult(item, expectedPath, generation))
                 {
                     continue;
                 }
 
+                if (item.TargetPath != targetPath && !string.IsNullOrWhiteSpace(targetPath))
+                {
+                    item.IsShellKindLoaded = false;
+                    if (UsesKindClassification)
+                    {
+                        _kindTargetChanges.Add(item);
+                        ScheduleClassification();
+                    }
+                }
                 item.TargetPath = targetPath;
                 if (!string.IsNullOrEmpty(targetPath))
                 {
@@ -1277,50 +1304,6 @@ public partial class WidgetViewModel
             // Preserve the previous value and deliberately keep the loaded
             // flag false so the next hydration generation retries it.
             item.IsFolderItemCountLoaded = false;
-        }
-
-        if (_dispatcherQueue is null || _dispatcherQueue.HasThreadAccess)
-        {
-            Apply();
-        }
-        else
-        {
-            _dispatcherQueue.TryEnqueue(Apply);
-        }
-    }
-
-    private void ApplyShellKindsBatch(
-        (WidgetItem Item, string ExpectedPath, string Kind)[] results,
-        int generation)
-    {
-        if (results.Length == 0)
-        {
-            return;
-        }
-
-        void Apply()
-        {
-            bool anyCategoryMayChange = false;
-            foreach (var (item, expectedPath, kind) in results)
-            {
-                if (!CanApplyHydrationResult(item, expectedPath, generation))
-                {
-                    continue;
-                }
-
-                bool categoryMayChange = !string.Equals(
-                    item.ShellKind,
-                    kind,
-                    StringComparison.OrdinalIgnoreCase);
-                item.ShellKind = kind;
-                item.IsShellKindLoaded = true;
-                anyCategoryMayChange |= categoryMayChange;
-            }
-
-            if (anyCategoryMayChange && FileStackGroupBy == SettingsService.FileStackGroupByKind)
-            {
-                QueueStackDisplayRebuild();
-            }
         }
 
         if (_dispatcherQueue is null || _dispatcherQueue.HasThreadAccess)

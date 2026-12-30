@@ -32,7 +32,7 @@ using ToolkitControls = CommunityToolkit.WinUI.Controls;
 
 namespace DeskBox.Controls.Studio;
 
-internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
+internal sealed class StudioCommitAndWorkspaceCoordinator
 {
     private readonly CustomWidgetStudioWindow _shell;
     private LocalizationService _loc => _shell.Localization;
@@ -45,11 +45,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
     {
         _shell = shell;
     }
-    private readonly object _codeToolWatcherLock = new();
     private string? _lastSelfCopiedText;
-    private FileSystemWatcher? _codeToolWatcher;
-    private CancellationTokenSource? _codeToolDebounceCts;
-    private bool _codeToolWatcherIsLiveWorkspace;
     private int _rootDragEpoch;
     private bool? _cachedRootDragHasPackage;
     private Task<bool>? _pendingRootPackageProbeTask;
@@ -419,35 +415,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
         }
     }
 
-    private const string DraftSkeletonManifestJson = """
-        {
-          "schemaVersion": 1,
-          "id": "custom.draft",
-          "name": "Draft Widget",
-          "version": "1.0.0",
-          "author": "DeskBox",
-          "description": "External Agent draft workspace",
-          "icon": "sparkles",
-          "origin": "agent",
-          "defaultSize": { "width": 320, "height": 260 },
-          "state": {},
-          "collections": {},
-          "root": "main",
-          "elements": {
-            "main": {
-              "type": "Stack",
-              "spacing": 8,
-              "children": ["ready_text"]
-            },
-            "ready_text": {
-              "type": "Text",
-              "text": "Ready for external Agent preview.",
-              "style": "bodyStrong"
-            }
-          }
-        }
-        """;
-
     internal async Task CopyAgentKickoffPromptAsync(string? idea)
     {
         string trimmed = idea?.Trim() ?? string.Empty;
@@ -492,7 +459,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
     {
         _shell.Generation.CancelGeneration();
         _shell.Generation.StopWaitingElapsedTimer();
-        DisposeCodeToolWatcher();
 
         string fullPrompt = CustomWidgetAgentConnectorService.BuildStudioAgentMcpPrompt(
             userIdea: prompt,
@@ -633,7 +599,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
             _session.UncommittedEditCount = 0;
             _session.Committed = true;
-            DisposeCodeToolWatcher();
             _ = FinalizeExternalAgentCommitAndCloseAsync(widgetId, manifestJson, wasEdit: !wasCreate);
             return;
         }
@@ -700,7 +665,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         _session.UncommittedEditCount = 0;
         _session.Committed = true;
-        DisposeCodeToolWatcher();
         _ = FinalizeExternalAgentCommitAndCloseAsync(widgetId, manifestJson, wasEdit: !wasCreateMode);
     }
 
@@ -811,417 +775,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         _shell.AllowClose = true;
         _shell.Close();
-    }
-
-    internal async Task OpenInCodeToolAsync(string? idea)
-    {
-        bool useLiveWidgetWorkspace = _session.IsEditMode &&
-                                      !string.IsNullOrWhiteSpace(_session.TargetWidgetId) &&
-                                      !_session.HasUnsavedWork;
-        string workspace = useLiveWidgetWorkspace
-            ? CustomWidgetDataStore.ForWidget(_session.TargetWidgetId!).WidgetDirectory
-            : _sessionStore.GetCreateDraftDirectory();
-        string seedJson = !string.IsNullOrWhiteSpace(_session.CurrentManifestJson)
-            ? _session.CurrentManifestJson!
-            : DraftSkeletonManifestJson;
-
-        try
-        {
-            Directory.CreateDirectory(workspace);
-            string manifestPath = Path.Combine(workspace, "manifest.json");
-            if (!useLiveWidgetWorkspace)
-            {
-                _session.TouchDraftWriteTick();
-                CustomWidgetStorageFileOps.ReplaceTextFileAtomically(manifestPath, seedJson);
-
-                string logicPath = Path.Combine(workspace, CustomWidgetDataStore.LogicScriptFileName);
-                if (!string.IsNullOrWhiteSpace(_session.CurrentLogicJs))
-                {
-                    CustomWidgetStorageFileOps.ReplaceTextFileAtomically(logicPath, _session.CurrentLogicJs!);
-                }
-                else
-                {
-                    CustomWidgetStorageFileOps.DeleteFileIfExists(logicPath);
-                }
-
-                string localesDir = Path.Combine(workspace, CustomWidgetDataStore.LocalesDirectoryName);
-                if (_session.CurrentLocales is { HasAnyLocale: true } draftLocales)
-                {
-                    draftLocales.WriteToDirectoryAtomically(localesDir);
-                }
-                else if (Directory.Exists(localesDir))
-                {
-                    CustomWidgetStorageFileOps.DeleteDirectoryRecursive(localesDir);
-                }
-                _session.TouchDraftWriteTick();
-            }
-
-            await SyncWorkspaceBriefAsync(workspace);
-            await CustomWidgetTemplates.EnsureAgentWorkspacePreparedAsync(
-                workspace,
-                _session.IsEditMode ? _session.TargetWidgetId : null,
-                idea);
-            _shell.SetClipboardText(CustomWidgetTemplates.BuildLocalAgentPrompt(
-                idea ?? string.Empty,
-                Path.Combine(workspace, "SKILL.md"),
-                manifestPath,
-                workspace,
-                _session.SelectedEmoji,
-                _loc.CurrentCultureName,
-                _session.ResolveEffectivePinnedCapabilitiesForPrompt(idea)));
-            CustomWidgetAgentConnectorService.TryOpenWorkspaceInEditor(workspace, _prefs.PreferredCodeEditor);
-            StartCodeToolWatcher(workspace, useLiveWidgetWorkspace);
-            _shell.ShowPageMessage(InfoBarSeverity.Informational, string.Empty, _loc.T("CustomWidget.Workshop.CodeTool.Hint"), null);
-        }
-        catch (Exception ex)
-        {
-            _shell.ShowFailureMessage(
-                "CustomWidget.Workshop.Failure.OpenToolTitle",
-                "CustomWidget.Workshop.Failure.OpenToolBody",
-                ex);
-        }
-    }
-
-    private async Task SyncWorkspaceBriefAsync(string workspaceDirectory)
-    {
-        if (string.IsNullOrWhiteSpace(_session.BriefMarkdown))
-        {
-            return;
-        }
-
-        string briefPath = Path.Combine(workspaceDirectory, CustomWidgetStudioSessionStore.BriefFileName);
-        await File.WriteAllTextAsync(briefPath, _session.BriefMarkdown.Trim() + Environment.NewLine, Encoding.UTF8);
-    }
-
-    private void StartCodeToolWatcher(string workspace, bool isLiveWidgetWorkspace)
-    {
-        DisposeCodeToolWatcher();
-        _codeToolWatcherIsLiveWorkspace = isLiveWidgetWorkspace;
-        try
-        {
-            var watcher = new FileSystemWatcher(workspace)
-            {
-                IncludeSubdirectories = true,
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime
-            };
-            static bool IsWatchedWorkspaceFile(string? name)
-            {
-                if (string.IsNullOrWhiteSpace(name))
-                {
-                    return false;
-                }
-
-                if (string.Equals(name, "manifest.json", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, CustomWidgetDataStore.LogicScriptFileName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, CustomWidgetStudioSessionStore.BriefFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-
-                string normalized = name.Replace('\\', '/');
-                return normalized.StartsWith("locales/", StringComparison.OrdinalIgnoreCase) &&
-                       normalized.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
-                       !normalized.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
-            }
-
-            watcher.Changed += (_, e) =>
-            {
-                if (IsWatchedWorkspaceFile(e.Name)) ScheduleCodeToolReload(workspace);
-            };
-            watcher.Created += (_, e) =>
-            {
-                if (IsWatchedWorkspaceFile(e.Name)) ScheduleCodeToolReload(workspace);
-            };
-            watcher.Deleted += (_, e) =>
-            {
-                if (IsWatchedWorkspaceFile(e.Name)) ScheduleCodeToolReload(workspace);
-            };
-            watcher.Renamed += (_, e) =>
-            {
-                if (IsWatchedWorkspaceFile(e.Name) || IsWatchedWorkspaceFile(e.OldName))
-                {
-                    ScheduleCodeToolReload(workspace);
-                }
-            };
-            watcher.EnableRaisingEvents = true;
-            _codeToolWatcher = watcher;
-        }
-        catch (Exception ex)
-        {
-            _hostBridge.Log($"[CustomWidgetStudio] Code tool watcher failed: {ex.Message}");
-        }
-    }
-
-    private void ScheduleCodeToolReload(string workspace)
-    {
-        long elapsed = _session.ElapsedSinceLastDraftWriteMs();
-        if (elapsed is >= 0 and < 450)
-        {
-            return;
-        }
-
-        CancellationTokenSource cts;
-        lock (_codeToolWatcherLock)
-        {
-            _codeToolDebounceCts?.Cancel();
-            _codeToolDebounceCts?.Dispose();
-            cts = new CancellationTokenSource();
-            _codeToolDebounceCts = cts;
-        }
-
-        CancellationToken token = cts.Token;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(220, token);
-                string manifestPath = Path.Combine(workspace, "manifest.json");
-                if (!File.Exists(manifestPath))
-                {
-                    return;
-                }
-
-                string text = await File.ReadAllTextAsync(manifestPath, Encoding.UTF8, token);
-                string logicPath = Path.Combine(workspace, CustomWidgetDataStore.LogicScriptFileName);
-                string? diskLogicJs = File.Exists(logicPath)
-                    ? await File.ReadAllTextAsync(logicPath, Encoding.UTF8, token)
-                    : null;
-                if (string.IsNullOrWhiteSpace(diskLogicJs))
-                {
-                    diskLogicJs = null;
-                }
-
-                string localesDir = Path.Combine(workspace, CustomWidgetDataStore.LocalesDirectoryName);
-                CustomWidgetLocaleCatalog loadedCatalog = CustomWidgetLocaleCatalog.LoadFromDirectory(localesDir);
-                CustomWidgetLocaleCatalog? diskLocales = loadedCatalog.HasAnyLocale ? loadedCatalog : null;
-
-                string briefPath = Path.Combine(workspace, CustomWidgetStudioSessionStore.BriefFileName);
-                string? diskBrief = File.Exists(briefPath)
-                    ? await File.ReadAllTextAsync(briefPath, Encoding.UTF8, token)
-                    : null;
-                if (string.IsNullOrWhiteSpace(text))
-                {
-                    return;
-                }
-
-                _shell.DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (!_shell.IsClosed && !token.IsCancellationRequested)
-                    {
-                        if (!string.IsNullOrWhiteSpace(diskBrief))
-                        {
-                            _session.BriefMarkdown = diskBrief!.Trim();
-                        }
-
-                        bool bundleChanged =
-                            !string.Equals(text, _session.CurrentManifestJson, StringComparison.Ordinal) ||
-                            !string.Equals(diskLogicJs ?? string.Empty, _session.CurrentLogicJs ?? string.Empty, StringComparison.Ordinal) ||
-                            !string.Equals(
-                                diskLocales?.ComputeSha256() ?? string.Empty,
-                                _session.CurrentLocales?.ComputeSha256() ?? string.Empty,
-                                StringComparison.Ordinal);
-                        if (bundleChanged)
-                        {
-                            // 真实格子目录：先判断是不是手改了官方未定制格子，是就把磁盘上的清单补上 isCustomized，
-                            // 会话用补盖后的文本，和磁盘保持一致。
-                            string sessionManifestJson = _codeToolWatcherIsLiveWorkspace
-                                ? MarkHandEditedOfficialWorkspaceCustomized(manifestPath, text, diskLogicJs, diskLocales)
-                                : text;
-
-                            if (_session.Page != StudioPage.Waiting)
-                            {
-                                _session.PageBeforeWaiting = _session.Page;
-                            }
-
-                            _shell.Generation.HandleManifestCandidate(
-                                sessionManifestJson,
-                                null,
-                                _loc.T("CustomWidget.Workshop.History.CodeTool"),
-                                source: "external",
-                                fencedLogicJs: diskLogicJs,
-                                externalLocales: diskLocales,
-                                hasExplicitExternalFiles: true);
-                        }
-                    }
-                });
-            }
-            catch
-            {
-            }
-        }, token);
-    }
-
-    /// <summary>
-    /// 为「被手工 / Agent 改过的官方未定制格子」生成补了 <c>isCustomized: true</c> 的清单文本。
-    /// 真实格子目录里的直接存盘是产品支持的本地编辑方式（AGENTS.md 明说会刷新桌面实例），
-    /// 但 <c>CustomWidgetDataStore.ReadOrCreateManifestJsonAsync</c> 只凭 <c>origin=official</c> 且
-    /// <c>isCustomized</c> 不为 true 就判定可以自动升级，下一次内置模板升级或官方 OTA 会无备份地
-    /// 替换 manifest / locales / logic.js。
-    /// 只认语义上的改动（清单内容、脚本、语言包任一变化）；纯格式化、只动盖章字段、或者内容正好是
-    /// <paramref name="knownOfficialReleases"/> 里的某个官方发布版本（那是宿主自己做的升级）都不触发。
-    /// </summary>
-    /// <returns>补盖后的清单文本；不需要（已标记、不是官方未定制、内容没变、是官方发布版本、清单无法解析）时返回 null。</returns>
-    internal static string? BuildCustomizedStampForHandEditedOfficialWorkspace(
-        string? diskManifestJson,
-        string? diskLogicJs,
-        CustomWidgetLocaleCatalog? diskLocales,
-        string? sessionManifestJson,
-        string? sessionLogicJs,
-        CustomWidgetLocaleCatalog? sessionLocales,
-        IReadOnlyList<CustomWidgetTemplateBundle>? knownOfficialReleases = null)
-    {
-        if (string.IsNullOrWhiteSpace(diskManifestJson) ||
-            !CustomWidgetManifestMetadataStamper.ShouldAllowAutomaticOfficialUpgrade(diskManifestJson))
-        {
-            return null;
-        }
-
-        string? diskSha = ComputeExternalUpsertBundleSha(diskManifestJson, diskLogicJs, diskLocales);
-        string? sessionSha = ComputeExternalUpsertBundleSha(sessionManifestJson, sessionLogicJs, sessionLocales);
-        if (string.IsNullOrEmpty(diskSha) || string.IsNullOrEmpty(sessionSha) ||
-            string.Equals(diskSha, sessionSha, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        if (knownOfficialReleases is { Count: > 0 })
-        {
-            foreach (CustomWidgetTemplateBundle release in knownOfficialReleases)
-            {
-                if (string.Equals(
-                        diskSha,
-                        ComputeExternalUpsertBundleSha(release.ManifestJson, release.LogicJs, release.Locales),
-                        StringComparison.Ordinal))
-                {
-                    return null;
-                }
-            }
-        }
-
-        return CustomWidgetManifestMetadataStamper.StampProvenance(
-            diskManifestJson,
-            origin: CustomWidgetOriginKinds.Official,
-            isCustomized: true);
-    }
-
-    /// <summary>
-    /// 宿主可能写进真实格子目录的官方发布版本，写法和 <c>ReadOrCreateManifestJsonAsync</c> 的升级器保持一致：
-    /// 当前内置模板，以及官方 OTA（套用当前文化的默认值）。识别出来是为了不把宿主自己的升级误判成手改。
-    /// </summary>
-    private static List<CustomWidgetTemplateBundle> ResolveKnownOfficialReleases(string diskManifestJson)
-    {
-        var releases = new List<CustomWidgetTemplateBundle>(2);
-        try
-        {
-            using JsonDocument doc = JsonDocument.Parse(
-                diskManifestJson,
-                new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("id", out JsonElement idEl) &&
-                idEl.ValueKind == JsonValueKind.String &&
-                !string.IsNullOrWhiteSpace(idEl.GetString()))
-            {
-                string rawId = idEl.GetString()!;
-                string? builtInId = CustomWidgetTemplates.TryNormalizeKnownTemplateId(rawId);
-                if (!string.IsNullOrWhiteSpace(builtInId))
-                {
-                    releases.Add(CustomWidgetTemplates.GetTemplateBundle(builtInId));
-                }
-
-                if (CustomWidgetRemoteCatalogService.Shared.TryGetRemoteTemplateBundle(rawId, out CustomWidgetTemplateBundle? remote) &&
-                    remote is not null &&
-                    !string.IsNullOrWhiteSpace(remote.ManifestJson))
-                {
-                    releases.Add(remote with
-                    {
-                        ManifestJson = CustomWidgetTemplates.ApplyCultureSpecificOfficialTemplateDefaults(remote.Id, remote.ManifestJson)
-                    });
-                }
-            }
-        }
-        catch
-        {
-            // 识别不出来就按「没有已知官方版本」处理；最坏情况只是多盖一次 isCustomized。
-        }
-
-        return releases;
-    }
-
-    /// <summary>
-    /// 真实格子目录（不是创建草稿目录）里检测到外部改动后调用。返回应当灌进会话的清单文本
-    /// （补盖成功时是盖过的文本，否则就是读到的原文）。写回前后各打一次草稿写标记，
-    /// 让这次写回触发的文件监视事件被 450ms 抑制窗口吞掉，不会再排队一次重载。
-    /// </summary>
-    private string MarkHandEditedOfficialWorkspaceCustomized(
-        string manifestPath,
-        string diskManifestJson,
-        string? diskLogicJs,
-        CustomWidgetLocaleCatalog? diskLocales)
-    {
-        try
-        {
-            string? stamped = BuildCustomizedStampForHandEditedOfficialWorkspace(
-                diskManifestJson,
-                diskLogicJs,
-                diskLocales,
-                _session.CurrentManifestJson,
-                _session.CurrentLogicJs,
-                _session.CurrentLocales,
-                ResolveKnownOfficialReleases(diskManifestJson));
-            if (stamped is null)
-            {
-                return diskManifestJson;
-            }
-
-            // 读到写之间外部工具可能又存了一次：文件已经不是刚才读到的内容就不动它，
-            // 那次保存会再触发一次重载和补盖，绝不能用手里的旧内容盖掉用户更新的存盘。
-            if (!string.Equals(File.ReadAllText(manifestPath, Encoding.UTF8), diskManifestJson, StringComparison.Ordinal))
-            {
-                return diskManifestJson;
-            }
-
-            _session.TouchDraftWriteTick();
-            CustomWidgetStorageFileOps.ReplaceTextFileAtomically(manifestPath, stamped);
-            _session.TouchDraftWriteTick();
-            return stamped;
-        }
-        catch (Exception ex)
-        {
-            _hostBridge.Log($"[CustomWidgetStudio] Mark hand-edited official workspace customized failed: {ex.Message}");
-            return diskManifestJson;
-        }
-    }
-
-    internal void DisposeCodeToolWatcher()
-    {
-        _codeToolWatcherIsLiveWorkspace = false;
-        lock (_codeToolWatcherLock)
-        {
-            try
-            {
-                _codeToolDebounceCts?.Cancel();
-                _codeToolDebounceCts?.Dispose();
-            }
-            catch
-            {
-            }
-
-            _codeToolDebounceCts = null;
-        }
-
-        if (_codeToolWatcher is not null)
-        {
-            try
-            {
-                _codeToolWatcher.EnableRaisingEvents = false;
-                _codeToolWatcher.Dispose();
-            }
-            catch
-            {
-            }
-
-            _codeToolWatcher = null;
-        }
     }
 
     internal static bool ShouldRevealOnEditCommit(bool wasParkedOrHidden, bool locateOnDesktopAfterCommit) =>
@@ -1622,7 +1175,6 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
             _session.PendingAgentStageId = null;
             _session.PendingAgentStageManifest = null;
             _session.UncommittedEditCount = 0;
-            DisposeCodeToolWatcher();
 
             string stageSuccessKey = wasEdit ? "CustomWidget.Workshop.Saved.Title" : "CustomWidget.Workshop.Placed.Title";
             if (_session.Page == StudioPage.Preview)
@@ -2164,10 +1716,5 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
         catch
         {
         }
-    }
-
-    public void Dispose()
-    {
-        DisposeCodeToolWatcher();
     }
 }

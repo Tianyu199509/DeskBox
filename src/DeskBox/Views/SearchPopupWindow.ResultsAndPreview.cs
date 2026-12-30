@@ -33,13 +33,116 @@ public sealed partial class SearchPopupWindow
     private bool _suppressMultiSelectSync;
     private int _selectionAnchorIndex = -1;
 
+    private sealed record ResultClick(uint PointerId, SearchResultRowControl Row, SearchResultItem Item, Point Start);
+    private ResultClick? _resultClick;
+    private string? _lastActivationKey;
+    private long _lastActivationTime;
+
+    private bool SingleClickEnabled => _settingsService.Settings.Search.SearchOpenOnSingleClick;
+
+    private static bool IsModifiedClick() =>
+        Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Control) ||
+        Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Shift) ||
+        Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
+
+    private string? ReadCommandInput() =>
+        IsPopupVisible && !_isWindowClosed && !IsQuickCreating && !_searchComposition.Holding &&
+        !ImeCompositionGuard.IsActivelyComposing(SearchTextBox) ? GetEffectivePopupQuery() : null;
+
+    private bool CanActivateResult(SearchResultItem item) => _viewModel.CanUseResult(item);
+
+    private long _resultInputRevision;
+    private MenuFlyout? _activeResultMenu;
+
+    private bool IsCurrentResultInput(long revision) =>
+        revision == _resultInputRevision && _viewModel.CanUseResults;
+
+    // Invalidate requests on the input event itself. Query changes are
+    // debounced and a user can edit back to the same text before dispatch.
+    private void InvalidateResultActions()
+    {
+        _resultInputRevision++;
+        _fileRequests.Invalidate();
+        _resultClick = null;
+        _pendingCtrlToggleOffOnRelease = null;
+        DisarmDragOutCandidate();
+        if (_isRubberBanding) EndRubberBand();
+        _activeResultMenu?.Hide();
+        if (_commandPalette.IsOpen) CmdBarActionsFlyout.Hide();
+        RefreshResultActions();
+    }
+
+    private void RefreshResultActions()
+    {
+        if (IsQuickCreating || CmdBarPrimaryButton is null || CmdBarSecondaryButton is null) return;
+        bool available = _viewModel.CanUseResults;
+        CmdBarPrimaryButton.IsEnabled = CmdBarSecondaryButton.IsEnabled =
+            available && _viewModel.SelectedItem is not null;
+        CmdBarPrimaryButton.Opacity = CmdBarSecondaryButton.Opacity = available ? 1 : 0.42;
+        SelectionActionBar.IsHitTestVisible = available;
+    }
+
+
+    private void OpenClickedResult(SearchResultItem item)
+    {
+        if (!SingleClickEnabled || !CanActivateResult(item) ||
+            IsAnyPopupFlyoutOpen || _dragOutInProgress || _isExternalFileDragActive || _isRubberBanding ||
+            _multiSelectedItems.Count != 0 || IsModifiedClick() ||
+            !ReferenceEquals(_viewModel.SelectedItem, item))
+            return;
+
+        long now = Environment.TickCount64;
+        string key = SearchResultRanker.GetIdentityKey(item);
+        if (SearchResultSelectionPolicy.IsRepeatedActivation(
+                _lastActivationKey, key, now - _lastActivationTime, Win32Helper.GetDoubleClickTime()))
+            return;
+        _lastActivationKey = key;
+        _lastActivationTime = now;
+        _viewModel.ExecuteItem(item);
+    }
+
+    // Touch and pen rely on the platform's tap recognizer so scrolling
+    // or a long press cannot open the item beneath the contact.
+    private void ResultsPanel_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (!SingleClickEnabled || e.PointerDeviceType is not (PointerDeviceType.Touch or PointerDeviceType.Pen)) return;
+        if (FindItemRow(e.OriginalSource as DependencyObject)?.Item is { } item)
+        {
+            e.Handled = true;
+            OpenClickedResult(item);
+        }
+    }
+
+    private SearchResultItem? FinishResultClick(PointerRoutedEventArgs e)
+    {
+        var click = _resultClick;
+        _resultClick = null;
+        if (click is null || click.PointerId != e.Pointer.PointerId ||
+            !ReferenceEquals(click.Row.Item, click.Item) || !click.Row.IsLoaded) return null;
+
+        var point = e.GetCurrentPoint(ResultsPanel);
+        // Files capture the pointer on the panel. Hit-test the original
+        // row even when the routed release source is the scroll viewer.
+        if (point.Properties.IsLeftButtonPressed || point.Properties.IsRightButtonPressed ||
+            point.Properties.IsMiddleButtonPressed ||
+            !SearchResultSelectionPolicy.IsClickDistance(
+                point.Position.X - click.Start.X, point.Position.Y - click.Start.Y) ||
+            !new Rect(0, 0, ResultsPanel.ActualWidth, ResultsPanel.ActualHeight).Contains(point.Position) ||
+            !new Rect(0, 0, click.Row.ActualWidth, click.Row.ActualHeight)
+                .Contains(e.GetCurrentPoint(click.Row).Position)) return null;
+        return click.Item;
+    }
+
     private void ResultsPanel_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        _resultClick = null;
         _fileRequests.Invalidate();
         var point = e.GetCurrentPoint(ResultsPanel);
+        if (!_viewModel.CanUseResults) return;
         var source = e.OriginalSource as DependencyObject;
         var row = FindItemRow(source);
         var item = ResolveResultItem(source);
+        if (item is not null && !CanActivateResult(item)) return;
         _suppressNextSearchRightTap = false;
 
         bool isCtrlPressed = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Control);
@@ -144,6 +247,15 @@ public sealed partial class SearchPopupWindow
             return;
         }
 
+        if (item is not null && row is not null &&
+            point.PointerDeviceType is PointerDeviceType.Mouse or PointerDeviceType.Touchpad &&
+            SearchResultSelectionPolicy.CanArmSingleClick(SingleClickEnabled,
+                isLeft && !point.Properties.IsRightButtonPressed && !point.Properties.IsMiddleButtonPressed,
+                modifierHandledSelection || IsModifiedClick(), preserveSelectionForDrag) && CanActivateResult(item))
+        {
+            _resultClick = new(e.Pointer.PointerId, row, item, point.Position);
+        }
+
         // Allow dragging file/folder results from anywhere on the row
         // (excluding inline quick-action buttons), only from a physical-button
         // pointer: touch/pen contact reports IsLeftButtonPressed too but has
@@ -165,6 +277,7 @@ public sealed partial class SearchPopupWindow
                 item,
                 row,
                 pressedPoint.Position,
+                _resultInputRevision,
                 IsRightButtonDrag: isRight);
         }
         else
@@ -199,6 +312,15 @@ public sealed partial class SearchPopupWindow
 
     private void ResultsPanel_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (_resultClick is { } click)
+        {
+            var pointer = e.GetCurrentPoint(ResultsPanel);
+            if (click.PointerId != e.Pointer.PointerId || !pointer.Properties.IsLeftButtonPressed ||
+                !SearchResultSelectionPolicy.IsClickDistance(
+                    pointer.Position.X - click.Start.X, pointer.Position.Y - click.Start.Y))
+                _resultClick = null;
+        }
+
         // Update rubber-band selection if active.
         if (_isRubberBanding)
         {
@@ -223,7 +345,8 @@ public sealed partial class SearchPopupWindow
             distanceUnits: Math.Sqrt(
                 Math.Pow(current.Position.X - candidate.StartPoint.X, 2) +
                 Math.Pow(current.Position.Y - candidate.StartPoint.Y, 2)));
-        if (decision == SearchResultSelectionPolicy.DragOutMoveDecision.Disarm)
+        if (decision == SearchResultSelectionPolicy.DragOutMoveDecision.Disarm ||
+            !IsCurrentDragSource(candidate))
         {
             DisarmDragOutCandidate();
             return;
@@ -282,10 +405,9 @@ public sealed partial class SearchPopupWindow
             return;
         }
 
-        // A normal click selects the row in ResultsPanel_PointerPressed. Opening is
-        // intentionally reserved for DoubleTapped or Enter, matching Explorer and
-        // Everything and preventing the first click of a double-click from hiding
-        // the popup before the second click arrives.
+        // Confirm the release before releasing our own drag capture, which
+        // also raises PointerCaptureLost. Opening is always the final step.
+        var clicked = FinishResultClick(e);
         if (_pendingCtrlToggleOffOnRelease is { } pendingToggleOff && !_dragOutInProgress)
         {
             _pendingCtrlToggleOffOnRelease = null;
@@ -297,12 +419,19 @@ public sealed partial class SearchPopupWindow
         }
 
         DisarmDragOutCandidate(e);
+        if (clicked is not null) OpenClickedResult(clicked);
     }
 
     private void ResultsPanel_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
+        if (SingleClickEnabled)
+        {
+            e.Handled = true;
+            return;
+        }
+
         var item = ResolveResultItem(e.OriginalSource as DependencyObject);
-        if (item is null)
+        if (item is null || !CanActivateResult(item))
         {
             return;
         }
@@ -360,6 +489,7 @@ public sealed partial class SearchPopupWindow
                 UpdateScopePrefixBadge(SearchTextBox.Text);
                 break;
 
+            case nameof(SearchPopupViewModel.ResultPins):
             case nameof(SearchPopupViewModel.EffectiveHighlightQuery):
                 RefreshPreparedResultRows();
                 break;
@@ -582,6 +712,9 @@ public sealed partial class SearchPopupWindow
         ResultsPanel.ChangeView(null, scrollTarget, null, disableAnimation: true);
     }
 
+    private SearchResultMetrics ResultMetrics =>
+        SearchResultMetrics.For(_settingsService.Settings.Search.SearchResultDensity);
+
     private double GetMeasuredResultRowHeight()
     {
         if (_measuredResultRowHeight is { } cached && cached > 0)
@@ -602,7 +735,7 @@ public sealed partial class SearchPopupWindow
             }
         }
 
-        return 48; // Fallback estimate
+        return ResultMetrics.Stride;
     }
 
     /// <summary>
@@ -628,6 +761,7 @@ public sealed partial class SearchPopupWindow
 
         row.DataContext = preparedItem;
         row.PrepareItem(preparedItem);
+        row.ApplyDensity(ResultMetrics);
         RefreshRecentUse(row);
         row.ConfigureRowPresentation(_viewModel.EffectiveHighlightQuery);
 
@@ -677,6 +811,7 @@ public sealed partial class SearchPopupWindow
             _selectedRow = null;
         }
 
+        if (ReferenceEquals(_resultClick?.Row, row)) _resultClick = null;
         if (_dragOutCandidate is { } dragCandidate &&
             ReferenceEquals(dragCandidate.Row, row))
         {
@@ -689,6 +824,35 @@ public sealed partial class SearchPopupWindow
         row.PrepareItem(null);
         row.RefreshIconVisuals();
         row.DataContext = null;
+    }
+
+    // Reuse the current query and selection. Off-screen rows validate their
+    // own revision on preparation, without starting a new index or stats scan.
+    internal async Task RefreshShellArtworkAsync()
+    {
+        if (_isWindowClosed || !IsPopupVisible) return;
+        if (!_viewModel.IsQueryActive)
+        {
+            await _viewModel.RefreshRecommendationArtworkAsync();
+            return;
+        }
+
+        var pending = new List<Task>();
+        int count = VisualTreeHelper.GetChildrenCount(ResultsRepeater);
+        for (int i = 0; i < count; i++)
+        {
+            if (VisualTreeHelper.GetChild(ResultsRepeater, i) is SearchResultRowControl row &&
+                row.Item is { NeedsIcon: true } item && FileMetaService.CanEnrich(item))
+                pending.Add(RefreshAsync(row, item));
+        }
+        await Task.WhenAll(pending);
+        if (!_isWindowClosed && IsPopupVisible && pending.Count > 0) ScheduleSelectedItemDetailsRefresh();
+
+        async Task RefreshAsync(SearchResultRowControl row, SearchResultItem item)
+        {
+            await _viewModel.EnsureResultIconAsync(item);
+            if (IsPopupVisible) RefreshPreparedResultRow(row, item);
+        }
     }
 
     private async Task EnrichPreparedResultRowAsync(
@@ -727,6 +891,7 @@ public sealed partial class SearchPopupWindow
 
     private void ResultsPanel_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
+        _resultClick = null;
         DisarmDragOutCandidate();
 
         if (_suppressNextSearchRightTap)
@@ -736,6 +901,7 @@ public sealed partial class SearchPopupWindow
             return;
         }
 
+        if (!_viewModel.CanUseResults) return;
         var item = ResolveResultItem(e.OriginalSource as DependencyObject);
         if (item is null)
         {
@@ -747,6 +913,7 @@ public sealed partial class SearchPopupWindow
             return;
         }
 
+        if (!CanActivateResult(item)) return;
         // If the right-clicked item is already in multi-selection, show batch menu.
         if (_multiSelectedItems.Contains(item))
         {
@@ -827,6 +994,7 @@ public sealed partial class SearchPopupWindow
 
     private void ResultsPanel_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
+        _resultClick = null;
         // Losing the panel capture ends the armed drag gesture: whatever took
         // the pointer owns it now, and a later move must not start a drag.
         DisarmDragOutCandidate();
@@ -919,6 +1087,7 @@ public sealed partial class SearchPopupWindow
 
     private void ResultsPanel_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
     {
+        if (e.IsIntermediate) _resultClick = null;
         // The keyboard-selected row may finish realizing a frame after the
         // scroll lands; re-check the highlight whenever the view settles.
         if (_selectedRow is null && _viewModel.SelectedItem is not null)
@@ -1069,7 +1238,7 @@ public sealed partial class SearchPopupWindow
     private void ShowBatchResultFlyout(UIElement anchor, Point point)
     {
         var selection = _viewModel.CurrentResults.Where(_multiSelectedItems.Contains).ToArray();
-        if (selection.Length > 0)
+        if (selection.Length > 0 && selection.Length == _multiSelectedItems.Count)
         {
             ShowResultFlyout(selection, anchor, point);
         }
@@ -1083,7 +1252,11 @@ public sealed partial class SearchPopupWindow
             Text = _localizationService.Format("Search.Batch.OpenAll", selection.Length),
             Icon = new FontIcon { Glyph = "\uE8E5" }
         };
-        openAll.Click += async (_, _) => await OpenSelectedItemsWithGuardAsync(selection);
+        long revision = _resultInputRevision;
+        openAll.Click += async (_, _) =>
+        {
+            if (revision == _resultInputRevision) await OpenSelectedItemsWithGuardAsync(selection);
+        };
         flyout.Items.Add(openAll);
         return flyout;
     }
@@ -1104,6 +1277,8 @@ public sealed partial class SearchPopupWindow
 
     private async Task OpenSelectedItemsWithGuardAsync(IReadOnlyList<SearchResultItem> items)
     {
+        if (!_viewModel.CanUseSelection(items)) return;
+        long revision = _resultInputRevision;
         // Guard the frozen selection for both file-only and mixed result menus.
         const int OpenAllConfirmationThreshold = 15;
         if (items.Count > OpenAllConfirmationThreshold)
@@ -1124,15 +1299,13 @@ public sealed partial class SearchPopupWindow
             }
         }
 
-        foreach (var item in items)
-        {
-            _viewModel.ExecuteItem(item, batch: true);
-        }
+        if (revision != _resultInputRevision || !_viewModel.CanUseSelection(items)) return;
+        _viewModel.ExecuteBatch(items);
         ClearMultiSelection();
     }
 
     private Task CopySelectedItemsAsync(DataPackageOperation operation) =>
-        CopyResultFilesAsync(_multiSelectedItems
+        !_viewModel.CanUseSelection(_multiSelectedItems) ? Task.CompletedTask : CopyResultFilesAsync(_multiSelectedItems
             .Where(i => i.Kind is SearchResultKind.File or SearchResultKind.Folder && !string.IsNullOrWhiteSpace(i.DetailPath))
             .Select(i => i.DetailPath!).ToArray(), operation);
 
@@ -1178,6 +1351,7 @@ public sealed partial class SearchPopupWindow
 
     private async Task DeleteSelectedItemsAsync()
     {
+        if (!_viewModel.CanUseSelection(_multiSelectedItems)) return;
         var items = _multiSelectedItems
             .Where(i => i.Kind is SearchResultKind.File or SearchResultKind.Folder && !string.IsNullOrWhiteSpace(i.DetailPath))
             .ToList();
@@ -1209,12 +1383,14 @@ public sealed partial class SearchPopupWindow
             return;
         }
 
+        long revision = _resultInputRevision;
         try
         {
             IReadOnlySet<string> deletedPaths = await fileService.DeleteEntriesWithShellAsync(
                 paths,
                 recycle: true,
                 _hwnd);
+            if (!IsCurrentResultInput(revision)) return;
             if (deletedPaths.Count > 0)
             {
                 ShowTransientStatus(_localizationService.T("Search.Action.Deleted"));
@@ -1224,12 +1400,12 @@ public sealed partial class SearchPopupWindow
                 }
             }
 
-            await RefreshResultsAfterFileOperationAsync();
+            await RefreshResultsAfterFileOperationAsync(revision);
         }
         catch (Exception ex)
         {
             App.Log($"[SearchPopup] Delete failed: {ex.Message}");
-            ShowTransientStatus(_localizationService.T("Search.Action.FileOperationFailed"));
+            if (IsCurrentResultInput(revision)) ShowResultMenuFailure();
         }
     }
 
@@ -1252,6 +1428,7 @@ public sealed partial class SearchPopupWindow
 
     private async void ShowResultFlyout(SearchResultItem[] items, UIElement anchor, Point point)
     {
+        if (!_viewModel.CanUseSelection(items)) return;
         int generation = _fileRequests.Begin();
         bool multi = _multiSelectedItems.Count > 0;
         bool shift = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift);
@@ -1315,6 +1492,7 @@ public sealed partial class SearchPopupWindow
         _restoreResultFocusAfterFlyout = true;
         flyout.Closed += (_, _) =>
         {
+            if (ReferenceEquals(_activeResultMenu, flyout)) _activeResultMenu = null;
             ClearAllResultRowTransientStates();
             if (_restoreResultFocusAfterFlyout && items.Length == 1 && IsPopupVisible)
             {
@@ -1328,6 +1506,7 @@ public sealed partial class SearchPopupWindow
 
             _restoreResultFocusAfterFlyout = false;
         };
+        _activeResultMenu = flyout;
         flyout.ShowAt(anchor, point);
     }
 
@@ -1337,6 +1516,8 @@ public sealed partial class SearchPopupWindow
     private MenuFlyout BuildResultContextMenu(SearchResultItem item)
     {
         var flyout = new MenuFlyout();
+        long revision = _resultInputRevision;
+        bool IsCurrent() => revision == _resultInputRevision && CanActivateResult(item);
 
         bool isCopyAction = item.Kind == SearchResultKind.Clipboard ||
                             (item.Kind == SearchResultKind.Action &&
@@ -1351,12 +1532,13 @@ public sealed partial class SearchPopupWindow
         };
         openItem.Click += (_, _) =>
         {
-            if (_viewModel.ExecuteItem(item))
+            if (IsCurrent() && _viewModel.ExecuteItem(item))
             {
-                HidePopup();
+                AutoHidePopup();
             }
         };
         flyout.Items.Add(openItem);
+        if (CreatePinCommand(item) is { } pin) flyout.Items.Add(BuildPinRow(pin));
 
         if (IsQuickTodoCreateAction(item, out string ctxTodoText))
         {
@@ -1367,8 +1549,9 @@ public sealed partial class SearchPopupWindow
             };
             openAfterSaveTodoItem.Click += (_, _) =>
             {
+                if (!IsCurrent()) return;
                 _viewModel.InvokeAction($"quick-todo-open:{ctxTodoText}");
-                HidePopup();
+                AutoHidePopup();
             };
             flyout.Items.Add(openAfterSaveTodoItem);
             return flyout;
@@ -1383,8 +1566,9 @@ public sealed partial class SearchPopupWindow
             };
             openAfterSaveNoteItem.Click += (_, _) =>
             {
+                if (!IsCurrent()) return;
                 _viewModel.InvokeAction($"quick-note-open:{ctxNoteText}");
-                HidePopup();
+                AutoHidePopup();
             };
             flyout.Items.Add(openAfterSaveNoteItem);
             return flyout;
@@ -1405,13 +1589,39 @@ public sealed partial class SearchPopupWindow
                 Controls.SearchResultRowControl.GetQuickCaptureSvgIcon());
     }
 
+    private CommandPaletteActionEntry? CreatePinCommand(SearchResultItem item)
+    {
+        if (!_viewModel.IsQueryActive || !SearchResultPins.CanPin(item)) return null;
+        long revision = _resultInputRevision;
+        bool pinned = _viewModel.ResultPins.IsPinned(item);
+        string label = _localizationService.T(pinned ? "Search.Result.Unpin" : "Search.Result.Pin");
+        return new("pin-result", label, pinned ? "\uE77A" : "\uE718", null, "pin unpin", async () =>
+        {
+            if (revision != _resultInputRevision || !_viewModel.CanChangePin(item)) return;
+            if (!await _viewModel.ResultPins.SetAsync(item, !pinned) && IsPopupVisible && !_isWindowClosed)
+                ShowTransientStatus(_localizationService.T("Search.Result.PinFailed"));
+        });
+    }
+
+    private static MenuFlyoutItem BuildPinRow(CommandPaletteActionEntry action)
+    {
+        var row = new MenuFlyoutItem { Text = action.Title, Icon = new FontIcon { Glyph = action.Glyph } };
+        row.Click += async (_, _) => await action.ExecuteAsync();
+        return row;
+    }
+
     private IReadOnlyList<MenuFlyoutItemBase> GetResultFileCommands(SearchResultItem item)
     {
-        var rows = new List<MenuFlyoutItemBase>(2);
+        long revision = _resultInputRevision;
+        var rows = new List<MenuFlyoutItemBase>(3);
+        if (CreatePinCommand(item) is { } pin) rows.Add(BuildPinRow(pin));
         foreach (var command in CaptureCommands(item))
         {
             var row = new MenuFlyoutItem { Text = command.Title, Icon = new ImageIcon { Source = command.CustomIcon } };
-            row.Click += async (_, _) => await command.ExecuteAsync();
+            row.Click += async (_, _) =>
+            {
+                if (revision == _resultInputRevision && CanActivateResult(item)) await command.ExecuteAsync();
+            };
             rows.Add(row);
         }
         return rows;
@@ -1425,9 +1635,9 @@ public sealed partial class SearchPopupWindow
     private async Task RenameFileSystemItemAsync(SearchResultItem item, bool alreadyChecked = false)
     {
         string path = item.DetailPath ?? string.Empty;
-        int session = _resumeGeneration;
+        long revision = _resultInputRevision;
         if ((!alreadyChecked && !await SearchFileMenuSelection.CheckAsync([item])) ||
-            _isWindowClosed || !IsPopupVisible || session != _resumeGeneration)
+            revision != _resultInputRevision || !CanActivateResult(item))
         {
             return;
         }
@@ -1473,10 +1683,8 @@ public sealed partial class SearchPopupWindow
             }
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-        {
-            return;
-        }
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary ||
+            revision != _resultInputRevision || !CanActivateResult(item)) return;
 
         string newName = nameBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(newName) ||
@@ -1506,22 +1714,23 @@ public sealed partial class SearchPopupWindow
                 if (isDirectory) Directory.Move(path, targetPath);
                 else File.Move(path, targetPath);
             });
+            if (!IsCurrentResultInput(revision)) return;
             ShowTransientStatus(_localizationService.T("Search.Action.Renamed"));
-            await RefreshResultsAfterFileOperationAsync();
+            await RefreshResultsAfterFileOperationAsync(revision);
         }
         catch (Exception ex)
         {
             App.Log($"[SearchPopup] Rename failed: {ex.Message}");
-            ShowTransientStatus(_localizationService.T("Search.Action.FileOperationFailed"));
+            if (IsCurrentResultInput(revision)) ShowResultMenuFailure();
         }
     }
 
     private async Task DeleteFileSystemItemAsync(SearchResultItem item)
     {
         string path = item.DetailPath ?? string.Empty;
-        int session = _resumeGeneration;
+        long revision = _resultInputRevision;
         if (!await SearchFileMenuSelection.CheckAsync([item]) ||
-            _isWindowClosed || !IsPopupVisible || session != _resumeGeneration)
+            revision != _resultInputRevision || !CanActivateResult(item))
         {
             return;
         }
@@ -1539,10 +1748,12 @@ public sealed partial class SearchPopupWindow
         }
 
         string detailPath = item.DetailPath;
+        long revision = _resultInputRevision;
         UiDispatch.PostAfterCallback(async () =>
         {
             try
             {
+                if (revision != _resultInputRevision || !_viewModel.CanUseItem(item)) return;
                 IntPtr ownerHwnd = IsPopupVisible && !_isWindowClosed ? _hwnd : IntPtr.Zero;
                 if (!await Services.ShellLaunchService.ShowFilePropertiesAsync(ownerHwnd, detailPath))
                 {
@@ -1556,10 +1767,10 @@ public sealed partial class SearchPopupWindow
         });
     }
 
-    private async Task RefreshResultsAfterFileOperationAsync()
+    private async Task RefreshResultsAfterFileOperationAsync(long revision)
     {
         await Task.Delay(120);
-        await _viewModel.RefreshSearchAsync();
+        if (IsCurrentResultInput(revision)) await _viewModel.RefreshSearchAsync();
     }
 
     private bool CanAttachItem(SearchResultItem item) =>
@@ -1575,7 +1786,7 @@ public sealed partial class SearchPopupWindow
     private void TryPreviewSelectedItem()
     {
         var item = _viewModel.SelectedItem;
-        if (item is not null)
+        if (item is not null && _viewModel.CanUseItem(item))
         {
             _ = PreviewItemAsync(item);
         }
@@ -1811,7 +2022,7 @@ public sealed partial class SearchPopupWindow
 
     private void OnViewModelActionRequested(object? sender, string actionId)
     {
-        HidePopup();
+        AutoHidePopup();
         ActionRequested?.Invoke(this, actionId);
     }
 
@@ -1861,6 +2072,7 @@ public sealed partial class SearchPopupWindow
             {
                 RefreshRecentUse(row);
                 row.SetFileColumnsVisible(AreFileColumnsVisible());
+                row.ApplyDensity(ResultMetrics);
                 row.ApplyQueryHighlight(_viewModel.EffectiveHighlightQuery);
             }
 
@@ -1870,6 +2082,7 @@ public sealed partial class SearchPopupWindow
 
     private void UpdateSelectionActions()
     {
+        RefreshResultActions();
         bool hasMulti = _multiSelectedItems.Count > 0;
         bool showBatchBar = hasMulti &&
                             ResultsPanel.Visibility == Visibility.Visible &&

@@ -44,9 +44,7 @@ public static class ShortcutHelper
 
     public static bool IsShortcutPath(string? path)
     {
-        string extension = string.IsNullOrWhiteSpace(path)
-            ? string.Empty
-            : Path.GetExtension(path);
+        var extension = Path.GetExtension(path.AsSpan());
         return extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
                extension.Equals(".url", StringComparison.OrdinalIgnoreCase);
     }
@@ -154,11 +152,21 @@ public static class ShortcutHelper
 
     /// <summary>
     /// Reads metadata already stored in a shortcut without asking Windows to
-    /// resolve or search for its target. This is safe for list hydration: a
-    /// missing target cannot stall the first frame for several seconds.
+    /// resolve or search for its target. Passive UI hydration should use
+    /// ReadStoredMetadataForPreview to avoid recalling the shortcut itself.
     /// </summary>
-    public static ShortcutInfo? ReadStoredMetadata(string shortcutPath)
+    public static ShortcutInfo? ReadStoredMetadata(string shortcutPath) =>
+        ReadStoredMetadataCore(shortcutPath, allowRecall: true, out _);
+
+    // An explicit activation can fetch an online-only link. Passive readers
+    // must honor the latest attributes even if an earlier enumeration or
+    // metadata cache still describes a resident file.
+    internal static ShortcutInfo? ReadStoredMetadataForPreview(string shortcutPath, out bool onlineOnly) =>
+        ReadStoredMetadataCore(shortcutPath, allowRecall: false, out onlineOnly);
+
+    private static ShortcutInfo? ReadStoredMetadataCore(string shortcutPath, bool allowRecall, out bool onlineOnly)
     {
+        onlineOnly = false;
         if (string.IsNullOrWhiteSpace(shortcutPath) ||
             (!File.Exists(shortcutPath) &&
              !File.Exists(StorageMigrationNativeMethods.Extended(shortcutPath))))
@@ -173,6 +181,11 @@ public static class ShortcutHelper
             var fileInfo = new FileInfo(
                 File.Exists(normalizedPath) ? normalizedPath : extendedPath);
             var version = FileArtworkVersion.Read(fileInfo);
+            if (!allowRecall && version.IsCloudUnhydrated)
+            {
+                onlineOnly = true;
+                return null;
+            }
             if (s_storedMetadataCache.TryGetValue(
                     normalizedPath,
                     out StoredShortcutCacheEntry? cached) &&

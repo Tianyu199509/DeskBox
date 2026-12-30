@@ -60,7 +60,11 @@ public sealed partial class GlanceWidgetContent
     {
         Border active = _isAActive ? BackgroundA : BackgroundB;
         ImageBrush? activeBrush = active.Background as ImageBrush;
-        string? activeImageUri = (activeBrush?.ImageSource as BitmapImage)?.UriSource?.LocalPath;
+        // A streamed BitmapImage has no UriSource. Only attribute a path to a
+        // decoded, active frame that the presenter has actually accepted.
+        string? activeImageUri = activeBrush?.ImageSource is BitmapImage { PixelWidth: > 0, PixelHeight: > 0 } bitmap
+            ? bitmap.UriSource?.LocalPath ?? _displayedBackgroundPath
+            : null;
         return new AotGlanceSurfaceSnapshot(
             _isLoaded,
             XamlRoot is not null,

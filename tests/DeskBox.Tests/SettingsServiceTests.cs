@@ -285,7 +285,7 @@ public sealed class SettingsServiceTests : IDisposable
 
         Assert.Equal(SettingsLoadRecoveryState.Primary, service.LastLoadRecoveryState);
         Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, service.Settings.SchemaVersion);
-        Assert.Equal(22, service.Settings.SchemaVersion);
+        Assert.Equal(24, service.Settings.SchemaVersion);
 
         // Widgets survive the chain (and the layout-store adoption): both
         // instances keep their identity, kind, and legacy geometry — the 5→6
@@ -343,10 +343,11 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Equal(SettingsService.LanguageEnglish, service.Settings.Language);
         Assert.Equal(100, service.Settings.SearchMaxResults);
 
-        // The migrated profile is persisted back at the current schema.
+        // The migration is complete even though v22 clients can edit the shared fields.
         using JsonDocument persisted = JsonDocument.Parse(
             await File.ReadAllTextAsync(settingsPath));
-        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, persisted.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(22, persisted.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion, persisted.RootElement.GetProperty("settingsWriterSchema").GetInt32());
         Assert.True(persisted.RootElement.GetProperty("fileStacksEnabled").GetBoolean());
         Assert.False(persisted.RootElement.GetProperty("fileStackAutoStacking").GetBoolean());
 

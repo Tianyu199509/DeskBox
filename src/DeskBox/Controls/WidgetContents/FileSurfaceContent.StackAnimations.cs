@@ -265,6 +265,8 @@ public sealed partial class FileSurfaceContent
         int delayMs)
     {
         Visual visual = ElementCompositionPreview.GetElementVisual(element);
+        // Track from the first mutation, including partially started transitions.
+        _animatedStackElements.Add(element);
         Compositor compositor = visual.Compositor;
         visual.CenterPoint = new Vector3(
             (float)(element.ActualWidth / 2),
@@ -310,7 +312,6 @@ public sealed partial class FileSurfaceContent
         visual.StartAnimation(nameof(Visual.Opacity), opacity);
         visual.StartAnimation(nameof(Visual.Scale), scale);
         visual.Properties.StartAnimation("Translation", translation);
-        _animatedStackElements.Add(element);
     }
 
     private void StopAndRestoreStackAnimations()
@@ -333,9 +334,12 @@ public sealed partial class FileSurfaceContent
         _animatedStackElements.Clear();
     }
 
-    private static void RestoreStackAnimationElement(
+    private void RestoreStackAnimationElement(
         FrameworkElement element)
     {
+        // A regular file tile has no composition state to restore. Handing
+        // out a Visual here promotes every recycled cell to a composition node.
+        if (!_animatedStackElements.Contains(element)) return;
         Visual visual =
             ElementCompositionPreview.GetElementVisual(element);
         visual.StopAnimation(nameof(Visual.Opacity));
@@ -354,5 +358,6 @@ public sealed partial class FileSurfaceContent
         visual.Properties.InsertVector3(
             "Translation",
             Vector3.Zero);
+        _animatedStackElements.Remove(element);
     }
 }

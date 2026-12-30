@@ -1201,6 +1201,7 @@ public abstract partial class WidgetWindowBase
 
     protected void QueueBackdropRefresh()
     {
+        if (IsClosing) return;
         if (!DispatcherQueue.HasThreadAccess)
         {
             DispatcherQueue.TryEnqueue(QueueBackdropRefresh);
@@ -1227,7 +1228,8 @@ public abstract partial class WidgetWindowBase
 
     private void BackdropRefreshTimer_Tick(DispatcherQueueTimer sender, object args)
     {
-        OnBackdropRefreshTick(BackdropRefreshGeneration);
+        if (ReferenceEquals(sender, _backdropRefreshTimer))
+            OnBackdropRefreshTick(BackdropRefreshGeneration);
     }
 
     private void OnBackdropRefreshTick(long generation)
@@ -1239,6 +1241,9 @@ public abstract partial class WidgetWindowBase
         }
 
         RefreshBackdropIfCurrent(generation);
+        // Assigning a brush can synchronously tear down the window or
+        // request a fresh retry series. Leave the newer timer alone.
+        if (generation != BackdropRefreshGeneration || _backdropRefreshTimer is null) return;
 
         int nextStage = _backdropRefreshStage + 1;
         _backdropRefreshStage = nextStage;
@@ -1260,7 +1265,7 @@ public abstract partial class WidgetWindowBase
             return;
         }
 
-        if (!Visible || IsHideAnimationRunning)
+        if (IsClosing || !IsWindowVisibleForBackdrop || IsHideAnimationRunning)
         {
             return;
         }
@@ -1272,6 +1277,13 @@ public abstract partial class WidgetWindowBase
             return;
         }
 
+        // The native surface can lose its brush while the controller and
+        // appearance signature stay unchanged. Verify at these bounded
+        // checkpoints, not on every frame or every pointer event.
+        if (ReferenceEquals(SystemBackdrop, _solidColorBackdrop))
+            _solidColorBackdrop?.VerifyConnectedBrush();
+        if (AcrylicControllerAttached || MicaControllerAttached)
+            (_materialBackdropBridge?.Target as MaskedBackdropTargetProxy)?.VerifyAppliedBrush();
         ApplyBackdropPreference();
     }
 
@@ -1284,6 +1296,7 @@ public abstract partial class WidgetWindowBase
         }
 
         _backdropRefreshTimer = null;
+        ++BackdropRefreshGeneration;
         timer.Stop();
         timer.Tick -= BackdropRefreshTimer_Tick;
         PerformanceLogger.RecordTransientUiTimerReleased();

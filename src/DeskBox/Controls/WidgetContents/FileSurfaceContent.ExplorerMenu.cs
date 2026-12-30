@@ -47,6 +47,12 @@ public sealed partial class FileSurfaceContent
             {
                 Text = T(label), GroupName = token + group, IsEnabled = enabled, IsChecked = enabled && selected
             };
+            if (label == "Widget.Sort.Manual")
+            {
+                string hint = string.Format(T("Widget.Sort.ManualHint"), T("Settings.DragDropPermission.Title"));
+                ToolTipService.SetToolTip(option, hint);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(option, hint);
+            }
             option.Click += (_, _) => { if (Current()) change(); };
             parent.Items.Add(option);
         }
@@ -132,7 +138,7 @@ public sealed partial class FileSurfaceContent
         deskBox.Items.Add(new MenuFlyoutSeparator());
         if (host.OpenFileOptions is not null)
             deskBox.Items.Add(WidgetMenuPanels.Link(T("Widget.FolderNavigation.MenuTitle"), "\uE838", host.OpenFileOptions));
-        if (host.OpenStackOptions is not null)
+        if (ViewModel.IsAtMappedRoot && host.OpenStackOptions is not null)
             deskBox.Items.Add(WidgetMenuPanels.Link(T("Widget.Stack.Menu"), "\uE8B7",
                 () => { if (Current()) host.OpenStackOptions(CreateStackSettingsPanel()); }));
         if (host.OpenFileSettings is not null)

@@ -72,6 +72,8 @@ public sealed partial class MusicSpectrumControl : Grid
     private readonly List<Border> _ledBodyCells = new(MaxSupportedBars * (LedRowCount - 1));
 
     private readonly MusicSpectrumFft _fft = new();
+    private readonly MusicSpectrumTransition _transition = new();
+    private float _appliedTransitionOpacity = 1f;
     private readonly float[] _pcmScratch = new float[MusicSpectrumFft.FftSize];
     private readonly float[] _bands24 = new float[MusicSpectrumFft.BandCount];
     private readonly float[] _targetBars = new float[MaxSupportedBars];
@@ -107,6 +109,12 @@ public sealed partial class MusicSpectrumControl : Grid
     private double _progressRatio;
     private int _lastPlayheadIndex = -2;
     private double _silkPhase;
+    private float _intensityGain = 1f;
+    private Color _startAccent;
+    private Color _targetAccent;
+    private float _accentBlend = 1f;
+
+    internal void SetIntensity(string? intensity) => _intensityGain = MusicSpectrumDynamics.Gain(intensity);
     private float _silkShimmerWeight;
     private double _bottomCornerInsetDip;
 
@@ -122,6 +130,9 @@ public sealed partial class MusicSpectrumControl : Grid
     private IDisposable? _captureSubscription;
     private string? _sourceAppUserModelId;
     private string? _sourceDisplayName;
+    private string? _trackIdentity;
+    private Action? _onFadeOutCompleted;
+    internal bool IsFadingOut => _onFadeOutCompleted is not null;
     private long _visibilityCallbackToken;
     private bool _visibilityCallbackRegistered;
     private long _lastTickTimestamp;
@@ -319,7 +330,7 @@ public sealed partial class MusicSpectrumControl : Grid
         }
         else if (mode == MusicSpectrumMode.AuroraSilk)
         {
-            UpdateAuroraSilkGeometry(force: true);
+            UpdateAuroraSilkGeometry();
         }
     }
 
@@ -371,20 +382,25 @@ public sealed partial class MusicSpectrumControl : Grid
         string? sourceAppUserModelId,
         string? sourceDisplayName,
         bool immediate = false,
-        bool enableLiveAudioCapture = false)
+        bool enableLiveAudioCapture = true,
+        string? trackIdentity = null,
+        Action? onFadeOutCompleted = null)
     {
         if (_isDisposed)
         {
             return;
         }
 
-        bool playbackChanged = _shouldAnimate != shouldAnimate || _enableLiveAudioCapture != enableLiveAudioCapture ||
-            _sourceAppUserModelId != sourceAppUserModelId || _sourceDisplayName != sourceDisplayName;
+        bool wasAnimating = _shouldAnimate;
+        bool playbackChanged = wasAnimating != shouldAnimate || _enableLiveAudioCapture != enableLiveAudioCapture ||
+            _trackIdentity != trackIdentity || _sourceAppUserModelId != sourceAppUserModelId ||
+            _sourceDisplayName != sourceDisplayName;
         _shouldAnimate = shouldAnimate;
         _enableLiveAudioCapture = enableLiveAudioCapture;
         _sourceAppUserModelId = sourceAppUserModelId;
         _sourceDisplayName = sourceDisplayName;
-        if (playbackChanged)
+        _trackIdentity = trackIdentity;
+        if (playbackChanged || (shouldAnimate && _frameTimer?.IsRunning != true))
         {
             _matchedSilenceSeconds = 0.0f;
             _isSilenceSleeping = false;
@@ -401,6 +417,13 @@ public sealed partial class MusicSpectrumControl : Grid
         if (canAnimate)
         {
             EnsureVisualTreeInitialized();
+            if (playbackChanged || _frameTimer?.IsRunning != true)
+            {
+                _onFadeOutCompleted = null;
+                _transition.BeginBlend(_bands24);
+                _fft.Reset();
+            }
+
             if (canCapture)
             {
                 if (_captureSubscription is null)
@@ -409,7 +432,7 @@ public sealed partial class MusicSpectrumControl : Grid
                         sourceAppUserModelId,
                         sourceDisplayName);
                 }
-                else
+                else if (playbackChanged)
                 {
                     MusicSpectrumService.Shared.UpdateSubscriptionSource(
                         _captureSubscription,
@@ -427,24 +450,40 @@ public sealed partial class MusicSpectrumControl : Grid
         }
 
         ReleaseCaptureSubscription();
-        if (!shouldAnimate)
+        if (immediate || !_isBuilt || !IsLoaded || Visibility != Visibility.Visible)
         {
-            _fft.Reset();
+            StopMotionImmediately();
         }
-
-        if (!_isBuilt)
+        else if (wasAnimating || IsFadingOut != (onFadeOutCompleted is not null))
         {
-            StopFrameTimer();
-            return;
+            // Repeated playback/layout notifications must not restart a half-finished tail.
+            _onFadeOutCompleted = onFadeOutCompleted;
+            _transition.BeginSettle();
+            SetFrameTimerInterval(FrameIntervalMs);
+            StartFrameTimer();
         }
+    }
 
-        if (immediate || !IsLoaded || Visibility != Visibility.Visible)
+    private void StopMotionImmediately()
+    {
+        bool needsIdleFrame = _frameTimer?.IsRunning == true;
+        StopFrameTimer();
+        _onFadeOutCompleted = null;
+        _transition.Reset();
+        ApplyTransitionOpacity();
+        if (needsIdleFrame && _isBuilt)
         {
-            StopFrameTimer();
-            if (!shouldAnimate)
-            {
-                SnapToIdle();
-            }
+            Array.Clear(_bands24);
+            SnapToIdle();
+        }
+    }
+
+    private void ApplyTransitionOpacity()
+    {
+        if (_appliedTransitionOpacity != _transition.Opacity)
+        {
+            _appliedTransitionOpacity = _transition.Opacity;
+            _barPanel.Opacity = _overlayCanvas.Opacity = _appliedTransitionOpacity;
         }
     }
 
@@ -452,6 +491,7 @@ public sealed partial class MusicSpectrumControl : Grid
     {
         _isDisposed = true;
         _shouldAnimate = false;
+        _onFadeOutCompleted = null;
         Loaded -= MusicSpectrumControl_Loaded;
         Unloaded -= MusicSpectrumControl_Unloaded;
         SizeChanged -= MusicSpectrumControl_SizeChanged;
@@ -476,8 +516,27 @@ public sealed partial class MusicSpectrumControl : Grid
     {
         if (d is MusicSpectrumControl control && !control._isDisposed && control._isBuilt)
         {
-            control.SyncBrushes();
+            Color target = ExtractColor(control.AccentBrush) ?? control._lastAccentColor;
+            if (control._frameTimer?.IsRunning == true && control._shouldAnimate && !control._isSilenceSleeping)
+            {
+                if (control._targetAccent.Equals(target) && control._accentBlend < 1f) return;
+                control._startAccent = control._lastAccentColor;
+                control._targetAccent = target;
+                control._accentBlend = 0f;
+            }
+            else control.SyncBrushes();
         }
+    }
+
+    private void AdvanceAccent(float dt)
+    {
+        if (_accentBlend >= 1f) return;
+        _accentBlend = Math.Min(1f, _accentBlend + dt / 0.46f);
+        float t = _accentBlend * _accentBlend * (3f - 2f * _accentBlend);
+        byte Blend(byte a, byte b) => (byte)MathF.Round(float.Lerp(a, b, t));
+        Color next = Color.FromArgb(_targetAccent.A, Blend(_startAccent.R, _targetAccent.R),
+            Blend(_startAccent.G, _targetAccent.G), Blend(_startAccent.B, _targetAccent.B));
+        if (!next.Equals(_lastAccentColor)) SyncBrushes(next);
     }
 
     private void OnVisibilityChanged(DependencyObject sender, DependencyProperty dp)
@@ -490,68 +549,31 @@ public sealed partial class MusicSpectrumControl : Grid
         if (Visibility != Visibility.Visible)
         {
             ReleaseCaptureSubscription();
-            StopFrameTimer();
+            StopMotionImmediately();
             return;
         }
 
-        EnsureVisualTreeInitialized();
-        SyncBrushes();
-        if (!_isDisposed && IsLoaded && _shouldAnimate)
-        {
-            if (ShouldAcquireCapture(_isDisposed, IsLoaded, isVisible: true, _shouldAnimate, _enableLiveAudioCapture))
-            {
-                if (_captureSubscription is null)
-                {
-                    _captureSubscription = MusicSpectrumService.Shared.AcquireSubscription(
-                        _sourceAppUserModelId,
-                        _sourceDisplayName);
-                }
-            }
-            else
-            {
-                ReleaseCaptureSubscription();
-            }
-
-            StartFrameTimer();
-        }
-        else if (!_shouldAnimate)
-        {
-            SnapToIdle();
-        }
+        ResumeVisiblePlayback();
     }
 
     private void MusicSpectrumControl_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_isDisposed)
+        if (!_isDisposed && Visibility == Visibility.Visible)
         {
-            return;
+            ResumeVisiblePlayback();
         }
+    }
 
-        if (_shouldAnimate || Visibility == Visibility.Visible)
+    private void ResumeVisiblePlayback()
+    {
+        EnsureVisualTreeInitialized();
+        SyncBrushes();
+        if (_shouldAnimate && IsLoaded)
         {
-            EnsureVisualTreeInitialized();
-            SyncBrushes();
+            SetPlaybackState(true, _sourceAppUserModelId, _sourceDisplayName,
+                enableLiveAudioCapture: _enableLiveAudioCapture, trackIdentity: _trackIdentity);
         }
-
-        if (!_isDisposed && IsLoaded && Visibility == Visibility.Visible && _shouldAnimate)
-        {
-            if (ShouldAcquireCapture(_isDisposed, IsLoaded, Visibility == Visibility.Visible, _shouldAnimate, _enableLiveAudioCapture))
-            {
-                if (_captureSubscription is null)
-                {
-                    _captureSubscription = MusicSpectrumService.Shared.AcquireSubscription(
-                        _sourceAppUserModelId,
-                        _sourceDisplayName);
-                }
-            }
-            else
-            {
-                ReleaseCaptureSubscription();
-            }
-
-            StartFrameTimer();
-        }
-        else if (_isBuilt)
+        else if (!_shouldAnimate)
         {
             SnapToIdle();
         }
@@ -560,6 +582,7 @@ public sealed partial class MusicSpectrumControl : Grid
     private void MusicSpectrumControl_Unloaded(object sender, RoutedEventArgs e)
     {
         ReleaseCaptureSubscription();
+        StopMotionImmediately();
         DestroyFrameTimer();
     }
 
@@ -580,7 +603,7 @@ public sealed partial class MusicSpectrumControl : Grid
         {
             UpdateAuroraSilkGeometry(force: true);
         }
-        else if (!_shouldAnimate && _mode != MusicSpectrumMode.VinylRadialHalo)
+        else if (!_shouldAnimate && _frameTimer?.IsRunning != true && _mode != MusicSpectrumMode.VinylRadialHalo)
         {
             SnapToIdle();
         }
@@ -1196,9 +1219,10 @@ public sealed partial class MusicSpectrumControl : Grid
         }
     }
 
-    private void SyncBrushes()
+    private void SyncBrushes(Color? frameColor = null)
     {
-        Color accent = ExtractColor(AccentBrush) ?? _lastAccentColor;
+        if (frameColor is null) _accentBlend = 1f;
+        Color accent = frameColor ?? ExtractColor(AccentBrush) ?? _lastAccentColor;
         _lastAccentColor = accent;
 
         Color tipHighlight = MixWithWhite(accent, 0.36f);
@@ -1221,10 +1245,6 @@ public sealed partial class MusicSpectrumControl : Grid
         {
             _barFillBrush.GradientStops[0].Color = tipHighlight;
             _barFillBrush.GradientStops[1].Color = accent;
-            _barFillBrush.GradientStops[2].Color =
-                _mode is MusicSpectrumMode.SymmetricWave or MusicSpectrumMode.WaveformScrub
-                    ? tipHighlight
-                    : accent;
         }
 
         if (_barFillBrush.GradientStops.Count == 3)
@@ -1415,8 +1435,10 @@ public sealed partial class MusicSpectrumControl : Grid
     private void ReleaseCaptureSubscription()
     {
         IDisposable? sub = _captureSubscription;
+        if (sub is null) return;
         _captureSubscription = null;
-        sub?.Dispose();
+        sub.Dispose();
+        Array.Clear(_pcmScratch);
     }
 
     private void FrameTimer_Tick(DispatcherQueueTimer sender, object args)
@@ -1431,80 +1453,73 @@ public sealed partial class MusicSpectrumControl : Grid
         float dt = (float)((now - _lastTickTimestamp) / (double)Stopwatch.Frequency);
         _lastTickTimestamp = now;
         dt = Math.Clamp(dt, 0.008f, 0.10f);
+        AdvanceAccent(dt);
 
-        if (_shouldAnimate)
+        if (!_shouldAnimate)
         {
-            if (!_enableLiveAudioCapture)
+            if (TickSettlingFrame(dt))
             {
-                _matchedSilenceSeconds = 0.0f;
-                if (_isSilenceSleeping)
-                {
-                    _isSilenceSleeping = false;
-                    SetFrameTimerInterval(FrameIntervalMs);
-                }
-
-                _fft.ComputeBands(
-                    ReadOnlySpan<float>.Empty,
-                    48000,
-                    isPlaying: true,
-                    captureAvailable: false,
-                    deltaTimeSeconds: dt,
-                    outputBands24: _bands24);
-
-                TickActiveFrame(dt);
-                return;
+                StopFrameTimer();
+                Action? completed = _onFadeOutCompleted;
+                _onFadeOutCompleted = null;
+                completed?.Invoke();
             }
-
-            _ = MusicSpectrumService.Shared.ReadLatestSamples(
-                _pcmScratch,
-                out int sampleRate,
-                out bool captureAvailable);
-
-            if (captureAvailable && MusicSpectrumService.Shared.IsMatchedSessionSilent)
-            {
-                _matchedSilenceSeconds = Math.Min(10.0f, _matchedSilenceSeconds + dt);
-                if (_matchedSilenceSeconds >= SustainedSilenceSleepSeconds)
-                {
-                    if (!_isSilenceSleeping)
-                    {
-                        if (TickSettlingFrame(dt))
-                        {
-                            SnapToIdle();
-                            _isSilenceSleeping = true;
-                            SetFrameTimerInterval(SilenceProbeIntervalMs);
-                        }
-                    }
-
-                    return;
-                }
-            }
-            else
-            {
-                _matchedSilenceSeconds = 0.0f;
-                if (_isSilenceSleeping)
-                {
-                    _isSilenceSleeping = false;
-                    SetFrameTimerInterval(FrameIntervalMs);
-                }
-            }
-
-            _fft.ComputeBands(
-                _pcmScratch,
-                sampleRate,
-                isPlaying: true,
-                captureAvailable: captureAvailable,
-                deltaTimeSeconds: dt,
-                outputBands24: _bands24);
-
-            TickActiveFrame(dt);
             return;
         }
 
-        if (TickSettlingFrame(dt))
+        if (_enableLiveAudioCapture)
         {
-            SnapToIdle();
-            StopFrameTimer();
+            if (!UpdateLiveBands(dt)) return;
         }
+        else
+        {
+            _fft.ComputeSimulatedBands(dt, _bands24);
+        }
+
+        _transition.Blend(_bands24, dt);
+        ApplyTransitionOpacity();
+        TickActiveFrame(dt);
+    }
+
+    private bool UpdateLiveBands(float dt)
+    {
+        _ = MusicSpectrumService.Shared.ReadLatestSamples(_pcmScratch, out int sampleRate, out bool captureAvailable);
+        bool matchedSilence = captureAvailable && MusicSpectrumService.Shared.IsMatchedSessionSilent;
+        if (matchedSilence)
+        {
+            if (_isSilenceSleeping) return false;
+            float previousSilence = _matchedSilenceSeconds;
+            _matchedSilenceSeconds += dt;
+            if (_matchedSilenceSeconds >= SustainedSilenceSleepSeconds)
+            {
+                if (previousSilence < SustainedSilenceSleepSeconds) _transition.BeginSettle();
+                if (TickSettlingFrame(dt))
+                {
+                    _isSilenceSleeping = true;
+                    SetFrameTimerInterval(SilenceProbeIntervalMs);
+                }
+                return false;
+            }
+        }
+        else if (_matchedSilenceSeconds > 0f)
+        {
+            if (_matchedSilenceSeconds >= 0.20f)
+            {
+                _transition.BeginBlend(_bands24);
+            }
+            _matchedSilenceSeconds = 0f;
+            _isSilenceSleeping = false;
+            SetFrameTimerInterval(FrameIntervalMs);
+        }
+
+        // Confirmed player silence is a real gap, not a reason to synthesize motion.
+        _fft.ComputeBands(
+            _pcmScratch, sampleRate,
+            isPlaying: !matchedSilence,
+            captureAvailable: captureAvailable,
+            deltaTimeSeconds: dt,
+            outputBands24: _bands24);
+        return true;
     }
 
     private void TickActiveFrame(float dt)
@@ -1540,7 +1555,9 @@ public sealed partial class MusicSpectrumControl : Grid
                 break;
         }
 
-        float attack = 1.0f - MathF.Exp(-dt * 24.0f);
+        var (bass, treble) = MusicSpectrumDynamics.Shape(_bands24, targetSlice, _intensityGain,
+            _mode == MusicSpectrumMode.AuroraSilk);
+        float attack = 1.0f - MathF.Exp(-dt * (20f + 8f * bass));
         float release = 1.0f - MathF.Exp(-dt * 7.4f);
 
         if (_mode == MusicSpectrumMode.AuroraSilk)
@@ -1559,8 +1576,8 @@ public sealed partial class MusicSpectrumControl : Grid
             float backRelease = 1.0f - MathF.Exp(-dt * 5.0f);
             if (hasSignal)
             {
-                _silkPhase += dt * 2.6;
-                _silkShimmerWeight += (1.0f - _silkShimmerWeight) * backAttack;
+                _silkPhase += dt * (1.9 + 1.1 * bass + 0.9 * treble);
+                _silkShimmerWeight += (0.25f + 0.75f * treble - _silkShimmerWeight) * backAttack;
             }
             else
             {
@@ -1587,6 +1604,11 @@ public sealed partial class MusicSpectrumControl : Grid
                 _secondarySmoothedBars[i] = backPrev + ((backDesired - backPrev) * (backDesired > backPrev ? backAttack : backRelease));
             }
 
+            if (_silkCrestPath is not null)
+            {
+                double brightness = 0.72 + _silkShimmerWeight * 0.28;
+                if (Math.Abs(_silkCrestPath.Opacity - brightness) > 0.015) _silkCrestPath.Opacity = brightness;
+            }
             UpdateAuroraSilkGeometry();
             return;
         }
@@ -1697,121 +1719,30 @@ public sealed partial class MusicSpectrumControl : Grid
 
     private bool TickSettlingFrame(float dt)
     {
-        float settleRate = 1.0f - MathF.Exp(-dt * 11.0f);
-        bool allSettled = true;
-
-        if (_mode == MusicSpectrumMode.AuroraSilk)
-        {
-            int anchorCount = _activeSilkAnchorCount;
-            for (int i = 0; i < anchorCount; i++)
-            {
-                float idle = GetIdleScale(i, anchorCount, _mode);
-                float next = _smoothedBars[i] + ((idle - _smoothedBars[i]) * settleRate);
-                float nextBack = _secondarySmoothedBars[i] + (((idle * 0.85f) - _secondarySmoothedBars[i]) * settleRate);
-                if (MathF.Abs(next - idle) > 0.008f)
-                {
-                    allSettled = false;
-                }
-
-                _smoothedBars[i] = next;
-                _secondarySmoothedBars[i] = nextBack;
-            }
-
-            UpdateAuroraSilkGeometry();
-            return allSettled;
-        }
-
-        if (_mode == MusicSpectrumMode.MatrixLed)
-        {
-            for (int i = 0; i < _barCount; i++)
-            {
-                float edgeFactor = ComputeBarViewportEdgeFactor(i);
-                float idle = GetIdleScale(i, _barCount, _mode) * edgeFactor;
-                float next = _smoothedBars[i] + ((idle - _smoothedBars[i]) * settleRate);
-                if (MathF.Abs(next - idle) > 0.008f)
-                {
-                    allSettled = false;
-                }
-
-                _smoothedBars[i] = next;
-                ApplyLedColumnOpacity(i, next, edgeFactor);
-            }
-
-            return allSettled;
-        }
-
-        if (_mode == MusicSpectrumMode.PeakHoldBars)
-        {
-            double barMaxH = Math.Max(6.0, _maxBarHeight - 3.2);
-            for (int i = 0; i < _barVisuals.Count; i++)
-            {
-                float edgeFactor = ComputeBarViewportEdgeFactor(i);
-                float idle = GetIdleScale(i, _barCount, _mode) * edgeFactor;
-                float next = _smoothedBars[i] + ((idle - _smoothedBars[i]) * settleRate);
-                float nextPeak = _peakLevels[i] + ((idle - _peakLevels[i]) * settleRate);
-                if (MathF.Abs(next - idle) > 0.008f || MathF.Abs(nextPeak - idle) > 0.008f)
-                {
-                    allSettled = false;
-                }
-
-                _smoothedBars[i] = next;
-                _peakLevels[i] = nextPeak;
-
-                Visual barVis = _barVisuals[i];
-                barVis.Scale = new Vector3(1.0f, next, 1.0f);
-                barVis.Opacity += ((0.36f * edgeFactor) - barVis.Opacity) * settleRate;
-
-                Visual capVis = _capVisuals[i];
-                float capOffset = (float)((nextPeak * barMaxH) + 1.2);
-                capVis.Properties.InsertVector3("Translation", new Vector3(0.0f, -capOffset, 0.0f));
-                capVis.Opacity += ((0.48f * edgeFactor) - capVis.Opacity) * settleRate;
-            }
-
-            return allSettled;
-        }
-
-        float idleOpacity = GetIdleOpacity(_mode);
-        int count = _barVisuals.Count;
-        for (int i = 0; i < count; i++)
-        {
-            float edgeFactor = _mode is MusicSpectrumMode.VinylRadialHalo or MusicSpectrumMode.MiniBadge
-                ? 1.0f
-                : ComputeBarViewportEdgeFactor(i);
-            float idleScale = GetIdleScale(i, count, _mode) * edgeFactor;
-            float prev = _smoothedBars[i];
-            float next = prev + ((idleScale - prev) * settleRate);
-            if (MathF.Abs(next - idleScale) > 0.008f)
-            {
-                allSettled = false;
-            }
-            else
-            {
-                next = idleScale;
-            }
-
-            _smoothedBars[i] = next;
-            Visual visual = _barVisuals[i];
-            visual.Scale = new Vector3(1.0f, next, 1.0f);
-            visual.Opacity += ((idleOpacity * edgeFactor) - visual.Opacity) * settleRate;
-        }
-
-        return allSettled;
+        float rate = _transition.AdvanceSettle(_bands24, dt, IsFadingOut);
+        ApplyTransitionOpacity();
+        RenderIdleFrame(rate);
+        return rate >= 1f;
     }
 
-    private void SnapToIdle()
+    private void SnapToIdle() => RenderIdleFrame(1f);
+
+    private void RenderIdleFrame(float rate)
     {
         if (_mode == MusicSpectrumMode.AuroraSilk)
         {
             EnsureAuroraAnchorCountForWidth(ActualWidth > 16.0 ? ActualWidth : SilkMinVirtualWidthPx);
+            _silkShimmerWeight *= 1f - rate;
+            if (_silkCrestPath is not null) _silkCrestPath.Opacity = 0.72 + _silkShimmerWeight * 0.28;
             int anchorCount = _activeSilkAnchorCount;
             for (int i = 0; i < anchorCount; i++)
             {
                 float idle = GetIdleScale(i, anchorCount, _mode);
-                _smoothedBars[i] = idle;
-                _secondarySmoothedBars[i] = idle * 0.85f;
+                _smoothedBars[i] = float.Lerp(_smoothedBars[i], idle, rate);
+                _secondarySmoothedBars[i] = float.Lerp(_secondarySmoothedBars[i], idle * 0.85f, rate);
             }
 
-            UpdateAuroraSilkGeometry(force: true);
+            UpdateAuroraSilkGeometry(force: rate >= 1f);
             return;
         }
 
@@ -1821,33 +1752,8 @@ public sealed partial class MusicSpectrumControl : Grid
             {
                 float edgeFactor = ComputeBarViewportEdgeFactor(i);
                 float idle = GetIdleScale(i, _barCount, _mode) * edgeFactor;
-                _smoothedBars[i] = idle;
-                ApplyLedColumnOpacity(i, idle, edgeFactor);
-            }
-
-            return;
-        }
-
-        if (_mode == MusicSpectrumMode.PeakHoldBars)
-        {
-            double barMaxH = Math.Max(6.0, _maxBarHeight - 3.2);
-            for (int i = 0; i < _barVisuals.Count; i++)
-            {
-                float edgeFactor = ComputeBarViewportEdgeFactor(i);
-                float idle = GetIdleScale(i, _barCount, _mode) * edgeFactor;
-                _smoothedBars[i] = idle;
-                _peakLevels[i] = idle;
-                _peakHoldTimers[i] = 0.0f;
-                _peakVelocities[i] = 0.0f;
-
-                Visual barVis = _barVisuals[i];
-                barVis.Scale = new Vector3(1.0f, idle, 1.0f);
-                barVis.Opacity = 0.36f * edgeFactor;
-
-                Visual capVis = _capVisuals[i];
-                float capOffset = (float)((idle * barMaxH) + 1.2);
-                capVis.Properties.InsertVector3("Translation", new Vector3(0.0f, -capOffset, 0.0f));
-                capVis.Opacity = 0.48f * edgeFactor;
+                _smoothedBars[i] = float.Lerp(_smoothedBars[i], idle, rate);
+                ApplyLedColumnOpacity(i, _smoothedBars[i], edgeFactor);
             }
 
             return;
@@ -1860,14 +1766,25 @@ public sealed partial class MusicSpectrumControl : Grid
             float edgeFactor = _mode is MusicSpectrumMode.VinylRadialHalo or MusicSpectrumMode.MiniBadge
                 ? 1.0f
                 : ComputeBarViewportEdgeFactor(i);
-            float idleScale = GetIdleScale(i, count, _mode) * edgeFactor;
-            _smoothedBars[i] = idleScale;
+            float idle = GetIdleScale(i, count, _mode) * edgeFactor;
+            _smoothedBars[i] = float.Lerp(_smoothedBars[i], idle, rate);
             Visual visual = _barVisuals[i];
-            visual.Scale = new Vector3(1.0f, idleScale, 1.0f);
-            float baseIdle = _mode == MusicSpectrumMode.WaveformScrub && i <= _lastPlayheadIndex
+            visual.Scale = new Vector3(1f, _smoothedBars[i], 1f);
+            float opacity = _mode == MusicSpectrumMode.WaveformScrub && i <= _lastPlayheadIndex
                 ? 0.78f
                 : idleOpacity;
-            visual.Opacity = baseIdle * edgeFactor;
+            visual.Opacity = float.Lerp(visual.Opacity, opacity * edgeFactor, rate);
+
+            if (_mode == MusicSpectrumMode.PeakHoldBars)
+            {
+                _peakLevels[i] = float.Lerp(_peakLevels[i], idle, rate);
+                _peakHoldTimers[i] = 0f;
+                _peakVelocities[i] = 0f;
+                Visual cap = _capVisuals[i];
+                float offset = (float)(_peakLevels[i] * Math.Max(6.0, _maxBarHeight - 3.2) + 1.2);
+                cap.Properties.InsertVector3("Translation", new Vector3(0f, -offset, 0f));
+                cap.Opacity = float.Lerp(cap.Opacity, 0.48f * edgeFactor, rate);
+            }
         }
     }
 
@@ -1986,6 +1903,7 @@ public sealed partial class MusicSpectrumControl : Grid
 
     private static float GetIdleOpacity(MusicSpectrumMode mode) => mode switch
     {
+        MusicSpectrumMode.PeakHoldBars => 0.36f,
         MusicSpectrumMode.MiniBadge => 0.42f,
         MusicSpectrumMode.VinylRadialHalo => 0.28f,
         MusicSpectrumMode.WaveformScrub => 0.52f,

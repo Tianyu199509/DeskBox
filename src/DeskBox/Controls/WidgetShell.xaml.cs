@@ -767,6 +767,22 @@ public sealed partial class WidgetShell : UserControl
         set => SetValue(CustomBackgroundFitProperty, value);
     }
 
+    private double _photoOpacity = 1;
+
+    internal void SetPhotoTransparency(double percent)
+    {
+        _photoOpacity = 1 - Math.Clamp(percent, 0, 100) / 100d;
+        UpdatePhotoOpacity();
+    }
+
+    private void UpdatePhotoOpacity()
+    {
+        // Fade the image and its contrast scrim as one layer. This host also
+        // displays custom colors and simulated Mica when there is no photo.
+        CustomBackgroundClipHost.Opacity = CustomBackgroundSource is not null ||
+            CustomBackgroundPanoramaSource is not null ? _photoOpacity : 1;
+    }
+
     /// <summary>Scrim strength over the background image, 0 (clear) to 1 (solid).</summary>
     public double CustomBackgroundDim
     {
@@ -1131,6 +1147,8 @@ public sealed partial class WidgetShell : UserControl
     public Button AddActionButton => AddButton;
     public Button QuickSettingsActionButton => QuickSettingsButton;
     public Button CollapseActionButton => CollapseButton;
+    internal Button TemporaryPinActionButton => TemporaryPinButton;
+    internal bool HasCompactPress => _isCollapsed && _isDragHandlePressed;
     public Button? CompactExpandActionButton => CompactExpandButton;
     public FrameworkElement? OverlayDragHandleElement => OverlayDragHandle;
 
@@ -1596,6 +1614,7 @@ public sealed partial class WidgetShell : UserControl
     public void SetCompactInteractionMode(bool usesSmartBehavior)
     {
         _usesSmartCompactBehavior = usesSmartBehavior;
+        TemporaryPinButton.Visibility = usesSmartBehavior ? Visibility.Visible : Visibility.Collapsed;
         ApplyCompactAdaptiveLayout();
         ApplyCompactActionVisibility(animate: false);
     }
@@ -2585,97 +2604,6 @@ public sealed partial class WidgetShell : UserControl
         ElementCompositionPreview.GetElementVisual(ShellContentPresenter).Opacity = opacity;
     }
 
-    public bool WarmCompactExpansionLayout(
-        double targetWindowWidth,
-        double targetWindowHeight,
-        double expandedOuterRadius,
-        double compactOuterRadius,
-        double compactInnerRadius,
-        double compactMediaRadius,
-        string contentMode,
-        WidgetCompactExpansionAnchor expansionAnchor = WidgetCompactExpansionAnchor.LeftTop)
-    {
-        if (!_isCollapsed ||
-            _isCompactTransitionActive ||
-            ShellContent is null ||
-            !double.IsFinite(targetWindowWidth) ||
-            !double.IsFinite(targetWindowHeight) ||
-            targetWindowWidth <= 0 ||
-            targetWindowHeight <= 0)
-        {
-            return false;
-        }
-
-        bool prepared = false;
-        try
-        {
-            BeginResponsiveLayoutTransition(
-                isCollapsing: false,
-                targetWindowWidth,
-                targetWindowHeight,
-                expansionAnchor,
-                frozenWindowWidth: targetWindowWidth,
-                frozenWindowHeight: targetWindowHeight);
-            prepared = PrepareCompactTransition(
-                collapsed: false,
-                expandedOuterRadius,
-                compactOuterRadius,
-                compactInnerRadius,
-                compactMediaRadius,
-                WidgetCompactTransitionVisualProfile.Resolve(
-                    SettingsService.WidgetCompactAnimationNone, 0, false));
-            if (!prepared)
-            {
-                return false;
-            }
-
-            // The compact layer remains fully opaque while the expanded title and
-            // body are measured at their real target size behind it. This realizes
-            // templates and performs the first expensive XAML layout without moving
-            // or resizing the native window.
-            double titleHeight = 0;
-            if (!IsOverlayChromeMode)
-            {
-                TitleBarGrid.Measure(new Windows.Foundation.Size(
-                    targetWindowWidth,
-                    double.PositiveInfinity));
-                titleHeight = Math.Max(
-                    ResolveTitleBarLayoutHeight(),
-                    TitleBarGrid.DesiredSize.Height);
-            }
-            double contentHeight = Math.Max(1, targetWindowHeight - titleHeight);
-            var titleSize = new Windows.Foundation.Size(targetWindowWidth, titleHeight);
-            var contentSize = new Windows.Foundation.Size(targetWindowWidth, contentHeight);
-
-            if (titleHeight > 0 && TitleBarGrid.Visibility == Visibility.Visible)
-            {
-                TitleBarGrid.Measure(titleSize);
-                TitleBarGrid.Arrange(new Windows.Foundation.Rect(0, 0, titleSize.Width, titleSize.Height));
-            }
-
-            ShellContentPresenter.Measure(contentSize);
-            ShellContentPresenter.Arrange(
-                new Windows.Foundation.Rect(0, 0, contentSize.Width, contentSize.Height));
-
-            // ActualWidth/ActualHeight are constrained by the still-compact
-            // native host and can remain zero even though the expanded visual
-            // tree completed Measure/Arrange at the requested target size.
-            // Reaching this point without an exception is the readiness signal;
-            // treating host-clipped ActualSize as failure caused the same hidden
-            // layout to repeat every retry interval until the user expanded it.
-            PrewarmCompactTransitionCompositionResources();
-            return true;
-        }
-        finally
-        {
-            CompleteResponsiveLayoutTransition();
-            if (prepared || _isCompactTransitionActive || !_isCollapsed)
-            {
-                CompleteCompactTransition(collapsed: true, contentMode);
-            }
-        }
-    }
-
     public bool PrepareCompactTransition(
         bool collapsed,
         double expandedOuterRadius,
@@ -3410,6 +3338,23 @@ public sealed partial class WidgetShell : UserControl
     {
         if (previous is not null)
         {
+            if (presentation.IsClockTickFrom(previous))
+            {
+                // A clock must not restart its summary marquee, pulse or
+                // fade the image once a second. Re-measure a scrolling title
+                // only when its length changes (e.g. 9:59 to 10:00).
+                bool remeasure = previous.Title.Length != presentation.Title.Length &&
+                    _compactMarqueePrimary != CompactSummaryText;
+                if (remeasure) StopCompactMarquee();
+                _compactPresentation = presentation;
+                CompactTitleText.Text = presentation.Title;
+                if (CompactTitleMarqueeClone is not null)
+                    CompactTitleMarqueeClone.Text = presentation.Title;
+                CompactTitleIcon.LabelText = presentation.Title;
+                if (remeasure) QueueCompactMarquee();
+                return;
+            }
+
             WidgetCompactPresentation previousWithCurrentProgress = previous with
             {
                 Progress = presentation.Progress,
@@ -4460,19 +4405,23 @@ public sealed partial class WidgetShell : UserControl
         double targetBgOpacity = visible ? 1 : 0;
         double targetOverlayOpacity = visible ? ResolveFullBleedOverlayOpacity() : 0;
 
-        if (SystemAnimationsEnabled() &&
-            _compactFullBleedVisibilityStoryboard.IsActiveFor(visible))
+        var key = (visible, targetOverlayOpacity);
+        bool animate = SystemAnimationsEnabled();
+        if (animate && _compactFullBleedVisibilityStoryboard.IsActiveFor(key))
         {
             return;
         }
 
-        if (!SystemAnimationsEnabled())
-        {
-            _compactFullBleedVisibilityStoryboard.StopAndClear();
-            CompactFullBleedBackground.Opacity = targetBgOpacity;
-            CompactFullBleedOverlay.Opacity = targetOverlayOpacity;
-            return;
-        }
+        // StoryboardSlot stops and detaches clocks on completion. Commit the
+        // destination as the base value first, so stopping an animation never
+        // reveals the initial transparent background. No completion callback
+        // may write an old widget's target after a rapid group switch.
+        double fromBackground = CompactFullBleedBackground.Opacity;
+        double fromOverlay = CompactFullBleedOverlay.Opacity;
+        _compactFullBleedVisibilityStoryboard.StopAndClear();
+        CompactFullBleedBackground.Opacity = targetBgOpacity;
+        CompactFullBleedOverlay.Opacity = targetOverlayOpacity;
+        if (!animate || (fromBackground == targetBgOpacity && fromOverlay == targetOverlayOpacity)) return;
 
         var duration = TimeSpan.FromMilliseconds(250);
         var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
@@ -4480,6 +4429,7 @@ public sealed partial class WidgetShell : UserControl
 
         var bgAnim = new DoubleAnimation
         {
+            From = fromBackground,
             To = targetBgOpacity,
             Duration = new Duration(duration),
             EasingFunction = easing
@@ -4490,6 +4440,7 @@ public sealed partial class WidgetShell : UserControl
 
         var overlayAnim = new DoubleAnimation
         {
+            From = fromOverlay,
             To = targetOverlayOpacity,
             Duration = new Duration(duration),
             EasingFunction = easing
@@ -4498,7 +4449,7 @@ public sealed partial class WidgetShell : UserControl
         Storyboard.SetTargetProperty(overlayAnim, "Opacity");
         storyboard.Children.Add(overlayAnim);
 
-        _compactFullBleedVisibilityStoryboard.Begin(storyboard, visible);
+        _compactFullBleedVisibilityStoryboard.Begin(storyboard, key);
     }
 
     private double ResolveFullBleedOverlayOpacity() => Math.Clamp(
@@ -5255,6 +5206,8 @@ public sealed partial class WidgetShell : UserControl
         WidgetTitleBarMetricsCalculator.ApplyActionButton(NarrowActionsButton, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionButton(CloseButton, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionButton(CollapseButton, metrics);
+        WidgetTitleBarMetricsCalculator.ApplyActionButton(TemporaryPinButton, metrics);
+        WidgetTitleBarMetricsCalculator.ApplyActionIcon(TemporaryPinIcon, metrics);
         WidgetActionIconHelper.ApplyPairSize(PositionLockButtonIcon, PositionLockButtonFilledIcon, metrics);
         WidgetActionIconHelper.ApplyPairSize(SizeLockButtonIcon, SizeLockButtonFilledIcon, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionIcon(AddButtonIcon, metrics);
@@ -5557,6 +5510,7 @@ public sealed partial class WidgetShell : UserControl
                 ? Windows.UI.Color.FromArgb(0xFF, 0x00, 0x00, 0x00)
                 : Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
         CustomBackgroundScrim.Opacity = dim;
+        UpdatePhotoOpacity();
         CustomBackgroundScrim.Visibility = imageActive ? Visibility.Visible : Visibility.Collapsed;
         SyncMaterialBackdropCornerRadius();
     }
@@ -5798,6 +5752,7 @@ public sealed partial class WidgetShell : UserControl
              SizeLockButton.Visibility == Visibility.Visible ||
              AddButton.Visibility == Visibility.Visible ||
              QuickSettingsButton.Visibility == Visibility.Visible ||
+             TemporaryPinButton.Visibility == Visibility.Visible ||
              MoreButton.Visibility == Visibility.Visible ||
              CloseButton.Visibility == Visibility.Visible ||
              _isCollapseActionAvailable);
@@ -5847,7 +5802,7 @@ public sealed partial class WidgetShell : UserControl
         var border = isOverlay ? CreateOpaqueOverlayButtonBorder() : transparent;
         var thickness = isOverlay ? new Thickness(0.8) : new Thickness(0);
 
-        foreach (var button in new[] { PositionLockButton, SizeLockButton, AddButton, QuickSettingsButton, CollapseButton, MoreButton, CloseButton })
+        foreach (var button in new[] { PositionLockButton, SizeLockButton, AddButton, QuickSettingsButton, TemporaryPinButton, CollapseButton, MoreButton, CloseButton })
         {
             button.Background = background;
             button.BorderBrush = border;
@@ -6013,7 +5968,7 @@ public sealed partial class WidgetShell : UserControl
                     isActiveMoveDrag ? 1.0 : 0.92,
                     0.0,
                     0.16),
-                WidgetCompactDragAffordanceStage.LockedCue => (0.88, 0.0, 0.85, 0.26),
+                WidgetCompactDragAffordanceStage.LockedCue => (0.46, 0.0, 0.85, 0.26),
                 _ => (0.0, 0.0, 0.0, 1.0)
             };
 

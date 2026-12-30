@@ -13,6 +13,7 @@ public sealed partial class WidgetManager
         _storageMigration ??= new(_settingsService.ManagedStorageMigrationDirectory);
     internal ManagedStorageMigrationDiagnostic? StorageMigrationDiagnostic => _storageMigration?.Diagnostic;
     internal bool IsStorageMigrationRunning => _isStorageMigrationRunning;
+    internal bool StorageMoveNeedsAttention { get; private set; }
 
     /// <summary>
     /// Main-process post-commit hook for host-level side effects (Desktop shortcut
@@ -46,6 +47,10 @@ public sealed partial class WidgetManager
             var widgets = CaptureStorageMigrationWidgets();
             activeFolders = BuildStorageMigrationFolders(oldRoot, newRoot, widgets);
             var orphanFolders = BuildOrphanMigrationFolders(oldRoot, newRoot, activeFolders);
+            if (options.EmptySwitchPlan is { } plan &&
+                (!activeFolders.SequenceEqual(plan) || orphanFolders.Count != 0))
+                throw new StorageMigrationException(StorageMigrationProblem.SourceChanged,
+                    "The empty storage selection changed before it could be switched.");
             folders = options.IncludeOrphanFolders && orphanFolders.Count > 0
                 ? [.. activeFolders, .. orphanFolders]
                 : activeFolders;
@@ -60,7 +65,11 @@ public sealed partial class WidgetManager
             using var transfer = _fileService.TransferSessions.Begin(folders.Select(f =>
                 new FileTransferRegistration(f.SourceFolder, f.DestinationFolder, SourceIsDirectory: true)), isMove: true);
 
-            bool useSameVolumeMove = await StorageMigration.ShouldUseSameVolumeMoveAsync(newRoot, folders);
+            // An existing, verified empty reservation is reused in place.
+            // Atomic directory moves always require an absent destination.
+            bool useSameVolumeMove = (options.EmptySwitchPlan is null ||
+                !folders.Any(f => Directory.Exists(f.DestinationFolder))) &&
+                await StorageMigration.ShouldUseSameVolumeMoveAsync(newRoot, folders);
 
             if (useSameVolumeMove)
             {
@@ -72,26 +81,16 @@ public sealed partial class WidgetManager
                 watchersSuspended = true;
 
                 var (journal, createdNewRoot) = await StorageMigration.MoveSameVolumeAsync(oldRoot, newRoot, folders, options);
-                ManagedStorageOwnershipFileOps.CommitMigrationDestinationOwnership(
-                    newRoot,
-                    folders.Select(static f => f.ManagedFolderName),
-                    preExistingDestinationFolders);
-
-                if (!ValidateWidgetSnapshotUnchanged(oldRoot, widgets, activeFolders))
-                {
-                    ManagedStorageMigrationService.RollbackSameVolumeMoves(journal, createdNewRoot);
-                    throw new IOException("Widget storage settings changed while moving. No migration settings were committed.");
-                }
-
                 int movedFiles = journal.FileCount;
-                journal.State = "Committing";
-                await StorageMigration.SaveAsync(journal);
-                options.Progress?.Report(new(ManagedStorageMigrationPhase.Committing, movedFiles, movedFiles,
-                    journal.TotalBytes, journal.TotalBytes, null, StepIndex: 1, TotalSteps: 1));
-
                 try
                 {
-                    await CommitStorageMigrationSettingsAsync(oldRoot, newRoot, widgets, activeFolders);
+                    journal.State = "Committing";
+                    await StorageMigration.SaveAsync(journal);
+                    options.Progress?.Report(new(ManagedStorageMigrationPhase.Committing, movedFiles, movedFiles,
+                        journal.TotalBytes, journal.TotalBytes, null, StepIndex: 1, TotalSteps: 1));
+
+                    await CommitStorageMigrationSettingsAsync(journal, widgets, activeFolders,
+                        preExistingDestinationFolders, options.EmptySwitchPlan is not null);
                 }
                 catch
                 {
@@ -118,10 +117,7 @@ public sealed partial class WidgetManager
 
                 await RunPostCommitHostSyncAsync(oldRoot, newRoot);
 
-                ManagedStorageOwnershipFileOps.TryPruneEmptyAbandonedOriginRoot(
-                    oldRoot,
-                    folders.Select(static f => f.ManagedFolderName).ToArray(),
-                    ManagedStorageMigrationService.TemporaryFolderName);
+                ManagedStorageMigrationService.TryPruneEmptyAbandonedOriginRoot(journal);
 
                 bool oldRootExists = Directory.Exists(StorageMigrationNativeMethods.Extended(oldRoot));
                 App.Log($"[ManagedStorageMigration] Same-volume committed id={journal.Id} files={movedFiles} bytes={journal.TotalBytes} oldRootExists={oldRootExists}");
@@ -147,10 +143,6 @@ public sealed partial class WidgetManager
             {
                 App.Log($"[ManagedStorageMigration] Cross-volume transaction requested widgets={activeFolders.Count} orphans={migratedOrphans} retainOriginals={options.RetainOriginals} source='{oldRoot}' target='{newRoot}'");
                 var (journal, resumed) = await StorageMigration.CopyAsync(oldRoot, newRoot, folders, options);
-                ManagedStorageOwnershipFileOps.CommitMigrationDestinationOwnership(
-                    newRoot,
-                    folders.Select(static f => f.ManagedFolderName),
-                    preExistingDestinationFolders);
                 options.CancellationToken.ThrowIfCancellationRequested();
 
                 // A component created/removed/repointed during copying invalidates the
@@ -165,7 +157,8 @@ public sealed partial class WidgetManager
                 options.Progress?.Report(new(ManagedStorageMigrationPhase.Committing, copiedFiles, copiedFiles,
                     journal.TotalBytes, journal.TotalBytes, null, StepIndex: 2, TotalSteps: totalSteps));
 
-                await CommitStorageMigrationSettingsAsync(oldRoot, newRoot, widgets, activeFolders);
+                await CommitStorageMigrationSettingsAsync(journal, widgets, activeFolders,
+                    preExistingDestinationFolders, options.EmptySwitchPlan is not null);
 
                 committed = true;
                 journal.State = "Committed";
@@ -212,10 +205,7 @@ public sealed partial class WidgetManager
                     remainingSourceFiles = cleanup.RemainingFileCount;
                     if (remainingSourceFiles == 0)
                     {
-                        ManagedStorageOwnershipFileOps.TryPruneEmptyAbandonedOriginRoot(
-                            oldRoot,
-                            folders.Select(static f => f.ManagedFolderName).ToArray(),
-                            ManagedStorageMigrationService.TemporaryFolderName);
+                        ManagedStorageMigrationService.TryPruneEmptyAbandonedOriginRoot(journal);
                     }
                 }
 
@@ -319,15 +309,38 @@ public sealed partial class WidgetManager
 
     internal async Task RecoverManagedStorageCommitAsync()
     {
+        StorageMoveNeedsAttention = false;
         try
         {
             bool hasUnresolvedPendingCommit = false;
             foreach (var journal in await StorageMigration.ReadPendingCommitsAsync())
             {
+                string root = _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath;
+                if (journal is { State: "Failed", LastOutcome: ManagedStorageMigrationService.UnverifiedMove })
+                {
+                    // A later startup must not infer a successful switch from
+                    // the same unverified paths. A new root is independent.
+                    hasUnresolvedPendingCommit |= ManagedStorageMigrationService.Same(root, journal.OldRootPath) ||
+                        ManagedStorageMigrationService.Same(root, journal.NewRootPath);
+                    continue;
+                }
                 var activeFolders = journal.Folders.Where(static f => !f.IsOrphan).ToList();
                 var widgets = activeFolders.Select(f => _settingsService.Settings.WidgetLayout.Widgets
                     .FirstOrDefault(w => w.Id == f.WidgetId && !IsDeleted(w.Id))).ToList();
                 if (widgets.Any(w => w is null))
+                {
+                    hasUnresolvedPendingCommit = true;
+                    continue;
+                }
+
+                // A failed commit can be followed by a new mapping before
+                // restart. The journal owns only its two recorded endpoints.
+                bool known = activeFolders.Select((f, i) =>
+                    widgets[i]!.FollowsDefaultStoragePath &&
+                    (ManagedStorageMigrationService.Same(widgets[i]!.MappedFolderPath, f.DestinationFolder) ||
+                     ManagedStorageMigrationService.Same(widgets[i]!.MappedFolderPath, f.OriginalMappedFolderPath))).All(v => v);
+                if (!known || (!ManagedStorageMigrationService.Same(root, journal.NewRootPath) &&
+                               !ManagedStorageMigrationService.Same(root, journal.OldRootPath)))
                 {
                     hasUnresolvedPendingCommit = true;
                     continue;
@@ -340,17 +353,36 @@ public sealed partial class WidgetManager
 
                 if (isSameVolume)
                 {
-                    bool allAtDestination = journal.Folders.All(f =>
-                        Directory.Exists(f.DestinationFolder) && !Directory.Exists(f.SourceFolder));
-                    bool allAtSource = journal.Folders.All(f =>
-                        Directory.Exists(f.SourceFolder) && !Directory.Exists(f.DestinationFolder));
+                    bool identified = ManagedStorageMigrationService.TryRecoverMoveIdentities(journal, widgets);
+                    if (!identified || !ManagedStorageMigrationService.AllMoveEndpointsVerified(journal))
+                    {
+                        hasUnresolvedPendingCommit = true;
+                        if (journal.LastOutcome != ManagedStorageMigrationService.UnverifiedMove)
+                        {
+                            StorageMoveNeedsAttention = true;
+                            App.Log($"[ManagedStorageMigration] Cannot verify move {journal.Id}. Check both locations. No folders moved or rebound.");
+                            // Missing historical proof cannot be recovered by
+                            // learning a new ID during a later startup sweep.
+                            // Offline volumes with known IDs can be retried.
+                            if (!identified)
+                            {
+                                journal.LastStage = journal.State;
+                                journal.State = "Failed";
+                            }
+                            journal.LastOutcome = ManagedStorageMigrationService.UnverifiedMove;
+                            await StorageMigration.SaveAsync(journal);
+                        }
+                        continue;
+                    }
+                    if (journal.LastOutcome == ManagedStorageMigrationService.UnverifiedMove) journal.LastOutcome = null;
+                    bool allAtDestination = ManagedStorageMigrationService.AllMovedFoldersInPlace(journal, destination: true);
+                    bool allAtSource = ManagedStorageMigrationService.AllMovedFoldersInPlace(journal, destination: false);
 
                     if (!allAtDestination && !allAtSource && journal.State == "Moving")
                     {
                         // Crash happened mid-move before Committing: return moved folders to source.
                         ManagedStorageMigrationService.RollbackSameVolumeMoves(journal, createdNewRoot: false);
-                        allAtSource = journal.Folders.All(f =>
-                            Directory.Exists(f.SourceFolder) && !Directory.Exists(f.DestinationFolder));
+                        allAtSource = ManagedStorageMigrationService.AllMovedFoldersInPlace(journal, destination: false);
                     }
 
                     if (allAtDestination)
@@ -415,10 +447,6 @@ public sealed partial class WidgetManager
 
                 bool allNew = activeFolders.Select((f, i) =>
                     ManagedStorageMigrationService.Same(widgets[i]!.MappedFolderPath, f.DestinationFolder)).All(v => v);
-                bool known = activeFolders.Select((f, i) =>
-                    ManagedStorageMigrationService.Same(widgets[i]!.MappedFolderPath, f.DestinationFolder) ||
-                    ManagedStorageMigrationService.Same(widgets[i]!.MappedFolderPath, f.OriginalMappedFolderPath)).All(v => v);
-                string root = _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath;
                 if (allNew && ManagedStorageMigrationService.Same(root, journal.NewRootPath))
                 {
                     await TryRebaseCommittedOrganizationHistoryAsync(activeFolders, refreshCopiedDestinationIdentities: true);
@@ -426,8 +454,7 @@ public sealed partial class WidgetManager
                     journal.Entries.Clear();
                     await StorageMigration.SaveAsync(journal);
                 }
-                else if (known && (ManagedStorageMigrationService.Same(root, journal.NewRootPath) ||
-                                  ManagedStorageMigrationService.Same(root, journal.OldRootPath)))
+                else
                 {
                     // Interrupted metadata commit: return every affected mapping
                     // to its untouched original. No file access/deletion is needed,
@@ -443,6 +470,8 @@ public sealed partial class WidgetManager
                                 activeFolders[i].OriginalMappedFolderPath);
                             widgets[i]!.MappedFolderPath = activeFolders[i].OriginalMappedFolderPath;
                             widgets[i]!.ManagedFolderName = activeFolders[i].OriginalManagedFolderName;
+                            ManagedStorageMigrationService.RestoreSourceIdentity(
+                                journal, activeFolders[i], widgets[i]!);
                         }
                     });
                     if (await _settingsService.SaveCheckedAsync(notifySubscribers: false))
@@ -454,10 +483,6 @@ public sealed partial class WidgetManager
                     {
                         hasUnresolvedPendingCommit = true;
                     }
-                }
-                else
-                {
-                    hasUnresolvedPendingCommit = true;
                 }
             }
 
@@ -489,26 +514,40 @@ public sealed partial class WidgetManager
     }
 
     private async Task CommitStorageMigrationSettingsAsync(
-        string oldRoot,
-        string newRoot,
+        StorageMigrationJournal journal,
         List<WidgetConfig> widgets,
-        List<ManagedStorageMigrationFolder> activeFolders)
+        List<ManagedStorageMigrationFolder> activeFolders,
+        string[] preExistingDestinationFolders,
+        bool requireEmpty)
     {
+        string oldRoot = journal.OldRootPath;
+        string newRoot = journal.NewRootPath;
+        using var directories = await Task.Run(() =>
+            ManagedStorageMigrationService.CommitDirectories.Pin(journal, requireEmpty));
+        await Task.Run(() => ManagedStorageOwnershipFileOps.CommitMigrationDestinationOwnership(
+            newRoot, journal.Folders.Select(static f => f.ManagedFolderName), preExistingDestinationFolders));
+        var previousIdentities = new Dictionary<string, string?>(StringComparer.Ordinal);
+        bool applied = false;
+
         void ApplyNewPaths()
         {
             _settingsService.MutateGraphUnderLock(() =>
             {
+                if (!ValidateWidgetSnapshotUnchanged(oldRoot, widgets, activeFolders))
+                    throw new IOException("Widget storage settings changed before commit.");
+                applied = true;
                 _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath = newRoot;
                 foreach (var widget in widgets)
                 {
                     var folder = activeFolders.Single(f => f.WidgetId == widget.Id);
+                    previousIdentities[widget.Id] = widget.Metadata?.GetValueOrDefault(WidgetFolderIdentityService.MetadataKey);
                     WidgetPathRebaseHelper.RebaseFolderTree(
                         widget,
                         folder.OriginalMappedFolderPath,
                         folder.DestinationFolder);
                     widget.ManagedFolderName = folder.ManagedFolderName;
                     widget.MappedFolderPath = folder.DestinationFolder;
-                    DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(widget);
+                    WidgetFolderIdentityService.SetPersistedIdentity(widget, directories[widget.Id]);
                 }
             });
         }
@@ -517,16 +556,29 @@ public sealed partial class WidgetManager
         {
             _settingsService.MutateGraphUnderLock(() =>
             {
-                _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath = oldRoot;
+                // A concurrent rebind or a replacement widget owns its own
+                // mapping. Undo only fields still carrying this proposal.
+                if (_settingsService.Settings.FileWidget.DefaultManagedStorageRootPath == newRoot)
+                    _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath = oldRoot;
                 foreach (var widget in widgets)
                 {
                     var folder = activeFolders.Single(f => f.WidgetId == widget.Id);
+                    if (!ReferenceEquals(FindConfig(widget.Id), widget) || !widget.FollowsDefaultStoragePath ||
+                        widget.MappedFolderPath != folder.DestinationFolder ||
+                        !previousIdentities.TryGetValue(widget.Id, out string? previous)) continue;
                     WidgetPathRebaseHelper.RebaseFolderTree(
                         widget,
                         folder.DestinationFolder,
                         folder.OriginalMappedFolderPath);
-                    widget.ManagedFolderName = folder.OriginalManagedFolderName;
+                    if (widget.ManagedFolderName == folder.ManagedFolderName)
+                        widget.ManagedFolderName = folder.OriginalManagedFolderName;
                     widget.MappedFolderPath = folder.OriginalMappedFolderPath;
+                    if (WidgetFolderIdentityService.TryGetPersistedIdentity(widget, out var current) &&
+                        current == directories[widget.Id])
+                    {
+                        if (previous is null) WidgetFolderIdentityService.ClearPersistedIdentity(widget);
+                        else widget.Metadata[WidgetFolderIdentityService.MetadataKey] = previous;
+                    }
                 }
             });
         }
@@ -542,7 +594,7 @@ public sealed partial class WidgetManager
             if (!await _settingsService.SaveCheckedAsync())
                 throw new IOException("The verified migration could not persist the new storage settings.");
         }
-        catch
+        catch when (applied)
         {
             await RunOnUiThreadIfAvailableAsync(() =>
             {
@@ -670,7 +722,7 @@ public sealed partial class WidgetManager
                     .Select(w => w.Id)
                     .ToHashSet()
                     .SetEquals(widgets.Select(w => w.Id)) &&
-                !widgets.Any(w => activeFolders.All(f => f.WidgetId != w.Id ||
+                !widgets.Any(w => !ReferenceEquals(FindConfig(w.Id), w) || activeFolders.All(f => f.WidgetId != w.Id ||
                     f.OriginalMappedFolderPath != w.MappedFolderPath ||
                     f.OriginalManagedFolderName != w.ManagedFolderName));
         });
@@ -773,6 +825,7 @@ public sealed partial class WidgetManager
                 throw new IOException("Managed folder names must be unique, direct children of the selected root.");
             string source = Path.GetFullPath(string.IsNullOrWhiteSpace(widget.MappedFolderPath)
                 ? Path.Combine(oldRoot, name) : widget.MappedFolderPath);
+            ManagedStorageMigrationService.RequireManagedSource(widget, source, oldRoot, widgets);
             string destination = Path.Combine(newRoot, name);
             try { EnsureFileWidgetPathAvailable(destination, widget.Id, candidateFollowsDefaultStoragePath: true); }
             catch (InvalidOperationException ex)
@@ -815,55 +868,34 @@ public sealed partial class WidgetManager
 
         var widgets = CaptureStorageMigrationWidgets();
         var plannedFolders = BuildStorageMigrationFolders(oldRoot, newRoot, widgets);
-        foreach (var folder in plannedFolders)
+        // A missing folder after a cross-device restore is not an empty
+        // folder. Do not even prepare the destination until every source
+        // is positively identified as empty. The normal preview explains
+        // missing or unavailable paths without changing either side.
+        if (!await Task.Run(() => plannedFolders.All(folder =>
         {
-            if (Directory.Exists(folder.SourceFolder) &&
-                Directory.EnumerateFileSystemEntries(StorageMigrationNativeMethods.Extended(folder.SourceFolder)).Any())
-            {
-                return null;
-            }
-        }
+            token.ThrowIfCancellationRequested();
+            if (!Directory.Exists(folder.SourceFolder)) return false;
+            FileService.RequireStoragePath(folder.SourceFolder, directory: true);
+            return !Directory.EnumerateFileSystemEntries(StorageMigrationNativeMethods.Extended(folder.SourceFolder)).Any()
+                && StorageMigrationNativeMethods.ReadStreams(folder.SourceFolder).Count == 0;
+        }), token)) return null;
 
         if (GetOrphanManagedStorageFolders().Count > 0)
         {
             return null;
         }
 
-        // Clear empty DeskBox-owned destination folders before preview so switching
-        // back and forth between empty roots succeeds seamlessly.
-        foreach (var folder in plannedFolders)
-        {
-            ManagedStorageOwnershipFileOps.TryClearEmptyOwnedDestinationFolder(
-                newRoot,
-                folder.ManagedFolderName,
-                folder.DestinationFolder);
-        }
-
         ManagedStorageMigrationPreview preview =
-            await PreviewManagedStorageMigrationAsync(newRoot, token);
-        if (preview.FileCount > 0 ||
-            preview.CopiesRemoved ||
-            preview.HasPendingResumeCopies ||
-            preview.OrphanFolderCount > 0)
+            await StorageMigration.PreviewAsync(newRoot, plannedFolders, [], token, allowOwnedEmpty: true);
+        if (preview.Mode != ManagedStorageMigrationMode.EmptySwitch)
         {
             return null;
         }
 
-        StopManagedStorageRootWatcher();
         ManagedStorageMigrationResult result = await UpdateDefaultManagedStorageRootAsync(
             newRoot,
-            new ManagedStorageMigrationOptions(CancellationToken: token));
-
-        ManagedStorageOwnershipFileOps.TryPruneEmptyAbandonedOriginRoot(
-            oldRoot,
-            plannedFolders.Select(static f => f.ManagedFolderName).ToArray(),
-            ManagedStorageMigrationService.TemporaryFolderName);
-        EnsureManagedStorageRootWatcherStarted();
-
-        return result with
-        {
-            Mode = ManagedStorageMigrationMode.EmptySwitch,
-            OldRootStillExists = Directory.Exists(StorageMigrationNativeMethods.Extended(oldRoot))
-        };
+            new ManagedStorageMigrationOptions(CancellationToken: token) { EmptySwitchPlan = plannedFolders });
+        return result with { Mode = ManagedStorageMigrationMode.EmptySwitch };
     }
 }

@@ -12,7 +12,30 @@ public sealed partial class TodoWidgetViewModel
 {
     public async Task InitializeAsync()
     {
-        var data = await _store.LoadAsync();
+        // A refresh must not reload an old snapshot or sweep note attachments
+        // between staging them and committing the new rows.
+        await _saveGate.WaitAsync();
+        try { await InitializeCoreAsync(); }
+        finally { _saveGate.Release(); }
+    }
+
+    internal async Task TryAdoptListsAsync(string root, IReadOnlySet<string> claimed)
+    {
+        await _saveGate.WaitAsync();
+        try
+        {
+            if (_isDisposed || _store.IsReadOnly || SelectedDetailItem is not null || IsCreatingDetailItem) return;
+            if (await TodoWidgetStore.TryAdoptListsAsync(root, WidgetId, claimed))
+                await InitializeCoreAsync();
+        }
+        finally { _saveGate.Release(); }
+    }
+
+    private async Task InitializeCoreAsync()
+    {
+        if (_isDisposed) return;
+        var data = await _store.LoadForEditingAsync();
+        if (_isDisposed) return;
 
         SelectedDetailItem = null;
         IsCreatingDetailItem = false;
@@ -37,10 +60,25 @@ public sealed partial class TodoWidgetViewModel
         RefreshCountProperties();
         RefreshUndoProperties();
         IsInitialized = true;
-        await ReclaimUnreferencedAttachmentsAsync(startupSweep: true);
+        if (!_store.IsReadOnly)
+            await ReclaimUnreferencedAttachmentsAsync(startupSweep: true);
     }
 
-    public async Task<TodoItemViewModel?> AddInputAsync()
+    private long _draftRevision;
+    private Task<TodoItemViewModel?>? _pendingAdd;
+    private long _submittingRevision;
+
+    public Task<TodoItemViewModel?> AddInputAsync()
+    {
+        if (!CanAddInput || !ScheduleDraft.Current.CanSave)
+            return Task.FromResult<TodoItemViewModel?>(null);
+        long revision = _draftRevision;
+        if (_pendingAdd is { IsCompleted: false } current && _submittingRevision == revision) return current;
+        _submittingRevision = revision;
+        return _pendingAdd = CommitInputAsync(revision);
+    }
+
+    private async Task<TodoItemViewModel?> CommitInputAsync(long revision)
     {
         ResolveDraftContextMetadata(
             out bool isImportant,
@@ -51,7 +89,7 @@ public sealed partial class TodoWidgetViewModel
         var schedule = ScheduleDraft.Current;
         if (schedule.Issue != Helpers.ScheduleIssue.None) return null;
         var item = await AddItemCoreAsync(InputText, isImportant, dueDate, colorMarker, hasDueTime, recurrenceMode, schedule);
-        if (item is not null)
+        if (item is not null && revision == _draftRevision)
         {
             _suppressDraftManualOverrideTracking = true;
             try
@@ -126,23 +164,21 @@ public sealed partial class TodoWidgetViewModel
             SortOrder = 0
         };
         schedule?.ApplyTo(item);
-        var viewModel = CreateItemViewModel(item);
-
-        if (NewTaskPosition == SettingsService.TodoNewTaskPositionBottom)
+        var row = CreateItemViewModel(item);
+        bool append = NewTaskPosition == SettingsService.TodoNewTaskPositionBottom;
+        await _saveGate.WaitAsync();
+        try
         {
-            Items.Add(viewModel);
+            // A failed write leaves the input and the previous list untouched.
+            await PersistAsync(item, append);
+            if (append) Items.Add(row);
+            else Items.Insert(0, row);
+            _lastSingleCreatedItemId = row.Id;
+            NormalizeSortOrders();
+            RefreshAfterWrite();
+            return row;
         }
-        else
-        {
-            Items.Insert(0, viewModel);
-        }
-
-        _lastSingleCreatedItemId = viewModel.Id;
-        NormalizeSortOrders();
-        RefreshVisibleItems();
-        RefreshCountProperties();
-        await SaveAsync();
-        return viewModel;
+        finally { _saveGate.Release(); }
     }
 
     [GeneratedRegex(@"^\s*(?:[-*+]\s*\[(?<checked>[xX ])\]\s*|(?<box>[☐☑✓✔✅])\s*|[-*+•]\s+|\d{1,3}[.)]\s+)", RegexOptions.CultureInvariant)]
@@ -271,117 +307,8 @@ public sealed partial class TodoWidgetViewModel
     }
 
     public async Task<int> ImportQuickCaptureItemsAsync(
-        IReadOnlyList<QuickCaptureItem> sourceItems,
-        bool applyActiveFilterContext = true)
-    {
-        if (sourceItems is null || sourceItems.Count == 0)
-        {
-            return 0;
-        }
-
-        QuickCaptureItem[] validItems = sourceItems
-            .Where(item => item is not null &&
-                           (!string.IsNullOrWhiteSpace(item.Body) || !string.IsNullOrWhiteSpace(item.Title) || !string.IsNullOrWhiteSpace(item.Url) || (item.Attachments?.Count ?? 0) > 0))
-            .ToArray();
-        if (validItems.Length == 0)
-        {
-            return 0;
-        }
-
-        string fallbackTitle = _localizationService.T("QuickCapture.Untitled");
-        DateTimeOffset now = CurrentUtcNow;
-        bool contextImportant = applyActiveFilterContext && SelectedFilter == TodoFilter.Important;
-        DateTimeOffset? contextDueDate = applyActiveFilterContext && SelectedFilter == TodoFilter.Today
-            ? TodoWidgetStore.NormalizeAllDayDueDate(_clock())
-            : null;
-        string? contextColor = applyActiveFilterContext ? MapColorFilterToMarker(SelectedColorFilter) : null;
-        bool insertBottom = NewTaskPosition == SettingsService.TodoNewTaskPositionBottom;
-        int topInsertIndex = 0;
-        var createdIds = new List<string>();
-
-        foreach (QuickCaptureItem source in validItems)
-        {
-            IReadOnlyList<(string Title, bool IsCompleted, List<TodoStep> Steps, string? Notes)> blueprints =
-                QuickCaptureTagParser.SplitItemsForTodoConversion(source, fallbackTitle);
-
-            for (int index = 0; index < blueprints.Count; index++)
-            {
-                (string title, bool isCompleted, List<TodoStep> steps, string? notes) = blueprints[index];
-                var todoItem = new TodoItem
-                {
-                    Id = Guid.NewGuid().ToString("N"),
-                    Text = title,
-                    IsCompleted = isCompleted,
-                    CompletedAt = isCompleted ? now : null,
-                    IsImportant = source.IsPinned || contextImportant,
-                    DueDate = contextDueDate,
-                    HasDueTime = false,
-                    ColorMarker = contextColor,
-                    Steps = steps,
-                    Notes = notes,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-
-                if (index == 0)
-                {
-                    foreach (TodoAttachment attachment in source.Attachments ?? [])
-                    {
-                        if (string.IsNullOrWhiteSpace(attachment.FilePath))
-                        {
-                            continue;
-                        }
-
-                        TodoAttachment cloned = attachment.Clone();
-                        if (cloned.IsManagedCopy && File.Exists(cloned.FilePath))
-                        {
-                            TodoAttachment? imported = await AttachmentStorageService.ImportPathAsync(
-                                cloned.FilePath,
-                                Path.Combine(_store.AttachmentDirectory, todoItem.Id),
-                                copyToManagedStorage: true);
-                            if (imported is not null)
-                            {
-                                todoItem.Attachments.Add(imported);
-                                continue;
-                            }
-                        }
-
-                        todoItem.Attachments.Add(cloned);
-                    }
-                }
-
-                TodoItemViewModel vm = CreateItemViewModel(todoItem);
-                if (insertBottom)
-                {
-                    Items.Add(vm);
-                }
-                else
-                {
-                    Items.Insert(Math.Clamp(topInsertIndex++, 0, Items.Count), vm);
-                }
-
-                createdIds.Add(vm.Id);
-            }
-        }
-
-        if (createdIds.Count == 0)
-        {
-            return 0;
-        }
-
-        _lastSingleCreatedItemId = createdIds.Count == 1 ? createdIds[0] : null;
-        _undoSnapshot = new TodoUndoSnapshot(
-            [],
-            _localizationService.T("Todo.Dropped"),
-            AddedItemIdsToRetract: createdIds);
-
-        NormalizeSortOrders();
-        RefreshVisibleItems();
-        RefreshCountProperties();
-        RefreshUndoProperties();
-        await SaveAsync();
-        return createdIds.Count;
-    }
+        IReadOnlyList<QuickCaptureItem> sourceItems, bool applyActiveFilterContext = true) =>
+        (await ImportNotesAsync(sourceItems, applyActiveFilterContext)).Created;
 
     public async Task<bool> UpdateItemTextAsync(string itemId, string? text)
     {
@@ -454,15 +381,7 @@ public sealed partial class TodoWidgetViewModel
             item.Item.SnoozeLastNotifiedAt = null;
             item.Item.GeneratedNextItemId = null;
 
-            if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                nextItem is not null)
-            {
-                item.Item.GeneratedNextItemId = nextItem.Id;
-                generatedIds = [nextItem.Id];
-                int currentIndex = Items.IndexOf(item);
-                var nextViewModel = CreateItemViewModel(nextItem);
-                Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), nextViewModel);
-            }
+            if (AddNextOccurrence(item, now) is { } nextId) generatedIds = [nextId];
 
             item.CompletedAt = now;
             item.IsCompleted = true;
@@ -576,15 +495,7 @@ public sealed partial class TodoWidgetViewModel
                 item.Item.SnoozeLastNotifiedAt = null;
                 item.Item.GeneratedNextItemId = null;
 
-                if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                    nextItem is not null)
-                {
-                    item.Item.GeneratedNextItemId = nextItem.Id;
-                    generatedIds.Add(nextItem.Id);
-                    int currentIndex = Items.IndexOf(item);
-                    var nextViewModel = CreateItemViewModel(nextItem);
-                    Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), nextViewModel);
-                }
+                if (AddNextOccurrence(item, now) is { } nextId) generatedIds.Add(nextId);
 
                 item.CompletedAt = now;
                 item.IsCompleted = true;
@@ -1044,13 +955,9 @@ public sealed partial class TodoWidgetViewModel
                 existingDeferred.Item.SnoozeLastNotifiedAt = null;
                 existingDeferred.UpdatedAt = now;
             }
-            else if (existingDeferred is null &&
-                     TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                     nextItem is not null)
+            else if (existingDeferred is null)
             {
-                item.Item.GeneratedNextItemId = nextItem.Id;
-                int currentIndex = Items.IndexOf(item);
-                Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), CreateItemViewModel(nextItem));
+                AddNextOccurrence(item, item.CompletedAt ?? now);
             }
         }
         else
@@ -1134,13 +1041,9 @@ public sealed partial class TodoWidgetViewModel
                     existingDeferred.Item.SnoozeLastNotifiedAt = null;
                     existingDeferred.UpdatedAt = now;
                 }
-                else if (existingDeferred is null &&
-                         TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                         nextItem is not null)
+                else if (existingDeferred is null)
                 {
-                    item.Item.GeneratedNextItemId = nextItem.Id;
-                    int currentIndex = Items.IndexOf(item);
-                    Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), CreateItemViewModel(nextItem));
+                    AddNextOccurrence(item, item.CompletedAt ?? now);
                 }
             }
             else

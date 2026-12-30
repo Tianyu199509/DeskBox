@@ -319,22 +319,21 @@ public sealed class ItemMutationBatchContractTests
             StringComparison.Ordinal);
 
         int addedTimes = hydration.IndexOf(
-            "ApplyPersistedAddedTimes(items);",
+            "ApplyPersistedAddedTimes(items, confirmedRoots);",
             guard,
             StringComparison.Ordinal);
         int sync = hydration.IndexOf(
             "SyncFolderItems(items);",
             guard,
             StringComparison.Ordinal);
-        int sort = hydration.IndexOf(
-            "SortItems();",
-            sync,
-            StringComparison.Ordinal);
         int hydrate = hydration.IndexOf(
             "StartItemHydration();",
-            sort,
+            sync,
             StringComparison.Ordinal);
-        Assert.True(addedTimes > guard && sync > addedTimes && sort > sync && hydrate > sort,
+        // Snapshot order is now computed inside SyncFolderItems, before
+        // collection reconciliation, rather than in a second Move pass.
+        Assert.Contains("orderedItems.Sort(", hydration);
+        Assert.True(addedTimes > guard && sync > addedTimes && hydrate > sync,
             "the Items mutation sequence must run only after the commit guard");
 
         string betweenGuardAndSync = hydration[guard..sync];

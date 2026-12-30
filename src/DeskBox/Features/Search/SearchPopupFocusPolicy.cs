@@ -17,10 +17,10 @@ internal static class SearchPopupFocusPolicy
 
     internal static SearchPopupFocusAction Evaluate(
         nint popup, nint foreground, bool isActive, bool isDraggingOut,
-        bool hasInteraction, bool alreadyWaitedForForeground)
+        bool hasInteraction, bool alreadyWaitedForForeground, bool autoHideEnabled)
     {
         // The outbound drag owns dismissal, including Alt+drop and edit-mode exceptions.
-        if (isActive || isDraggingOut || foreground == popup)
+        if (!autoHideEnabled || isActive || isDraggingOut || foreground == popup)
         {
             return SearchPopupFocusAction.Stop;
         }

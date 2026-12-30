@@ -78,6 +78,9 @@ public enum DesktopOrganizationExclusionReason
     SourceNotSelected
 }
 
+internal readonly record struct DesktopOrganizationSourceIdentity(
+    ulong Volume, ulong High, ulong Low, DateTime? CreationTimeUtc);
+
 public sealed record DesktopOrganizationFileSnapshot(
     string SourcePath,
     string Name,
@@ -90,6 +93,13 @@ public sealed record DesktopOrganizationFileSnapshot(
     bool IsDirectory = false,
     DesktopOrganizationSourceScope SourceScope = DesktopOrganizationSourceScope.Personal)
 {
+    internal DesktopOrganizationSourceIdentity? SourceIdentity { get; init; }
+
+    internal bool SameReviewedObject(DesktopOrganizationFileSnapshot previous) =>
+        SourceScope == previous.SourceScope && IsDirectory == previous.IsDirectory &&
+        Size == previous.Size && LastWriteTimeUtc == previous.LastWriteTimeUtc &&
+        SourceIdentity == previous.SourceIdentity;
+
     public bool IsEligible => ExclusionReason == DesktopOrganizationExclusionReason.None;
 
     public bool CanOptIn => ExclusionReason is

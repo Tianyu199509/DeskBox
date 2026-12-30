@@ -42,7 +42,12 @@ public sealed record SearchPreferences(
     bool DesktopShowRecentOpened = true,
     bool DesktopPrivacyMask = false,
     string FileIndexProvider = SearchSettingsSlice.DefaultFileIndexProvider,
-    bool ShowResumeBubble = true);
+    bool ShowResumeBubble = true,
+    bool PopupAutoHide = true,
+    bool OpenOnSingleClick = false,
+    bool PopupFollowPointer = false,
+    string ResultDensity = "standard",
+    bool SolidFollowOpacity = false);
 
 public sealed record SearchPreferenceChange(
     bool? EverythingEnabled = null,
@@ -71,7 +76,12 @@ public sealed record SearchPreferenceChange(
     bool? DesktopShowRecentOpened = null,
     bool? DesktopPrivacyMask = null,
     string? FileIndexProvider = null,
-    bool? ShowResumeBubble = null);
+    bool? ShowResumeBubble = null,
+    bool? PopupAutoHide = null,
+    bool? OpenOnSingleClick = null,
+    bool? PopupFollowPointer = null,
+    string? ResultDensity = null,
+    bool? SolidFollowOpacity = null);
 
 public sealed record SearchHotkeyState(
     bool Available,

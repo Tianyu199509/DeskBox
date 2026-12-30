@@ -11,7 +11,39 @@ public sealed partial class SearchPopupViewModel
 
     internal SearchSessionMemory Session => _historyService.Session;
     internal bool HasApplicationChoices => _historyService.HasApplicationChoices;
-    internal void ClearApplicationChoices() => _historyService.ClearApplicationChoices();
+    internal async Task<bool> ClearApplicationChoicesAsync() =>
+        await _historyService.ClearApplicationChoicesAsync() == SearchHistoryService.RecentChange.Saved;
+    internal SearchResultPins ResultPins => _historyService.ResultPins;
+    internal bool CanChangePin(SearchResultItem item) =>
+        CanUseResult(item) && SearchResultPins.CanPin(item);
+
+    private void OnResultPinsChanged() => DispatchHistoryChange(() =>
+    {
+        if (IsQueryActive && _appliedQuery == Query && !IsBatchUpdatingResults)
+        {
+            RebuildCurrentResults(preserveSelection: true);
+            OnPropertyChanged(nameof(ResultPins));
+        }
+    });
+
+    private void OnRecentResultsForgotten() => DispatchHistoryChange(() =>
+    {
+        if (!HasRecommendationCache && _recommendationCts is null) return;
+        // Drop only history-sourced rows before an async reload can be cancelled
+        // by closing the popup. Installed catalog hits and hidden choices survive.
+        var recent = _historyService.RecentResults;
+        if (_recentContentItems.RemoveAll(row => row.RecentOrigin is { } origin && !recent.Contains(origin)) > 0)
+            RebuildEmptyStateItems();
+        _ = LoadRecommendationsAsync();
+    });
+
+    private void DispatchHistoryChange(Action refresh)
+    {
+        if (_uiContext is not null && _uiContext != SynchronizationContext.Current)
+            _uiContext.Post(_ => { if (!_isDisposed) refresh(); }, null);
+        else if (!_isDisposed)
+            refresh();
+    }
 
     internal void RememberDraft(string body, int caret)
     {
@@ -21,7 +53,7 @@ public sealed partial class SearchPopupViewModel
         else
         {
             UpdateSchedule(body);
-            Session.RememberDraft(kind, body, caret, kind == WidgetKind.Todo ? ScheduleDraft : null);
+            Session.RememberDraft(kind, body, caret, kind == WidgetKind.Todo ? ScheduleDraft : null, QuickCreatePrefix);
         }
     }
 
@@ -29,6 +61,7 @@ public sealed partial class SearchPopupViewModel
     {
         if (draft != Session.Draft || !CanBeginQuickCreate(draft.Kind)) return false;
         QuickCreateKind = draft.Kind;
+        QuickCreatePrefix = draft.Prefix;
         _completedAction = false;
         ScheduleDraft = _settingsService.Settings.Todo.TodoRecognizeTime
             ? draft.Schedule?.Snapshot() ?? new() : new();

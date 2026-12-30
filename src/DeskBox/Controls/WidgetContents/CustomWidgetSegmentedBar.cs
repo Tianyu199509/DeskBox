@@ -12,6 +12,8 @@ namespace DeskBox.Controls.WidgetContents;
 /// </summary>
 public sealed partial class CustomWidgetSegmentedBar : Panel
 {
+    internal bool AnimateChanges { get; set; }
+
     private double _minimum;
     private double _maximum = 100.0;
     private double _value;
@@ -345,6 +347,19 @@ public sealed partial class CustomWidgetSegmentedBar : Panel
         }
     }
 
+    private void SetFill(Border pill, Brush? fill)
+    {
+        if (ReferenceEquals(pill.Background, fill)) return;
+
+        // Do not animate the initial layout. Reuse one native transition on each
+        // changed segment, with no timer, delayed callback or allocation per tick.
+        if (AnimateChanges && pill.IsLoaded && pill.Background is not null)
+            pill.BackgroundTransition ??= new BrushTransition { Duration = TimeSpan.FromMilliseconds(130) };
+        else if (pill.BackgroundTransition is not null)
+            pill.BackgroundTransition = null;
+        pill.Background = fill;
+    }
+
     private void RefreshSegmentBrushes()
     {
         if (_buckets is { Count: > 0 } buckets)
@@ -369,10 +384,7 @@ public sealed partial class CustomWidgetSegmentedBar : Panel
                     {
                         pill.IsHitTestVisible = true;
                     }
-                    if (!ReferenceEquals(pill.Background, b.Fill))
-                    {
-                        pill.Background = b.Fill;
-                    }
+                    SetFill(pill, b.Fill);
                     ToolTipService.SetToolTip(pill, string.IsNullOrWhiteSpace(b.Tooltip) ? null : b.Tooltip);
                 }
             }
@@ -400,11 +412,7 @@ public sealed partial class CustomWidgetSegmentedBar : Panel
                     pill.IsHitTestVisible = false;
                     ToolTipService.SetToolTip(pill, null);
                 }
-                Brush? desired = i < filled ? _activeBrush : _trackBrush;
-                if (!ReferenceEquals(pill.Background, desired))
-                {
-                    pill.Background = desired;
-                }
+                SetFill(pill, i < filled ? _activeBrush : _trackBrush);
             }
         }
     }

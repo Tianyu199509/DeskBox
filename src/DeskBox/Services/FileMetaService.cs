@@ -34,6 +34,8 @@ public sealed class FileMetaService : IDisposable
         new(StringComparer.OrdinalIgnoreCase);
     private const int IconRetryDelayMs = 1_000;
     private readonly Func<string, bool, bool, Task<IconResult>> _loadInstanceIcon;
+    private readonly Func<string, string?, Task<BitmapImage?>> _loadSharedIcon;
+    private readonly Func<int> _readArtworkRevision;
     private volatile bool _isDisposed;
 
     public FileMetaService() : this(static (path, hideArrow, asIcon) =>
@@ -42,12 +44,16 @@ public sealed class FileMetaService : IDisposable
     {
     }
 
-    internal FileMetaService(Func<string, bool, bool, Task<IconResult>> loadInstanceIcon)
+    internal FileMetaService(Func<string, bool, bool, Task<IconResult>> loadInstanceIcon,
+        Func<string, string?, Task<BitmapImage?>>? loadSharedIcon = null, Func<int>? readArtworkRevision = null)
     {
         _loadInstanceIcon = loadInstanceIcon;
+        _loadSharedIcon = loadSharedIcon ?? LoadIconAsync;
+        _readArtworkRevision = readArtworkRevision ?? (() => IconHelper.ShellArtworkRevision);
     }
 
     public int CachedIconCount => _iconCache.Count;
+    internal int ArtworkRevision => _readArtworkRevision();
 
     internal static bool CanEnrich(SearchResultItem item) =>
         item.Kind == SearchResultKind.PackagedApp
@@ -104,7 +110,7 @@ public sealed class FileMetaService : IDisposable
         SearchResultItem item, CancellationToken token, bool hideShortcutArrowOverlay = false) =>
         ResolveIconAsync(item, token, hideShortcutArrowOverlay, recommendation: false, onProgress: null);
 
-    private static bool NeedsIcon(SearchResultItem item) => item.NeedsIcon && CanEnrich(item);
+    private bool NeedsIcon(SearchResultItem item) => item.NeedsIconFor(_readArtworkRevision()) && CanEnrich(item);
 
     /// <summary>
     /// The caller orders visible tiles first. Each worker takes the next item as
@@ -148,13 +154,14 @@ public sealed class FileMetaService : IDisposable
         bool recommendation,
         Action<SearchResultItem>? onProgress)
     {
-        if (token.IsCancellationRequested || _isDisposed || !NeedsIcon(item)) return;
+        int revision = _readArtworkRevision();
+        if (token.IsCancellationRequested || _isDisposed || !item.NeedsIconFor(revision) || !CanEnrich(item)) return;
 
         IconResult result;
         try
         {
             // Cancel only this waiter, never an extraction shared with other rows.
-            result = await TryGetIconAsync(item, hideShortcutArrowOverlay).WaitAsync(token).ConfigureAwait(false);
+            result = await TryGetIconAsync(item, hideShortcutArrowOverlay, revision).WaitAsync(token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -164,12 +171,16 @@ public sealed class FileMetaService : IDisposable
         // A default result (e.g. no UI dispatcher) is not an explicit NoImage.
         bool provisional = result.Retryable ||
             (result.Icon is null && result.Status != IconHelper.IconLoadStatus.NoImage);
+        bool photo = result is { IsSharedTypeIcon: false, Icon: not null, Retryable: false } &&
+            item.Kind == SearchResultKind.File && item.DetailPath is { } path && IconHelper.IsImageFile(path);
         lock (_iconCacheLock)
         {
-            if (token.IsCancellationRequested || _isDisposed || item.IconResolved) return;
+            if (token.IsCancellationRequested || _isDisposed || (!photo && revision != _readArtworkRevision()) ||
+                (item.IconResolved && !item.NeedsIconFor(revision))) return;
 
             // Keep an existing fallback if another attempt produced no image.
             if (result.Icon is not null) item.Icon = result.Icon;
+            item.IconArtworkRevision = photo ? null : revision;
             item.IconRetryAt = provisional
                 ? Math.Max(result.RetryAt, Environment.TickCount64 + IconRetryDelayMs)
                 : 0;
@@ -184,7 +195,7 @@ public sealed class FileMetaService : IDisposable
         }
     }
 
-    private async Task<IconResult> TryGetIconAsync(SearchResultItem item, bool hideShortcutArrowOverlay)
+    private async Task<IconResult> TryGetIconAsync(SearchResultItem item, bool hideShortcutArrowOverlay, int revision)
     {
         // Observe the extraction even if the requesting row stops waiting.
         try
@@ -204,7 +215,7 @@ public sealed class FileMetaService : IDisposable
                 }
             }
 
-            return await GetCachedIconAsync(item).ConfigureAwait(false);
+            return await GetCachedIconAsync(item, revision).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -213,7 +224,7 @@ public sealed class FileMetaService : IDisposable
         }
     }
 
-    private async Task<IconResult> GetCachedIconAsync(SearchResultItem item)
+    private async Task<IconResult> GetCachedIconAsync(SearchResultItem item, int revision)
     {
         string key;
         if (item.Kind == SearchResultKind.PackagedApp)
@@ -230,22 +241,24 @@ public sealed class FileMetaService : IDisposable
             key = string.IsNullOrEmpty(extension) ? NoExtensionCacheKey : extension;
         }
 
-        Task<BitmapImage?> iconTask =
-            _iconCache.GetOrAdd(key, k => LoadIconAsync(k, item.AppUserModelId));
-        TouchIconCacheEntry(key);
+        // Keep the revision out of the actual extension passed to SHGetFileInfo.
+        // A late producer can only populate its own bounded LRU entry.
+        string cacheKey = IconHelper.ShellCacheKey(key, revision);
+        Task<BitmapImage?> iconTask = _iconCache.GetOrAdd(cacheKey, _ => _loadSharedIcon(key, item.AppUserModelId));
+        TouchIconCacheEntry(cacheKey);
         try
         {
             BitmapImage? resolved = await iconTask.ConfigureAwait(false);
             if (resolved is null)
             {
-                EvictIconCacheEntryIfMatch(key, iconTask);
+                EvictIconCacheEntryIfMatch(cacheKey, iconTask);
             }
 
             return new IconResult(resolved, IsSharedTypeIcon: item.Kind != SearchResultKind.PackagedApp);
         }
         catch
         {
-            EvictIconCacheEntryIfMatch(key, iconTask);
+            EvictIconCacheEntryIfMatch(cacheKey, iconTask);
             throw;
         }
         finally

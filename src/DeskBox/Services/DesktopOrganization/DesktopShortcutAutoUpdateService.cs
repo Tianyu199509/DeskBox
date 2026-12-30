@@ -46,6 +46,9 @@ internal sealed class ShortcutAutoUpdateUndoManifest
     public DesktopOrganizationSourceScope SourceScope { get; set; }
 
     public bool DesktopWasRemoved { get; set; }
+    public FileService.FileTransferSourceIdentity? SourceReceipt { get; set; }
+    public FileService.FileTransferSourceIdentity? RestoredDesktopReceipt { get; set; }
+    public bool CleanupStarted { get; set; }
 
     public List<ShortcutAutoUpdateUndoTargetEntry> Targets { get; set; } = [];
 }
@@ -59,6 +62,8 @@ internal sealed class ShortcutAutoUpdateUndoTargetEntry
     public string WidgetShortcutPath { get; set; } = string.Empty;
 
     public string BackupFileName { get; set; } = string.Empty;
+    public FileService.FileTransferSourceIdentity? AppliedReceipt { get; set; }
+    public FileService.FileTransferSourceIdentity? RestoredReceipt { get; set; }
 }
 
 [JsonSourceGenerationOptions(
@@ -219,6 +224,9 @@ public sealed partial class DesktopShortcutAutoUpdateService
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        _settingsService.RequireWritableProfile();
+        var original = FileService.TryCaptureSourceIdentity(desktopShortcutPath);
+        if (original is not { FileId: not null }) return null;
         AppSettings settings = _settingsService.Settings;
         var deletedIds = settings.WidgetLayout.DeletedWidgetIds.ToHashSet(StringComparer.Ordinal);
         var excludedDesktopDirs = BuildExcludedDesktopDirectorySet(desktopShortcutPath);
@@ -252,7 +260,8 @@ public sealed partial class DesktopShortcutAutoUpdateService
             EntryId = entryId,
             DesktopShortcutPath = fullDesktopPath,
             DesktopBackupFileName = desktopBackupFileName,
-            SourceScope = sourceScope
+            SourceScope = sourceScope,
+            SourceReceipt = original
         };
 
         var overwrittenTargets = new List<(string WidgetShortcutPath, string BackupPath)>(matches.Count);
@@ -264,6 +273,7 @@ public sealed partial class DesktopShortcutAutoUpdateService
         {
             await Task.Run(() =>
             {
+                EnsureSameShortcut(fullDesktopPath, original);
                 Directory.CreateDirectory(entryBackupDir);
                 ShortcutAutoUpdateFileOps.StageBackupFile(fullDesktopPath, desktopBackupPath);
 
@@ -279,9 +289,12 @@ public sealed partial class DesktopShortcutAutoUpdateService
                     string ext = Path.GetExtension(match.ShortcutPath);
                     string backupFileName = $"widget-{i}{ext}";
                     string backupPath = Path.Combine(entryBackupDir, backupFileName);
+                    var prior = FileService.TryCaptureSourceIdentity(match.ShortcutPath);
+                    EnsureSameShortcut(match.ShortcutPath, prior);
                     ShortcutAutoUpdateFileOps.StageBackupFile(match.ShortcutPath, backupPath);
-
-                    ShortcutAutoUpdateFileOps.ReplaceShortcutAtomically(fullDesktopPath, match.ShortcutPath);
+                    EnsureSameShortcut(fullDesktopPath, original);
+                    ShortcutAutoUpdateFileOps.ReplaceShortcutAtomically(desktopBackupPath, match.ShortcutPath,
+                        verifyTarget: () => SameShortcut(match.ShortcutPath, prior));
                     overwrittenTargets.Add((match.ShortcutPath, backupPath));
                     InvalidateShortcutCaches(match.ShortcutPath);
 
@@ -290,7 +303,8 @@ public sealed partial class DesktopShortcutAutoUpdateService
                         WidgetId = match.Widget.Id,
                         WidgetName = match.Widget.Name,
                         WidgetShortcutPath = match.ShortcutPath,
-                        BackupFileName = backupFileName
+                        BackupFileName = backupFileName,
+                        AppliedReceipt = FileService.TryCaptureSourceIdentity(match.ShortcutPath)
                     });
                 }
             }, cancellationToken);
@@ -301,11 +315,17 @@ public sealed partial class DesktopShortcutAutoUpdateService
                 return null;
             }
 
-            bool accessDenied = false;
-            desktopDeletionAttempted = true;
-            bool desktopRemoved = await Task.Run(
-                () => ShortcutAutoUpdateFileOps.TryDeleteDesktopShortcutSilent(fullDesktopPath, out accessDenied),
-                CancellationToken.None);
+            EnsureSameShortcut(fullDesktopPath, original);
+            bool accessDenied = FileService.NeedsPublicShortcutApproval(fullDesktopPath);
+            desktopDeletionAttempted = !accessDenied;
+            bool desktopRemoved = !accessDenied && await Task.Run(
+                () => FileService.TryDeleteFileByIdentity(fullDesktopPath, original.Value), CancellationToken.None);
+            if (!desktopRemoved)
+            {
+                EnsureSameShortcut(fullDesktopPath, original);
+                accessDenied |= FileService.NeedsPublicShortcutApproval(fullDesktopPath);
+                if (!accessDenied) throw new IOException("The desktop shortcut is busy.");
+            }
             manifest.DesktopWasRemoved = desktopRemoved;
 
             if (!desktopRemoved && accessDenied)
@@ -318,11 +338,7 @@ public sealed partial class DesktopShortcutAutoUpdateService
                 _suppressions.CompleteOperation(suppressOpId, [fullDesktopPath]);
             }
 
-            string manifestPath = Path.Combine(entryBackupDir, UndoManifestFileName);
-            string manifestJson = JsonSerializer.Serialize(
-                manifest,
-                DesktopShortcutAutoUpdateJsonContext.Default.UndoManifest);
-            await File.WriteAllTextAsync(manifestPath, manifestJson, CancellationToken.None);
+            await WriteManifestAsync(manifest);
 
             var historyItems = await Task.Run(() =>
                 manifest.Targets.Select(target => new OrganizationHistoryItem
@@ -379,12 +395,22 @@ public sealed partial class DesktopShortcutAutoUpdateService
         catch
         {
             // Roll back any in-place widget replacements if a pre-commit step threw.
+            bool rollbackComplete = true;
             foreach ((string widgetPath, string backupPath) in overwrittenTargets)
             {
-                if (File.Exists(backupPath))
+                try
                 {
-                    ShortcutAutoUpdateFileOps.TryRestoreShortcutToPath(backupPath, widgetPath, out _);
-                    InvalidateShortcutCaches(widgetPath);
+                    var target = manifest.Targets.FirstOrDefault(t =>
+                        string.Equals(t.WidgetShortcutPath, widgetPath, StringComparison.OrdinalIgnoreCase));
+                    if (!File.Exists(backupPath) || !SameShortcut(widgetPath, target?.AppliedReceipt) ||
+                        !ShortcutAutoUpdateFileOps.TryRestoreShortcutToPath(backupPath, widgetPath, out _))
+                        rollbackComplete = false;
+                    else InvalidateShortcutCaches(widgetPath);
+                }
+                catch (Exception ex)
+                {
+                    rollbackComplete = false;
+                    App.Log($"[DesktopShortcutAutoUpdate] Rollback retained: {ex.Message}");
                 }
             }
 
@@ -394,7 +420,7 @@ public sealed partial class DesktopShortcutAutoUpdateService
             // then the last one anywhere: restore it before the staging
             // directory goes away, and keep that directory when it cannot be
             // put back instead of discarding the only remaining copy.
-            bool desktopSourcePreserved = true;
+            bool desktopSourcePreserved = !desktopDeletionAttempted || SameShortcut(fullDesktopPath, original);
             if (desktopDeletionAttempted && !File.Exists(fullDesktopPath))
             {
                 try
@@ -404,7 +430,7 @@ public sealed partial class DesktopShortcutAutoUpdateService
                         ShortcutAutoUpdateFileOps.TryRestoreShortcutToPath(
                             desktopBackupPath,
                             fullDesktopPath,
-                            out _);
+                            out _, overwrite: false);
                 }
                 catch (Exception ex)
                 {
@@ -420,12 +446,14 @@ public sealed partial class DesktopShortcutAutoUpdateService
                 }
             }
 
-            if (desktopSourcePreserved)
+            if (desktopSourcePreserved && rollbackComplete)
             {
                 ShortcutAutoUpdateFileOps.TryDeleteBackupDirectory(entryBackupDir, _backupRootDirectory);
             }
             else
             {
+                try { await File.WriteAllTextAsync(Path.Combine(entryBackupDir, "recovery-required"), "1"); }
+                catch (Exception ex) { App.Log($"[DesktopShortcutAutoUpdate] Retention marker failed: {ex.Message}"); }
                 App.Log(
                     $"[DesktopShortcutAutoUpdate] Keeping rollback staging '{entryBackupDir}' " +
                     $"because the deleted desktop shortcut could not be restored.");
@@ -435,120 +463,172 @@ public sealed partial class DesktopShortcutAutoUpdateService
         }
     }
 
-    public async Task UndoAsync(OrganizationHistoryEntry historyEntry)
+    private static bool SameShortcut(string path, FileService.FileTransferSourceIdentity? expected) =>
+        expected is { FileId: not null } receipt && IsCandidateShortcutExtension(path) &&
+        File.Exists(path) && StorageMigrationNativeMethods.IsSafeTraversablePath(path) &&
+        FileService.TryCaptureSourceIdentity(path) is { } current &&
+        FileService.SourceIdentityMatches(current, receipt) && current.CreationTimeUtc == receipt.CreationTimeUtc;
+
+    private static void EnsureSameShortcut(string path, FileService.FileTransferSourceIdentity? expected)
     {
-        string entryBackupDir = Path.Combine(_backupRootDirectory, historyEntry.Id);
-        string manifestPath = Path.Combine(entryBackupDir, UndoManifestFileName);
-        if (!File.Exists(manifestPath))
-        {
-            throw new InvalidOperationException(
-                "Shortcut update backup is no longer available to undo.");
-        }
-
-        string manifestJson = await File.ReadAllTextAsync(manifestPath);
-        ShortcutAutoUpdateUndoManifest manifest = JsonSerializer.Deserialize(
-            manifestJson,
-            DesktopShortcutAutoUpdateJsonContext.Default.UndoManifest)
-            ?? throw new InvalidOperationException("Shortcut update backup manifest is unreadable.");
-
-        foreach (OrganizationHistoryItem item in historyEntry.Items.Where(i => !i.IsRestored))
-        {
-            if (item.DestinationIdentity is not null &&
-                File.Exists(item.DestinationPath) &&
-                !FileService.UndoReceiptStillMatches(item.DestinationPath, item.DestinationIdentity))
-            {
-                throw new InvalidOperationException(
-                    $"The shortcut '{item.Name}' changed after auto-update and can no longer be undone safely.");
-            }
-        }
-
-        await Task.Run(() =>
-        {
-            foreach (ShortcutAutoUpdateUndoTargetEntry target in manifest.Targets)
-            {
-                StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(
-                    Path.GetDirectoryName(target.WidgetShortcutPath));
-                string backupPath = Path.Combine(entryBackupDir, target.BackupFileName);
-                if (!File.Exists(backupPath))
-                {
-                    throw new FileNotFoundException(
-                        $"Missing shortcut backup file for '{target.WidgetShortcutPath}'.");
-                }
-
-                ShortcutAutoUpdateFileOps.ReplaceShortcutAtomically(backupPath, target.WidgetShortcutPath);
-                InvalidateShortcutCaches(target.WidgetShortcutPath);
-            }
-
-            string desktopBackupPath = Path.Combine(entryBackupDir, manifest.DesktopBackupFileName);
-            if (manifest.DesktopWasRemoved &&
-                File.Exists(desktopBackupPath) &&
-                !File.Exists(manifest.DesktopShortcutPath))
-            {
-                string operationId = Guid.NewGuid().ToString("N");
-                var plan = new FileService.FileTransferPlan(desktopBackupPath, manifest.DesktopShortcutPath);
-                _suppressions.BeginOperation(operationId, [plan]);
-                try
-                {
-                    ShortcutAutoUpdateFileOps.TryRestoreShortcutToPath(
-                        desktopBackupPath,
-                        manifest.DesktopShortcutPath,
-                        out _);
-                }
-                finally
-                {
-                    _suppressions.CompleteOperation(operationId, [manifest.DesktopShortcutPath]);
-                }
-            }
-        });
-
-        foreach (OrganizationHistoryItem item in historyEntry.Items)
-        {
-            item.IsRestored = true;
-            item.RestoredPath = manifest.DesktopShortcutPath;
-        }
-
-        historyEntry.IsUndone = true;
-        historyEntry.CanUndo = false;
-        await _settingsService.OrganizationHistory.SaveCheckedAsync();
-        await _settingsService.SaveAsync(notifySubscribers: false);
-
-        ShortcutAutoUpdateFileOps.TryDeleteBackupDirectory(entryBackupDir, _backupRootDirectory);
+        if (!SameShortcut(path, expected)) throw new IOException("The shortcut was changed or replaced.");
     }
 
-    public async Task MarkDesktopSourceRemovedAsync(string historyEntryId)
+    private string BackupPath(string id, string fileName)
     {
-        if (string.IsNullOrWhiteSpace(historyEntryId))
-        {
-            return;
-        }
+        if (!Guid.TryParseExact(id, "N", out _) || string.IsNullOrEmpty(fileName) ||
+            fileName != Path.GetFileName(fileName) || fileName is "." or ".." ||
+            fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidDataException("Invalid shortcut backup receipt.");
+        return Path.Combine(_backupRootDirectory, id, fileName);
+    }
 
-        string manifestPath = Path.Combine(_backupRootDirectory, historyEntryId, UndoManifestFileName);
-        if (!File.Exists(manifestPath))
-        {
-            return;
-        }
+    private Task WriteManifestAsync(ShortcutAutoUpdateUndoManifest manifest) =>
+        ResilientJsonStore.SaveAsync(BackupPath(manifest.EntryId, UndoManifestFileName),
+            JsonSerializer.Serialize(manifest, DesktopShortcutAutoUpdateJsonContext.Default.UndoManifest));
 
+    private async Task<ShortcutAutoUpdateUndoManifest> ReadManifestAsync(OrganizationHistoryEntry history)
+    {
+        if (history.ActionType != OrganizationActionType.ShortcutAutoUpdate || history.IsUndone ||
+            history.IsFailed || !history.CanUndo || history.Items.Count == 0)
+            throw new InvalidOperationException("This shortcut operation is no longer active.");
+        string path = BackupPath(history.Id, UndoManifestFileName);
+        var manifest = JsonSerializer.Deserialize(await File.ReadAllTextAsync(path),
+            DesktopShortcutAutoUpdateJsonContext.Default.UndoManifest);
+        if (manifest is null || manifest.EntryId != history.Id || manifest.Targets.Count != history.Items.Count ||
+            !IsCandidateShortcutExtension(manifest.DesktopShortcutPath) ||
+            history.Items.Any(i => !string.Equals(i.SourcePath, manifest.DesktopShortcutPath, StringComparison.OrdinalIgnoreCase) ||
+                i.SourceScope != manifest.SourceScope || !manifest.Targets.Any(t =>
+                    string.Equals(t.WidgetShortcutPath, i.DestinationPath, StringComparison.OrdinalIgnoreCase) &&
+                    t.WidgetId == i.TargetWidgetId)))
+            throw new InvalidDataException("Shortcut history and backup do not match.");
+        return manifest;
+    }
+
+    internal async Task<bool> CleanupPublicAsync(OrganizationHistoryEntry entry, string publicDesktop,
+        Func<string, Func<string, bool>, Task<IReadOnlySet<string>>> recycle)
+    {
+        await DesktopOrganizationTransaction.OperationGate.WaitAsync();
         try
         {
-            string manifestJson = await File.ReadAllTextAsync(manifestPath);
-            ShortcutAutoUpdateUndoManifest? manifest = JsonSerializer.Deserialize(
-                manifestJson,
-                DesktopShortcutAutoUpdateJsonContext.Default.UndoManifest);
-            if (manifest is null || manifest.DesktopWasRemoved)
+            _settingsService.RequireWritableProfile();
+            var manifest = await ReadManifestAsync(entry);
+            string source = manifest.DesktopShortcutPath;
+            if (manifest.SourceScope != DesktopOrganizationSourceScope.Public || manifest.DesktopWasRemoved ||
+                entry.UndoStarted || string.IsNullOrWhiteSpace(publicDesktop) ||
+                !string.Equals(Path.GetDirectoryName(Path.GetFullPath(source)),
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(publicDesktop)), StringComparison.OrdinalIgnoreCase))
+                return false;
+            bool Verify(string candidate) =>
+                !entry.IsUndone && !entry.UndoStarted && entry.CanUndo &&
+                string.Equals(Path.GetFullPath(candidate), Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase) &&
+                SameShortcut(candidate, manifest.SourceReceipt);
+            // Legacy notifications without an identity cannot authorize deletion.
+            if (!Verify(source)) return false;
+            manifest.CleanupStarted = true;
+            await WriteManifestAsync(manifest);
+            var removed = await recycle(source, Verify);
+            if (!removed.Contains(source) || File.Exists(source) || Directory.Exists(source)) return false;
+            manifest.DesktopWasRemoved = true;
+            manifest.CleanupStarted = false;
+            await WriteManifestAsync(manifest);
+            return true;
+        }
+        finally { DesktopOrganizationTransaction.OperationGate.Release(); }
+    }
+
+    public async Task UndoAsync(OrganizationHistoryEntry historyEntry,
+        FileService? files = null, IntPtr ownerWindowHandle = default)
+    {
+        await DesktopOrganizationTransaction.OperationGate.WaitAsync();
+        try
+        {
+            _settingsService.RequireWritableProfile();
+            var manifest = await ReadManifestAsync(historyEntry);
+            foreach (var target in manifest.Targets)
             {
-                return;
+                var item = historyEntry.Items.Single(i =>
+                    string.Equals(i.DestinationPath, target.WidgetShortcutPath, StringComparison.OrdinalIgnoreCase));
+                StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(Path.GetDirectoryName(target.WidgetShortcutPath));
+                if (target.RestoredReceipt is { } restored)
+                {
+                    EnsureSameShortcut(target.WidgetShortcutPath, restored);
+                    continue;
+                }
+                if (!TargetMatches(target, item) || !File.Exists(BackupPath(historyEntry.Id, target.BackupFileName)))
+                    throw new IOException("A widget shortcut changed or its backup is missing.");
             }
 
-            manifest.DesktopWasRemoved = true;
-            string updatedJson = JsonSerializer.Serialize(
-                manifest,
-                DesktopShortcutAutoUpdateJsonContext.Default.UndoManifest);
-            await File.WriteAllTextAsync(manifestPath, updatedJson);
+            // Restore the desktop copy first. A denied UAC prompt leaves every
+            // widget, the receipt and all backups available for retry.
+            string desktop = manifest.DesktopShortcutPath;
+            if (manifest.RestoredDesktopReceipt is { } previous)
+                EnsureSameShortcut(desktop, previous);
+            else if (manifest.DesktopWasRemoved || (manifest.CleanupStarted && !File.Exists(desktop)))
+            {
+                if (File.Exists(desktop) || Directory.Exists(desktop) ||
+                    !Directory.Exists(Path.GetDirectoryName(desktop)))
+                    throw new IOException("The original desktop location is not available.");
+                string backup = BackupPath(historyEntry.Id, manifest.DesktopBackupFileName);
+                if (!File.Exists(backup)) throw new FileNotFoundException("Missing desktop shortcut backup.", backup);
+                string op = Guid.NewGuid().ToString("N");
+                var plan = new FileService.FileTransferPlan(backup, desktop);
+                _suppressions.BeginOperation(op, [plan]);
+                bool restored = false;
+                try
+                {
+                    restored = await Task.Run(() =>
+                        ShortcutAutoUpdateFileOps.TryRestoreShortcutToPath(backup, desktop, out _, overwrite: false));
+                    if (!restored && manifest.SourceScope == DesktopOrganizationSourceScope.Public &&
+                        ownerWindowHandle != IntPtr.Zero && files is not null && !File.Exists(desktop) && !Directory.Exists(desktop))
+                    {
+                        var copied = await files.ExecuteTransferPlanAsync([plan], move: false, useShellProgress: true,
+                            ownerWindowHandle: ownerWindowHandle, allowShellElevation: true);
+                        restored = copied.Any(c => string.Equals(c.DestinationPath, desktop, StringComparison.OrdinalIgnoreCase));
+                    }
+                    if (!restored || FileService.TryCaptureSourceIdentity(desktop) is not { FileId: not null } receipt)
+                        throw new UnauthorizedAccessException("Desktop restore is incomplete. Retry with permission.");
+                    manifest.RestoredDesktopReceipt = receipt;
+                    await WriteManifestAsync(manifest);
+                    InvalidateShortcutCaches(desktop);
+                }
+                finally { _suppressions.CompleteOperation(op, restored ? [desktop] : []); }
+            }
+            foreach (var target in manifest.Targets)
+            {
+                if (target.RestoredReceipt is not null) continue;
+                var item = historyEntry.Items.Single(i =>
+                    string.Equals(i.DestinationPath, target.WidgetShortcutPath, StringComparison.OrdinalIgnoreCase));
+                await Task.Run(() => ShortcutAutoUpdateFileOps.ReplaceShortcutAtomically(
+                    BackupPath(historyEntry.Id, target.BackupFileName), target.WidgetShortcutPath,
+                    verifyTarget: () => TargetMatches(target, item)));
+                InvalidateShortcutCaches(target.WidgetShortcutPath);
+                target.RestoredReceipt = FileService.TryCaptureSourceIdentity(target.WidgetShortcutPath)
+                    ?? throw new IOException("Could not verify the restored widget shortcut.");
+                await WriteManifestAsync(manifest);
+            }
+
+            foreach (var item in historyEntry.Items)
+            {
+                item.IsRestored = true;
+                item.RestoredPath = desktop;
+            }
+            historyEntry.IsUndone = true;
+            historyEntry.CanUndo = false;
+            if (!await _settingsService.OrganizationHistory.SaveCheckedAsync())
+            {
+                historyEntry.IsUndone = false;
+                historyEntry.CanUndo = true;
+                foreach (var item in historyEntry.Items) { item.IsRestored = false; item.RestoredPath = null; }
+                throw new IOException("Shortcut undo receipts could not be saved.");
+            }
+            ShortcutAutoUpdateFileOps.TryDeleteBackupDirectory(Path.Combine(_backupRootDirectory, historyEntry.Id), _backupRootDirectory);
         }
-        catch (Exception ex)
-        {
-            App.Log($"[DesktopShortcutAutoUpdate] Failed to update undo manifest for '{historyEntryId}': {ex.Message}");
-        }
+        finally { DesktopOrganizationTransaction.OperationGate.Release(); }
+
+        static bool TargetMatches(ShortcutAutoUpdateUndoTargetEntry target, OrganizationHistoryItem item) =>
+            target.AppliedReceipt is { } expected ? SameShortcut(target.WidgetShortcutPath, expected)
+            : FileService.UndoReceiptStillMatches(target.WidgetShortcutPath, item.DestinationIdentity);
     }
 
     internal void PruneOrphanedBackups()
@@ -572,7 +652,8 @@ public sealed partial class DesktopShortcutAutoUpdateService
             foreach (string subDir in Directory.EnumerateDirectories(_backupRootDirectory))
             {
                 string folderName = Path.GetFileName(subDir);
-                if (!activeEntryIds.Contains(folderName))
+                if (!activeEntryIds.Contains(folderName) &&
+                    !File.Exists(Path.Combine(subDir, "recovery-required")))
                 {
                     ShortcutAutoUpdateFileOps.TryDeleteBackupDirectory(subDir, _backupRootDirectory);
                 }

@@ -209,21 +209,13 @@ public sealed partial class TodoWidgetViewModel
             return null;
         }
 
-        var step = new TodoStep
-        {
-            Id = Guid.NewGuid().ToString("N"),
-            Text = normalizedText,
-            SortOrder = item.Steps.Count
-        };
         var now = CurrentUtcNow;
-        var stepViewModel = new TodoStepViewModel(step);
-        item.Item.Steps.Add(step);
-        item.Steps.Add(stepViewModel);
-        item.UpdatedAt = now;
-        item.RefreshDetailProperties();
-        SyncStepsToDeferredOccurrence(item, now);
+        var deferred = MatchingDeferredChecklist(item);
+        int index = item.Steps.Count;
+        var row = new Checklist(item).Insert(index, new TodoStep { Text = normalizedText }, now);
+        deferred?.Insert(index, new TodoStep { Text = normalizedText }, now);
         await SaveAsync();
-        return stepViewModel;
+        return row;
     }
 
     public async Task<bool> ToggleStepCompletedAsync(string itemId, string stepId)
@@ -256,70 +248,95 @@ public sealed partial class TodoWidgetViewModel
 
     public async Task<bool> UpdateStepTextAsync(string itemId, string stepId, string? text)
     {
-        TodoItemViewModel? item = FindItem(itemId);
-        TodoStepViewModel? step = item?.Steps.FirstOrDefault(entry => string.Equals(entry.Id, stepId, StringComparison.Ordinal));
-        string normalizedText = NormalizeText(text);
-        if (item is null || step is null || string.IsNullOrWhiteSpace(normalizedText))
-        {
-            return false;
-        }
+        string normalized = NormalizeText(text);
+        if (FindItem(itemId) is not { } item || string.IsNullOrWhiteSpace(normalized)) return false;
+        int index = Checklist.IndexOf(item.Item, stepId);
+        if (index < 0) return false;
 
         var now = CurrentUtcNow;
-        step.Text = normalizedText;
+        var deferred = MatchingDeferredChecklist(item);
+        item.Steps[index].Text = normalized;
         item.UpdatedAt = now;
-        SyncStepsToDeferredOccurrence(item, now);
+        if (deferred?.Row is { } next)
+        {
+            next.Steps[index].Text = normalized;
+            next.UpdatedAt = now;
+            next.RefreshDetailProperties();
+        }
         await SaveAsync();
         return true;
     }
 
     public async Task<bool> DeleteStepAsync(string itemId, string stepId)
     {
-        TodoItemViewModel? item = FindItem(itemId);
-        TodoStepViewModel? step = item?.Steps.FirstOrDefault(entry => string.Equals(entry.Id, stepId, StringComparison.Ordinal));
-        if (item is null || step is null)
-        {
-            return false;
-        }
-
-        item.Steps.Remove(step);
-        item.Item.Steps.RemoveAll(entry => string.Equals(entry.Id, stepId, StringComparison.Ordinal));
-        for (int index = 0; index < item.Steps.Count; index++)
-        {
-            item.Steps[index].SortOrder = index;
-        }
+        if (FindItem(itemId) is not { } item) return false;
+        int index = Checklist.IndexOf(item.Item, stepId);
+        if (index < 0) return false;
 
         var now = CurrentUtcNow;
-        item.UpdatedAt = now;
-        item.RefreshDetailProperties();
-        SyncStepsToDeferredOccurrence(item, now);
+        var deferred = MatchingDeferredChecklist(item);
+        new Checklist(item).RemoveAt(index, now);
+        if (deferred is { } next && !next.Item.Steps[index].IsCompleted)
+            next.RemoveAt(index, now);
         await SaveAsync();
         return true;
     }
 
-    private void SyncStepsToDeferredOccurrence(TodoItemViewModel item, DateTimeOffset now)
+    // An occurrence owns its step IDs and checkmarks. Mirror just the edit
+    // while the two ordered checklists still correspond, never rebuild all
+    // rows or match the first step with a given title.
+    private Checklist? MatchingDeferredChecklist(TodoItemViewModel parent) =>
+        FindDeferredGeneratedOccurrence(parent) is { } next && Checklist.Matches(parent.Item, next.Item)
+            ? new Checklist(next) : null;
+
+    // Apply the same structural edits to live rows, storage projections and
+    // deletion undo copies. Only a live checklist has an observable collection.
+    private readonly record struct Checklist(TodoItem Item, TodoItemViewModel? Row = null)
     {
-        if (FindDeferredGeneratedOccurrence(item) is not { } deferred)
+        internal Checklist(TodoItemViewModel row) : this(row.Item, row) { }
+
+        internal static bool Matches(TodoItem parent, TodoItem next) =>
+            !next.IsCompleted && next.Id != parent.Id &&
+            parent.Steps.Select(s => s.Text).SequenceEqual(next.Steps.Select(s => s.Text));
+
+        internal static int IndexOf(TodoItem owner, string stepId)
         {
-            return;
+            int index = owner.Steps.FindIndex(step => step.Id == stepId);
+            return index >= 0 && owner.Steps.FindIndex(index + 1, step => step.Id == stepId) < 0
+                ? index : -1;
         }
 
-        deferred.Steps.Clear();
-        deferred.Item.Steps.Clear();
-        for (int index = 0; index < item.Steps.Count; index++)
+        internal TodoStepViewModel? Insert(int index, TodoStep step, DateTimeOffset now)
         {
-            var clonedStep = new TodoStep
+            step.SortOrder = index;
+            Item.Steps.Insert(index, step);
+            var row = Row is null ? null : new TodoStepViewModel(step);
+            if (row is not null) Row!.Steps.Insert(index, row);
+            Refresh(index + 1, now);
+            return row;
+        }
+
+        internal void RemoveAt(int index, DateTimeOffset now)
+        {
+            Item.Steps.RemoveAt(index);
+            Row?.Steps.RemoveAt(index);
+            Refresh(index, now);
+        }
+
+        private void Refresh(int index, DateTimeOffset now)
+        {
+            if (Row is { } row)
             {
-                Id = Guid.NewGuid().ToString("N"),
-                Text = item.Steps[index].Text,
-                IsCompleted = false,
-                SortOrder = index
-            };
-            deferred.Item.Steps.Add(clonedStep);
-            deferred.Steps.Add(new TodoStepViewModel(clonedStep));
+                for (int i = index; i < row.Steps.Count; i++) row.Steps[i].SortOrder = i;
+                if (row.UpdatedAt < now) row.UpdatedAt = now;
+                row.RefreshDetailProperties();
+            }
+            else
+            {
+                for (int i = index; i < Item.Steps.Count; i++) Item.Steps[i].SortOrder = i;
+                if (Item.UpdatedAt < now) Item.UpdatedAt = now;
+            }
         }
-
-        deferred.UpdatedAt = now;
-        deferred.RefreshDetailProperties();
     }
 
     public async Task<bool> UpdateNotesAsync(string itemId, string? notes)

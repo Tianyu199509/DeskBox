@@ -484,17 +484,20 @@ public sealed partial class SettingsWindow
         }
     }
 
-    private void StorageOverviewOpenExportFolderButton_Click(object sender, RoutedEventArgs e)
+    private async void StorageOverviewOpenExportFolderButton_Click(object sender, RoutedEventArgs e)
     {
-        string path = _managedStorageSettingsViewModel.EffectiveCustomWidgetExportRootPath;
         try
         {
-            Directory.CreateDirectory(path);
+            if ((_settingsService.HasPendingSave ||
+                 _settingsService.Settings.FileWidget.CustomWidgetExportRootPath != _settingsService.CommittedExportRoot) &&
+                !await _settingsService.FlushPendingSaveAsync()) return;
+            string path = SettingsService.NormalizeCustomWidgetExportRootPath(_settingsService.CommittedExportRoot);
+            using var directory = ManagedOutputDirectory.Pin(path, create: true);
             ShellLaunchService.FireAndForgetOpenPath(path);
         }
         catch (Exception ex)
         {
-            App.Log($"[StorageOverview] Failed to open export folder '{path}': {ex.Message}");
+            App.Log($"[StorageOverview] Failed to open export folder hr=0x{ex.HResult:X8}");
             _ = ShowInfoDialogAsync(
                 _localizationService.T("Settings.Dialog.OpenStorageFailedTitle"),
                 _localizationService.Format("Settings.Dialog.OpenStorageFailedBody", ex.Message));

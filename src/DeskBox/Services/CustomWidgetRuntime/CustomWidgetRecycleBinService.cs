@@ -40,7 +40,7 @@ internal static class CustomWidgetHostActionBridge
 
     public static Func<DesktopToastRequest, bool>? ShowDesktopToastHandler { get; set; }
 
-    public static Func<string, IntPtr, Task<bool>>? RecycleEntryHandler { get; set; }
+    public static Func<RecycleDropSnapshot, IntPtr, Task<FileService.ShellDeleteOutcome>>? RecycleBatchHandler { get; set; }
 
     public static Func<string, string, bool>? RestoreEntryHandler { get; set; }
 
@@ -236,7 +236,8 @@ internal sealed class CustomWidgetRecycleBinService
     public async Task<CustomWidgetRecycleBatchOutcome> RecycleDroppedFilesWithUndoAsync(
         IReadOnlyList<string> rawPaths,
         IntPtr ownerHwnd,
-        string? cultureName = null)
+        string? cultureName = null,
+        DragDrop.FileDragSelectionStamp? original = null, Func<bool>? currentTarget = null)
     {
         if (rawPaths is not { Count: > 0 })
         {
@@ -250,91 +251,35 @@ internal sealed class CustomWidgetRecycleBinService
         var recycledItems = new List<(string ParentDirectory, string ItemName)>(rawPaths.Count);
         int blockedCount = 0;
         int failedCount = 0;
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        Func<string, IntPtr, Task<bool>> deleteHandler = CustomWidgetHostActionBridge.RecycleEntryHandler
-            ?? (static (path, hwnd) => new FileService().DeleteEntryAsync(path, recycle: true, ownerHandle: hwnd));
-
-        foreach (string rawPath in rawPaths)
+        var sources = rawPaths.ToArray();
+        var verified = await Task.Run(() => original == null ||
+            DragDrop.FileDragSelectionStamp.IsUnchangedLocalBatch(sources, original)
+            ? PrepareDrop(sources) : null).ConfigureAwait(currentTarget != null);
+        if (verified is null || original?.MatchesRecycle(verified) == false || currentTarget?.Invoke() == false)
         {
-            if (string.IsNullOrWhiteSpace(rawPath))
-            {
-                continue;
-            }
-
-            string trimmed = CustomWidgetDropZoneCoordinator.TryUnwrapFileUriToLocalPath(rawPath.Trim());
-            if (string.IsNullOrWhiteSpace(trimmed) ||
-                CustomWidgetNetworkSecurity.IsBlockedUncOrRemoteFileUri(trimmed) ||
-                DropStagingFileOps.IsUnderVirtualDropsDirectory(trimmed))
-            {
-                blockedCount++;
-                continue;
-            }
-
-            string fullPath;
+            blockedCount = sources.Length;
+        }
+        else
+        {
+            var submit = CustomWidgetHostActionBridge.RecycleBatchHandler
+                ?? new FileService().RecycleDroppedEntriesAsync;
             try
             {
-                fullPath = Path.GetFullPath(trimmed);
-            }
-            catch
-            {
-                failedCount++;
-                continue;
-            }
-
-            if (!seenPaths.Add(fullPath))
-            {
-                continue;
-            }
-
-            bool existsBefore = File.Exists(fullPath) || Directory.Exists(fullPath);
-            if (!existsBefore)
-            {
-                failedCount++;
-                continue;
-            }
-
-            if (IsProtectedFromWidgetRecycle(fullPath))
-            {
-                blockedCount++;
-                continue;
-            }
-
-            bool canRecycle = CustomWidgetHostActionBridge.CanRecyclePathOverride?.Invoke(fullPath)
-                ?? (!FileService.IsNetworkVolumePath(fullPath) &&
-                    FileOperationNativeMethods.CanHeadlessRecyclePath(fullPath));
-            if (!canRecycle)
-            {
-                blockedCount++;
-                continue;
-            }
-
-            string normalizedTrimmed = Path.TrimEndingDirectorySeparator(fullPath);
-            string? parentDir = Path.GetDirectoryName(normalizedTrimmed);
-            string itemName = Path.GetFileName(normalizedTrimmed);
-            if (string.IsNullOrWhiteSpace(parentDir) || string.IsNullOrWhiteSpace(itemName))
-            {
-                blockedCount++;
-                continue;
-            }
-
-            try
-            {
-                bool deleted = await deleteHandler(fullPath, ownerHwnd).ConfigureAwait(false);
-                bool goneAfter = !File.Exists(fullPath) && !Directory.Exists(fullPath);
-                if (deleted && (goneAfter || CustomWidgetHostActionBridge.RecycleEntryHandler is not null))
+                var receipt = await submit(verified, ownerHwnd).ConfigureAwait(false);
+                // An accepted drop, a cancellation and a permanent delete
+                // are not undo receipts. Only offer to restore recycled items.
+                foreach (string path in verified.Paths)
                 {
-                    recycledItems.Add((parentDir, itemName));
+                    if (receipt.RecycledPaths.Contains(path))
+                        recycledItems.Add((Path.GetDirectoryName(path)!, Path.GetFileName(path)));
                 }
-                else
-                {
-                    failedCount++;
-                }
+                failedCount = receipt.Failures.Count;
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                App.Log($"[CustomWidget.RecycleBin] DeleteEntryAsync failed for '{fullPath}': {ex.Message}");
-                failedCount++;
+                App.Log($"[CustomWidget.RecycleBin] Drop failed: {ex.Message}");
+                failedCount = verified.Paths.Count;
             }
         }
 
@@ -389,6 +334,36 @@ internal sealed class CustomWidgetRecycleBinService
             blockedCount,
             failedCount,
             recycledItems);
+    }
+
+    private static RecycleDropSnapshot? PrepareDrop(string[] sources)
+    {
+        // Refuse remote inputs before probing file identity. Validate every
+        // member before submitting even one to the Shell.
+        for (int i = 0; i < sources.Length; i++)
+        {
+            if (string.IsNullOrWhiteSpace(sources[i])) return null;
+            string path = CustomWidgetDropZoneCoordinator.TryUnwrapFileUriToLocalPath(sources[i].Trim());
+            if (string.IsNullOrWhiteSpace(path) ||
+                CustomWidgetNetworkSecurity.IsBlockedUncOrRemoteFileUri(path) ||
+                DropStagingFileOps.IsUnderVirtualDropsDirectory(path))
+                return null;
+            sources[i] = path;
+        }
+
+        var batch = RecycleDropPolicy.Capture(sources, null);
+        if (batch is null) return null;
+        foreach (string path in batch.Paths)
+        {
+            if (IsProtectedFromWidgetRecycle(path) ||
+                string.IsNullOrWhiteSpace(Path.GetDirectoryName(path)) ||
+                string.IsNullOrWhiteSpace(Path.GetFileName(path))) return null;
+            bool allowed = CustomWidgetHostActionBridge.CanRecyclePathOverride?.Invoke(path)
+                ?? (!FileService.IsNetworkVolumePath(path) &&
+                    FileOperationNativeMethods.CanHeadlessRecyclePath(path));
+            if (!allowed) return null;
+        }
+        return batch;
     }
 
     internal async Task<int> RestoreBatchAsync(

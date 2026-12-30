@@ -12,7 +12,7 @@ public sealed class FileStackPopoverAndGroupDropRoutingTests
     [Fact]
     public void ShouldDeferStackPopoverLightDismiss_DefersWhileDragActiveOrMouseInitiallyDown()
     {
-        // Initial mouse-down outside popover defers light-dismiss inside the 450ms window.
+        // Initial mouse-down outside popover defers light-dismiss inside the 120ms window.
         Assert.True(FileSurfaceContent.ShouldDeferStackPopoverLightDismiss(
             mouseButtonDown: true,
             dragActive: false,
@@ -22,9 +22,9 @@ public sealed class FileStackPopoverAndGroupDropRoutingTests
             mouseButtonDown: true,
             dragActive: false,
             nativeDragOver: false,
-            elapsedSinceDeactivateMs: 250));
+            elapsedSinceDeactivateMs: 119));
 
-        // Stationary mouse hold without starting a drag expires at 450ms.
+        // Stationary mouse hold without starting a drag expires at 120ms.
         Assert.False(FileSurfaceContent.ShouldDeferStackPopoverLightDismiss(
             mouseButtonDown: true,
             dragActive: false,
@@ -38,7 +38,7 @@ public sealed class FileStackPopoverAndGroupDropRoutingTests
             nativeDragOver: false,
             elapsedSinceDeactivateMs: 60));
 
-        // Active DeskBox / external drag or native OLE hover keeps popover alive past 450ms.
+        // Active DeskBox / external drag or native OLE hover keeps popover alive past 120ms.
         Assert.True(FileSurfaceContent.ShouldDeferStackPopoverLightDismiss(
             mouseButtonDown: true,
             dragActive: true,

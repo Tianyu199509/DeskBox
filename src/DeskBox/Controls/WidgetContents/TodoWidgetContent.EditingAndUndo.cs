@@ -362,7 +362,7 @@ public sealed partial class TodoWidgetContent
         _isClosingDetail = true;
         try
         {
-            if (!await PlayDetailExitAnimationAsync(item))
+            if (!CanLeaveDetail(item))
             {
                 return;
             }
@@ -636,15 +636,19 @@ public sealed partial class TodoWidgetContent
         }
     }
 
-    private void ApplyEditorVisualStyle()
+    internal void ApplyEditorVisualStyle()
     {
+        if (_isDisposed) return;
         bool isDark = ActualTheme == ElementTheme.Dark;
+        RefreshTodoCardSurface(isDark);
         if (TodoInlineEditor is not null)
         {
-            TodoInlineEditor.OverlaySurface.Background = new SolidColorBrush(GetNeutralOverlaySurfaceColor(isDark));
+            TodoInlineEditor.OverlaySurface.Background = GetBrushResourceOrFallback(
+                "WidgetOverlaySurfaceBrush", GetNeutralOverlaySurfaceColor(isDark));
             TodoInlineEditor.OverlaySurface.BorderBrush = GetNeutralOverlayBorderBrush(isDark);
             TodoInlineEditor.OverlaySurface.BorderThickness = new Thickness(0.8);
-            TodoEditTextBox.Background = new SolidColorBrush(GetNeutralInputSurfaceColor(isDark));
+            TodoEditTextBox.Background = GetBrushResourceOrFallback(
+                "WidgetOverlayInputSurfaceBrush", GetNeutralInputSurfaceColor(isDark));
             TodoEditTextBox.BorderBrush = GetNeutralOverlayBorderBrush(isDark);
             TodoEditTextBox.Foreground = GetBrushResourceOrFallback(
                 "TextFillColorPrimaryBrush",
@@ -661,7 +665,8 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        CustomDueDateOverlay.Background = new SolidColorBrush(GetNeutralOverlaySurfaceColor(isDark));
+        CustomDueDateOverlay.Background = GetBrushResourceOrFallback(
+            "WidgetOverlaySurfaceBrush", GetNeutralOverlaySurfaceColor(isDark));
         CustomDueDateOverlay.BorderBrush = GetNeutralOverlayBorderBrush(isDark);
         CustomDueDateOverlay.BorderThickness = new Thickness(0.8);
     }
@@ -728,6 +733,18 @@ public sealed partial class TodoWidgetContent
     private static T? FindVisualChild<T>(DependencyObject parent, string? name = null)
         where T : FrameworkElement
     {
+        if (name is not null)
+        {
+            FrameworkElement? scope = parent is ListViewItem container
+                ? container.ContentTemplateRoot as FrameworkElement : parent as FrameworkElement;
+            if (scope?.FindName(name) is T part) return part;
+        }
+        return WalkTodoTemplate<T>(parent, name);
+    }
+
+    private static T? WalkTodoTemplate<T>(DependencyObject parent, string? name)
+        where T : FrameworkElement
+    {
         int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent);
         for (int index = 0; index < count; index++)
         {
@@ -738,7 +755,7 @@ public sealed partial class TodoWidgetContent
                 return typed;
             }
 
-            if (FindVisualChild<T>(child, name) is { } nested)
+            if (WalkTodoTemplate<T>(child, name) is { } nested)
             {
                 return nested;
             }
@@ -797,11 +814,28 @@ public sealed partial class TodoWidgetContent
 
     private async void UndoButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel is not null)
+        if (ViewModel is { } vm) await UndoFromViewAsync(vm);
+    }
+
+    private async Task UndoFromViewAsync(TodoWidgetViewModel vm)
+    {
+        if (_isDisposed || vm.IsDisposed || vm != ViewModel || !vm.CanUndoLastAction) return;
+        try
         {
-            await ViewModel.UndoLastActionAsync();
-            ShowUndoToast(App.Current.LocalizationService.T("Common.Undone"));
+            bool undone = await vm.UndoLastActionAsync();
+            if (_isDisposed || ViewModel != vm) return;
+            if (undone) ShowTodoStatus("Common.Undone");
+            else ReportTodoWriteFailure(resource: "Todo.Undo.StepChanged");
         }
+        catch (Exception ex) { ReportTodoWriteFailure(ex); }
+    }
+
+    private void ReportTodoWriteFailure(Exception? error = null, string resource = "Common.OperationFailedRetry")
+    {
+        if (error is not null) App.Log($"[Todo] Step or undo write failed hr=0x{error.HResult:X8}");
+        if (_isDisposed || ViewModel is not { } vm) return;
+        FeedbackRequested?.Invoke(this, new WidgetFeedbackRequestedEventArgs(
+            new WidgetFeedbackRequest(vm.Localization.T(resource), WidgetFeedbackSeverity.Error, "todo-save-failed")));
     }
 
     private void ShowUndoToast(
@@ -815,9 +849,9 @@ public sealed partial class TodoWidgetContent
             ? null
             : async () =>
             {
-                if (vm is not null && !vm.IsDisposed)
+                if (vm is not null && generation == _undoToastGeneration)
                 {
-                    await vm.UndoLastActionAsync();
+                    await UndoFromViewAsync(vm);
                 }
             };
         var request = new WidgetFeedbackRequest(

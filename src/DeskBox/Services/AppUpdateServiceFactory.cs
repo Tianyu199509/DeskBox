@@ -12,6 +12,7 @@ public static class AppUpdateServiceFactory
         return new StoreAppUpdateService();
 #else
         var effective = distribution ?? AppDistributionService.Current;
+        if (effective.IsPlatformManaged) return new Distribution.ExternalUpdateService();
         return effective.IsMicrosoftStore || effective.IsStorePackageIdentity
             ? new StoreAppUpdateService()
             : new AppUpdateService { AutoSwitchDownloadRoute = autoSwitch };

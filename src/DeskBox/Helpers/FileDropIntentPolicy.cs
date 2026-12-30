@@ -20,6 +20,42 @@ internal enum FileDropIntent
 /// </summary>
 internal static class FileDropIntentPolicy
 {
+    // Visible and hibernated surfaces receive the same release snapshot.
+    // A forced choice describes intent. It cannot grant a missing operation.
+    internal static FileDropIntent ResolveNativeBatch(
+        IReadOnlyList<DroppedFilePath> files, SourceOriginSnapshot origin,
+        bool hasDestination, bool internalSource, uint? allowedEffects, FileDropIntent? forcedIntent,
+        bool defaultMove, bool followWindows, bool sameVolume)
+    {
+        if (files.Count == 0) return FileDropIntent.None;
+        bool temporary = files.Any(static file => file.IsProviderTemporary);
+        bool Supports(uint effect) => internalSource || allowedEffects is null || (allowedEffects & effect) != 0;
+        bool canCopy = !origin.HasAppExecutionAliasSource &&
+            (Supports(NativeDropEffectPolicy.Copy) ||
+             (files.All(static file => file.IsProviderTemporary) && Supports(NativeDropEffectPolicy.Link)));
+        bool canMove = !temporary && !origin.IsMoveProtectedSystemOrSharedSource &&
+            Supports(NativeDropEffectPolicy.Move);
+        bool canLink = !temporary && Supports(NativeDropEffectPolicy.Link);
+
+        if (forcedIntent is { } requested)
+        {
+            return requested switch
+            {
+                FileDropIntent.Move when !canMove => FileDropIntent.None,
+                FileDropIntent.Copy when !canCopy => FileDropIntent.None,
+                FileDropIntent.Shortcut when !canLink => FileDropIntent.None,
+                _ => requested
+            };
+        }
+
+        return ResolveMappedTransfer(hasDestination, temporary,
+            controlDown: false, shiftDown: false, defaultMove: followWindows || defaultMove,
+            canCopy: canCopy, canMove: canMove, canLink: canLink,
+            followWindows: followWindows, sameVolume: sameVolume,
+            protectDefaultMoveAsCopy: origin.IsProtectedCopyByDefault, sourceOrigin: origin,
+            domain: internalSource ? TransferDomain.InternalDeskBox : TransferDomain.ExternalInbound);
+    }
+
     public static FileDropIntent ResolveMappedTransfer(
         bool hasMappedFolder,
         bool forceCopy,

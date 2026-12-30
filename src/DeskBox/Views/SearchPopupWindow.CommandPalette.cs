@@ -43,37 +43,8 @@ public sealed partial class SearchPopupWindow
     private bool HasInputPrefix => IsQuickCreating || _latchedInlineScope != SearchInlineScope.None;
     private bool HasActiveSearchOrScope => HasInputPrefix || !string.IsNullOrWhiteSpace(SearchTextBox.Text);
 
-    private string GetEffectivePopupQuery()
-    {
-        if (IsQuickCreating) return string.Empty;
-        string raw = SearchTextBox.Text ?? string.Empty;
-        if (_latchedInlineScope == SearchInlineScope.None)
-        {
-            return raw;
-        }
-
-        string prefix = GetCanonicalScopePrefix(_latchedInlineScope);
-        return string.IsNullOrWhiteSpace(raw) ? prefix : $"{prefix}{raw}";
-    }
-
-    private static string GetCanonicalScopePrefix(SearchInlineScope scope) => scope switch
-    {
-        SearchInlineScope.Apps => "app:",
-        SearchInlineScope.Files => "file:",
-        SearchInlineScope.Folders => "folder:",
-        SearchInlineScope.Images => "img:",
-        SearchInlineScope.Documents => "doc:",
-        SearchInlineScope.Videos => "video:",
-        SearchInlineScope.Music => "music:",
-        SearchInlineScope.Archives => "archive:",
-        SearchInlineScope.Clipboard => "clip:",
-        SearchInlineScope.Todos => "todo:",
-        SearchInlineScope.Notes => "note:",
-        SearchInlineScope.Widgets => "widget:",
-        SearchInlineScope.Settings => "set:",
-        SearchInlineScope.Commands => ">",
-        _ => string.Empty
-    };
+    private string GetEffectivePopupQuery() => IsQuickCreating
+        ? string.Empty : SearchPopupSurfacePolicy.ComposeQuery(_latchedInlineScope, SearchTextBox.Text ?? "");
 
     private void ResetLatchedScopeState()
     {
@@ -164,6 +135,24 @@ public sealed partial class SearchPopupWindow
         ExitLatchedScope();
     }
 
+    private void LiteralSearchButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isWindowClosed || !IsPopupVisible || _searchComposition.Holding ||
+            ImeCompositionGuard.IsActivelyComposing(SearchTextBox) ||
+            Services.SearchQuickCreate.LiteralQuery(_viewModel.QuickCreatePrefix, SearchTextBox.Text) is not { } query)
+            return;
+
+        _enterRequest++;
+        _searchDebounceTimer?.Stop();
+        if (_viewModel.Session.MatchesDraft(SearchTextBox.Text))
+            _viewModel.Session.DiscardDraft(_viewModel.QuickCreateKind);
+        ResetLatchedScopeState();
+        SetInputAfterPrefix(query);
+        ApplySearchInput();
+        SearchTextBox.Focus(FocusState.Programmatic);
+        SearchTextBox.SelectionStart = query.Length - 1;
+    }
+
     private void SyncScopeHeaderVisuals(string? currentBoxText)
     {
         if (SearchTextBox is null)
@@ -182,8 +171,7 @@ public sealed partial class SearchPopupWindow
             bool todo = _viewModel.QuickCreateKind == WidgetKind.Todo;
             DefaultSearchIconGrid.Visibility = ScopePrefixBadge.Visibility = Visibility.Collapsed;
             ScopeHeaderCluster.Visibility = Visibility.Visible;
-            QuickCreateTitle.Text = _localizationService.T(todo
-                ? "Search.QuickCreate.BadgeTodo" : "Search.QuickCreate.BadgeNote");
+            QuickCreateTitle.Text = _localizationService.T(Services.SearchQuickCreate.TitleKey(todo));
             SearchTextBox.PlaceholderText = _localizationService.T(todo
                 ? "Search.Widget.TodoPlaceholder" : "Search.Widget.NotePlaceholder");
             return;
@@ -403,7 +391,7 @@ public sealed partial class SearchPopupWindow
     {
         bool next = !ShowSearchDetails;
         _restoredDetails = null;
-        _settingsService.Settings.Search.SearchShowDetailsPane = next;
+        _settingsService.EditSearchSettings(search => search.SearchShowDetailsPane = next);
         _settingsService.SaveDebounced(notifySubscribers: false);
         if (next)
         {
@@ -417,7 +405,7 @@ public sealed partial class SearchPopupWindow
     {
         bool next = !ShowSearchSortHeader;
         _restoredSortHeader = null;
-        _settingsService.Settings.Search.SearchShowSortHeader = next;
+        _settingsService.EditSearchSettings(search => search.SearchShowSortHeader = next);
         _settingsService.SaveDebounced(notifySubscribers: false);
         if (!next)
         {
@@ -597,7 +585,7 @@ public sealed partial class SearchPopupWindow
         _displayedDetailsItem = item;
 
         // 1. Hero Icon (prepared as fallback; hidden whenever a rich visual preview image is expected/loaded)
-        ImageSource? heroIcon = item.Icon ?? Controls.SearchResultRowControl.ResolveNativeWidgetSvgIcon(item);
+        ImageSource? heroIcon = Controls.SearchResultRowControl.ResolveDisplayIcon(item);
         if (heroIcon is not null)
         {
             DetailsHeroImage.Source = heroIcon;
@@ -957,14 +945,20 @@ public sealed partial class SearchPopupWindow
 
     private void UpdateQuickCreateInputState()
     {
+        LiteralSearchButton.Visibility = _viewModel.QuickCreatePrefix is not null
+            ? Visibility.Visible : Visibility.Collapsed;
         bool canClear = IsQuickCreating && !string.IsNullOrEmpty(SearchTextBox.Text);
         ClearQuickCreateButton.Visibility = canClear ? Visibility.Visible : Visibility.Collapsed;
         ClosePopupButton.Visibility = canClear ? Visibility.Collapsed : Visibility.Visible;
         if (IsQuickCreating && ImeCompositionGuard.IsActivelyComposing(SearchTextBox)) return;
-        CmdBarPrimaryButton.IsEnabled = CmdBarSecondaryButton.IsEnabled =
-            !IsQuickCreating || _viewModel.CanSubmitQuickCreate(SearchTextBox.Text);
-        CmdBarPrimaryButton.Opacity = CmdBarSecondaryButton.Opacity =
-            CmdBarPrimaryButton.IsEnabled ? 1 : 0.42;
+        if (IsQuickCreating)
+        {
+            CmdBarPrimaryButton.IsEnabled = CmdBarSecondaryButton.IsEnabled =
+                _viewModel.CanSubmitQuickCreate(SearchTextBox.Text);
+            CmdBarPrimaryButton.Opacity = CmdBarSecondaryButton.Opacity =
+                CmdBarPrimaryButton.IsEnabled ? 1 : 0.42;
+        }
+        else RefreshResultActions();
         bool wasVisible = TodoScheduleHost.Visibility == Visibility.Visible;
         Controls.Todo.TodoSchedulePresenter.Update(TodoScheduleHost,
             _viewModel.QuickCreateKind == WidgetKind.Todo ? _viewModel.ScheduleDraft : null,
@@ -1000,8 +994,8 @@ public sealed partial class SearchPopupWindow
         {
             bool todo = _viewModel.QuickCreateKind == WidgetKind.Todo;
             UpdateQuickCreateEscapeHint();
-            string saveKey = todo ? "Search.QuickCreate.CmdSaveTodo" : "Search.QuickCreate.CmdSaveNote";
-            string viewKey = todo ? "Search.QuickCreate.CmdSaveAndOpenTodo" : "Search.QuickCreate.CmdSaveAndOpenNote";
+            string saveKey = Services.SearchQuickCreate.SaveKey(todo);
+            string viewKey = Services.SearchQuickCreate.SaveAndOpenKey(todo);
             CmdBarPrimaryLabel.Text = _localizationService.T(saveKey);
             CmdBarSecondaryLabel.Text = _localizationService.T(viewKey);
             Localized.SetAutomationNameKey(CmdBarPrimaryButton, saveKey);
@@ -1011,6 +1005,7 @@ public sealed partial class SearchPopupWindow
             return;
         }
 
+        RefreshResultActions();
         Localized.SetAutomationNameKey(CmdBarPrimaryButton, "Search.Menu.Open");
         Localized.SetAutomationNameKey(CmdBarSecondaryButton, "Search.Menu.OpenLocation");
         SearchInlineScope effectiveScope = _latchedInlineScope != SearchInlineScope.None
@@ -1179,7 +1174,7 @@ public sealed partial class SearchPopupWindow
             ? (openAfterSave ? "quick-todo-open:" : "quick-todo:")
             : (openAfterSave ? "quick-note-open:" : "quick-note:");
         _viewModel.InvokeAction($"{prefix}{text}");
-        HidePopup();
+        AutoHidePopup();
         return true;
     }
 
@@ -1195,9 +1190,10 @@ public sealed partial class SearchPopupWindow
                 !ReferenceEquals(_viewModel.SelectedItem, item)) return;
             if (execute)
             {
-                if (!_fileRequests.IsCurrent(generation) || HasOpenModalOrContextPopup()) return;
+                if (!_fileRequests.IsCurrent(generation) || HasOpenModalOrContextPopup() ||
+                    !CanActivateResult(item)) return;
                 if (admin) QueueRunItemAsAdministrator(item, hideOnLaunch: true);
-                else if (_viewModel.OpenSelectedLocation()) HidePopup();
+                else if (_viewModel.OpenSelectedLocation()) AutoHidePopup();
                 return;
             }
 
@@ -1220,10 +1216,7 @@ public sealed partial class SearchPopupWindow
     private bool ExecuteSecondaryCommandForSelectedItem()
     {
         SearchResultItem? selected = _viewModel.SelectedItem;
-        if (selected is null)
-        {
-            return false;
-        }
+        if (selected is null || !CanActivateResult(selected)) return false;
 
         if (IsQuickTodoCreateAction(selected, out string todoText))
         {
@@ -1250,10 +1243,7 @@ public sealed partial class SearchPopupWindow
         SearchResultItem item,
         bool hideOnLaunch)
     {
-        if (string.IsNullOrWhiteSpace(item.DetailPath))
-        {
-            return false;
-        }
+        if (string.IsNullOrWhiteSpace(item.DetailPath) || !_viewModel.CanUseItem(item)) return false;
 
         IntPtr ownerHwnd = IsPopupVisible && !_isWindowClosed ? _hwnd : IntPtr.Zero;
         ElevatedFileLaunchResult result =
@@ -1269,7 +1259,7 @@ public sealed partial class SearchPopupWindow
         {
             if (hideOnLaunch)
             {
-                HidePopup();
+                AutoHidePopup();
             }
 
             return true;
@@ -1300,7 +1290,10 @@ public sealed partial class SearchPopupWindow
         if (!Controls.Todo.TodoSchedulePresenter.TryCommit(TodoScheduleHost)) return;
         if (_viewModel.TrySubmitQuickCreate(SearchTextBox.Text, openAfterSave))
         {
-            HidePopup();
+            if (AutoHideEnabled)
+                HidePopup();
+            else
+                SearchTextBox.Text = string.Empty;
         }
         else if (_viewModel.QuickCreateKind == WidgetKind.Todo)
         {
@@ -1317,7 +1310,7 @@ public sealed partial class SearchPopupWindow
         }
         if (_viewModel.ExecuteSelectedItem())
         {
-            HidePopup();
+            AutoHidePopup();
         }
     }
 
@@ -1330,7 +1323,7 @@ public sealed partial class SearchPopupWindow
         }
         if (ExecuteSecondaryCommandForSelectedItem())
         {
-            HidePopup();
+            AutoHidePopup();
         }
     }
 
@@ -1401,10 +1394,11 @@ public sealed partial class SearchPopupWindow
             }
         }
 
+        if ((!ctrl && !alt) || _viewModel.SelectedItem is not { } selectedItem ||
+            !_viewModel.CanUseItem(selectedItem)) return false;
+
         // Ctrl+Shift+C copies the selected item's path/target when available.
-        if (ctrl && shift && !alt && e.Key == VirtualKey.C &&
-            _viewModel.SelectedItem is { } selectedForPath &&
-            !string.IsNullOrWhiteSpace(selectedForPath.DetailPath))
+        if (ctrl && shift && !alt && e.Key == VirtualKey.C && !string.IsNullOrWhiteSpace(selectedItem.DetailPath))
         {
             if (_multiSelectedItems.Count > 1)
             {
@@ -1414,40 +1408,49 @@ public sealed partial class SearchPopupWindow
             }
             else
             {
-                CopyPathToClipboard(selectedForPath);
+                CopyPathToClipboard(selectedItem);
             }
             return true;
         }
 
         // Ctrl+Shift+E opens file location even for admin-capable apps where Ctrl+Enter runs as admin.
-        if (ctrl && shift && !alt && e.Key == VirtualKey.E &&
-            CanOpenItemLocation(_viewModel.SelectedItem))
+        if (ctrl && shift && !alt && e.Key == VirtualKey.E && CanOpenItemLocation(selectedItem))
         {
             if (_viewModel.OpenSelectedLocation())
             {
-                HidePopup();
+                AutoHidePopup();
             }
 
             return true;
         }
 
         // Alt+Enter shows Windows File Properties dialog.
-        if (alt && !ctrl && !shift && e.Key == VirtualKey.Enter &&
-            CanOpenItemLocation(_viewModel.SelectedItem))
+        if (alt && !ctrl && !shift && e.Key == VirtualKey.Enter && CanOpenItemLocation(selectedItem))
         {
-            ShowFileSystemItemProperties(_viewModel.SelectedItem!);
+            ShowFileSystemItemProperties(selectedItem);
             return true;
         }
 
         return false;
     }
 
+    private long _paletteInputRevision;
+    private SearchResultItem? _paletteResult;
+
+    private bool IsPaletteCurrent() =>
+        _paletteInputRevision == _resultInputRevision && _commandPalette.IsOpen &&
+        ReadCommandInput() is not null &&
+        (_paletteResult is null ||
+            ReferenceEquals(_paletteResult, _viewModel.SelectedItem) && CanActivateResult(_paletteResult));
+
     private async void CmdBarActionsFlyout_Opening(object sender, object e)
     {
         _fileRequests.Invalidate();
         int generation = _commandPalette.Open();
         int session = _resumeGeneration;
-        var item = _viewModel.SelectedItem;
+        _paletteInputRevision = _resultInputRevision;
+        _paletteResult = _viewModel.CanUseResults ? _viewModel.SelectedItem : null;
+        var item = _paletteResult;
         BuildCmdBarActionEntries(item);
         CmdBarActionsFilterBox.Text = string.Empty;
         ApplyCmdBarActionsFilter(string.Empty);
@@ -1457,10 +1460,10 @@ public sealed partial class SearchPopupWindow
         {
             if (!await SearchFileMenuSelection.CheckAsync([item]) ||
                 !_commandPalette.IsCurrent(generation) || session != _resumeGeneration ||
-                !ReferenceEquals(item, _viewModel.SelectedItem)) return;
+                !IsPaletteCurrent()) return;
             bool canElevate = await SearchFileMenuSelection.CanElevateAsync(item);
             if (!_commandPalette.IsCurrent(generation) || _isWindowClosed ||
-                session != _resumeGeneration || !ReferenceEquals(item, _viewModel.SelectedItem))
+                session != _resumeGeneration || !IsPaletteCurrent())
                 return;
             if (!SearchFileMenuSelection.MayElevate(item) && !CanAttachItem(item) && !CanSaveItem(item)) return;
 
@@ -1481,6 +1484,7 @@ public sealed partial class SearchPopupWindow
     private void CmdBarActionsFlyout_Closed(object sender, object e)
     {
         _commandPalette.Close();
+        _paletteResult = null;
         CmdBarActionsListView.Items.Clear();
         if (IsPopupVisible && !_isWindowClosed && _isPopupInputActive)
         {
@@ -1502,7 +1506,7 @@ public sealed partial class SearchPopupWindow
         actions.Add(new("primary", ResolvePrimaryActionVerb(item), "\uE8E5", "↵",
             "open run execute launch copy primary save", () =>
             {
-                if (_viewModel.ExecuteItem(item)) HidePopup();
+                if (_viewModel.ExecuteItem(item)) AutoHidePopup();
                 return Task.CompletedTask;
             }, Controls.SearchResultRowControl.ResolveNativeWidgetSvgIcon(item)));
 
@@ -1526,7 +1530,7 @@ public sealed partial class SearchPopupWindow
                 canElevate || pending ? "Ctrl+Shift+E" : "Ctrl+↵", "folder explorer location reveal 目录 位置 文件夹", () =>
                 {
                     Services.ShellLaunchService.FireAndForgetRevealInExplorer(item.DetailPath!);
-                    HidePopup();
+                    AutoHidePopup();
                     return Task.CompletedTask;
                 }));
         }
@@ -1534,6 +1538,7 @@ public sealed partial class SearchPopupWindow
             actions.Add(new("copy-path", _localizationService.T("Search.Menu.CopyPath"), "\uE8C8", "Ctrl+Shift+C",
                 "copy path url link 路径 复制", () => { CopyPathToClipboard(item); return Task.CompletedTask; }));
 
+        if (CreatePinCommand(item) is { } pin) actions.Add(pin);
         if (!CanOpenItemLocation(item)) return;
         if (fileAvailable) actions.AddRange(CaptureCommands(item));
         actions.Add(new("copy-file", _localizationService.T("Common.Copy"), "\uE8C8", null, "copy file 复制文件",
@@ -1546,7 +1551,7 @@ public sealed partial class SearchPopupWindow
     private Task InvokeQuickActionAsync(string action)
     {
         _viewModel.InvokeAction(action);
-        HidePopup();
+        AutoHidePopup();
         return Task.CompletedTask;
     }
 
@@ -1570,7 +1575,7 @@ public sealed partial class SearchPopupWindow
                     ExecuteAsync: () =>
                     {
                         _viewModel.InvokeAction($"quick-todo:{quickText}");
-                        HidePopup();
+                        AutoHidePopup();
                         return Task.CompletedTask;
                     },
                     CustomIcon: Controls.SearchResultRowControl.GetTodoSvgIcon()));
@@ -1587,7 +1592,7 @@ public sealed partial class SearchPopupWindow
                     ExecuteAsync: () =>
                     {
                         _viewModel.InvokeAction($"quick-note:{quickText}");
-                        HidePopup();
+                        AutoHidePopup();
                         return Task.CompletedTask;
                     },
                     CustomIcon: Controls.SearchResultRowControl.GetQuickCaptureSvgIcon()));
@@ -1617,7 +1622,7 @@ public sealed partial class SearchPopupWindow
                 {
                     if (await SearchWebAndUrlEvaluator.TryLaunchSafeExternalUriAsync(webUri))
                     {
-                        HidePopup();
+                        AutoHidePopup();
                     }
                 }));
         }
@@ -1661,7 +1666,7 @@ public sealed partial class SearchPopupWindow
             Keywords: "settings preferences config 设置",
             ExecuteAsync: () =>
             {
-                HidePopup();
+                AutoHidePopup();
                 ActionRequested?.Invoke(this, "open-settings");
                 return Task.CompletedTask;
             }));
@@ -1684,7 +1689,7 @@ public sealed partial class SearchPopupWindow
     private async Task ExecutePaletteEntryAsync(CommandPaletteActionEntry entry)
     {
         // A late availability result may have replaced the pointer-down row.
-        if (!_commandPalette.IsOpen || !_commandPalette.Filtered.Contains(entry)) return;
+        if (!IsPaletteCurrent() || !_commandPalette.Filtered.Contains(entry)) return;
         CmdBarActionsFlyout.Hide();
         try { await entry.ExecuteAsync(); }
         catch (Exception ex)

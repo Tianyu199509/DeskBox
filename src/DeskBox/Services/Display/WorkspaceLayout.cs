@@ -32,6 +32,11 @@ internal sealed class WorkspaceLayout
         r.X >= 0 && r.Y >= 0 && r.Width > 0 && r.Height > 0 &&
         (long)r.X + r.Width <= w && (long)r.Y + r.Height <= h;
 
+    // Manual arrangements only require accessible rectangles. Proposals made
+    // by the automatic solver additionally require disjoint slots.
+    internal static bool InBounds(IReadOnlyList<RectInt32> rectangles, int width, int height) =>
+        rectangles.All(r => Inside(r, width, height));
+
     internal static bool Valid(IReadOnlyList<RectInt32> rectangles, int width, int height)
     {
         for (int i = 0; i < rectangles.Count; i++)
@@ -75,17 +80,16 @@ internal sealed class WorkspaceLayout
     }
 
     // A coordinated drag has one degree of freedom per axis. Clip at the
-    // last safe displacement along the pointer vector rather than separating
-    // its members or recording a collision with a stationary locked window.
-    internal PointInt32 SettleFormation(RectInt32[] original, PointInt32 delta)
+    // last in-bounds displacement along the pointer vector. A stationary
+    // window (including a locked one) does not constrain the formation.
+    internal static PointInt32 SettleFormation(RectInt32 area, RectInt32[] original, PointInt32 delta)
     {
-        var local = original.Select(Local).ToArray();
         bool Fits(PointInt32 d)
         {
-            foreach (var r in local)
+            foreach (var r in original)
             {
-                var moved = new RectInt32(r.X + d.X, r.Y + d.Y, r.Width, r.Height);
-                if (!Free(moved, _solid)) return false;
+                var moved = new RectInt32(r.X - area.X + d.X, r.Y - area.Y + d.Y, r.Width, r.Height);
+                if (!Inside(moved, area.Width, area.Height)) return false;
             }
             return true;
         }
@@ -105,8 +109,18 @@ internal sealed class WorkspaceLayout
         return Offset(low);
     }
 
-    // A manual drop near the bottom edge should use the visible part of the
-    // requested rectangle when that is viable, before it becomes an anchor.
+    internal static bool TryPlaceGesture(RectInt32 area, RectInt32 requested, bool locked,
+        int minW, int minH, out RectInt32 accepted)
+    {
+        accepted = requested;
+        if (area.Width <= 0 || area.Height <= 0 || requested.Width <= 0 || requested.Height <= 0)
+            return false;
+        if (Inside(new(requested.X - area.X, requested.Y - area.Y, requested.Width, requested.Height),
+                area.Width, area.Height)) return true;
+        // Keep existing clipping and minimum-size rules for off-screen drops.
+        return new WorkspaceLayout(area, [], 0, 1).TryCommit(requested, locked, minW, minH, out accepted);
+    }
+
     internal bool TryCommit(RectInt32 requested, bool locked, int minW, int minH, out RectInt32 accepted)
     {
         var r = Local(requested);
@@ -126,16 +140,56 @@ internal sealed class WorkspaceLayout
         return found;
     }
 
-    // The old slot scorer remains a proposal generator. A batch is published
-    // only after every member fits. Existing windows are immutable obstacles.
+    // Keep the existing desktop immutable. Prefer full size, then a tighter
+    // layout, then a usable smaller size. On a full display allow layering.
     internal bool TryCreate(int count, RectInt32 preferred, out RectInt32[] batch)
     {
         batch = [];
         if (count == 0) return true;
-        if (count < 0 || count > 256 || _area.Width <= 0 || _area.Height <= 0) return false;
+        if (count < 0 || count > 256 || _area.Width <= 0 || _area.Height <= 0 ||
+            preferred.Width <= 0 || preferred.Height <= 0) return false;
+        if (TryCreateDisjoint(count, preferred, out batch)) return true;
+
+        // Do not squeeze a new widget into an unusable sliver. Place it at
+        // normal size, keeping the headers of this batch accessible.
+        var occupied = new List<Obstacle>(_reserved);
+        var layered = new RectInt32[count];
+        for (int i = 0; i < count; i++)
+        {
+            var rect = WidgetPlacementPlanner.Place(_area, preferred, occupied, _gap, _title);
+            if (i > 0 && layered.AsSpan(0, i).Contains(rect))
+            {
+                // Even the best slot is already used. Cascade the batch
+                // from the top down so each title can still be grabbed.
+                return TryCascade(count, preferred, out batch);
+            }
+            layered[i] = rect;
+            occupied.Add(new(rect));
+        }
+        batch = layered;
+        return true;
+    }
+
+    private bool TryCascade(int count, RectInt32 preferred, out RectInt32[] batch)
+    {
+        batch = [];
+        int w = Math.Min(preferred.Width, _area.Width), h = Math.Min(preferred.Height, _area.Height);
+        int step = Math.Clamp(_title, 1, h);
+        int columns = _area.Width / w;
+        int rows = (count + columns - 1) / columns;
+        h = Math.Min(h, _area.Height - (rows - 1) * step);
+        if (h < Math.Min(preferred.Height, 3 * step)) return false;
+        batch = Enumerable.Range(0, count).Select(i => new RectInt32(
+            _area.X + _area.Width - (1 + i / rows) * w, _area.Y + i % rows * step, w, h)).ToArray();
+        return true;
+    }
+
+    private bool TryCreateDisjoint(int count, RectInt32 preferred, out RectInt32[] batch)
+    {
+        batch = [];
         int w = Math.Min(_area.Width, preferred.Width), h = Math.Min(_area.Height, preferred.Height);
-        int minW = Math.Min(w, Math.Max(1, (int)Math.Round(_title * 4.375)));
-        int minH = Math.Min(h, _title * 3);
+        int minW = Math.Min(w, Math.Max(w / 2, (int)Math.Round(_title * 4.375)));
+        int minH = Math.Min(h, Math.Max(h / 2, _title * 3));
         if (w <= 0 || h <= 0 || (long)minW * minH * count > (long)_area.Width * _area.Height) return false;
         RectInt32[]? best = null;
         long bestArea = -1;

@@ -17,7 +17,7 @@ internal sealed record PrimaryInstanceOwnerInfo(
     internal string FormatPayload()
     {
         var sb = new StringBuilder(256);
-        sb.Append("channel=").AppendLine(Channel == AppDistributionChannel.MicrosoftStore ? "Store" : "Direct");
+        sb.Append("channel=").AppendLine(ReleaseChannels.Get(Channel).Name);
         sb.Append("pid=").Append(ProcessId).AppendLine();
         sb.Append("root=").AppendLine(RootPath ?? string.Empty);
         sb.Append("exe=").AppendLine(ExecutablePath ?? string.Empty);
@@ -53,14 +53,7 @@ internal sealed record PrimaryInstanceOwnerInfo(
             switch (key)
             {
                 case "channel":
-                    if (string.Equals(value, "Store", StringComparison.OrdinalIgnoreCase))
-                    {
-                        channel = AppDistributionChannel.MicrosoftStore;
-                    }
-                    else if (string.Equals(value, "Direct", StringComparison.OrdinalIgnoreCase))
-                    {
-                        channel = AppDistributionChannel.Direct;
-                    }
+                    channel = ReleaseChannels.Find(value)?.Id;
                     break;
                 case "pid":
                     int.TryParse(value, out pid);
@@ -212,10 +205,10 @@ internal static class ChannelCoexistenceService
 
         string normalized = executablePath.Trim().Replace('/', '\\');
         if (normalized.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
-        {
-            return AppDistributionChannel.MicrosoftStore;
-        }
-
+            return normalized.Contains(@"\WindowsApps\" + StorePackageIdentityName + "_", StringComparison.OrdinalIgnoreCase)
+                ? AppDistributionChannel.MicrosoftStore : null;
+        if (normalized.Contains(@"\steamapps\common\", StringComparison.OrdinalIgnoreCase))
+            return null;
         return AppDistributionChannel.Direct;
     }
 
@@ -375,9 +368,12 @@ internal static class ChannelCoexistenceService
     internal static string GetSiblingDataRoot(
         bool isCurrentMicrosoftStore,
         string localAppDataPath,
-        string userProfilePath)
+        string userProfilePath,
+        bool allowRegistry = false)
     {
-        foreach (string candidate in GetCandidateSiblingDataRoots(isCurrentMicrosoftStore, localAppDataPath, userProfilePath))
+        if (isCurrentMicrosoftStore)
+            return AppDataRootBootstrapStore.DirectMigrationRoot(localAppDataPath, userProfilePath, allowRegistry);
+        foreach (string candidate in GetCandidateSiblingDataRoots(false, localAppDataPath, userProfilePath))
         {
             if (File.Exists(Path.Combine(candidate, "data", "settings.json")))
             {
@@ -385,9 +381,7 @@ internal static class ChannelCoexistenceService
             }
         }
 
-        return isCurrentMicrosoftStore
-            ? GetDirectDataRoot(localAppDataPath)
-            : GetStoreDurableDataRoot(userProfilePath);
+        return GetStoreDurableDataRoot(userProfilePath);
     }
 
     internal static IReadOnlyList<string> GetCandidateSiblingDataRoots(
@@ -528,10 +522,16 @@ internal static class ChannelCoexistenceService
         try
         {
             string normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Trim().Trim('"')));
-            if (File.Exists(Path.Combine(normalized, "DeskBox.exe")))
-            {
-                return normalized;
-            }
+            if (!Path.IsPathFullyQualified(candidate.Trim().Trim('"')) ||
+                !File.Exists(Path.Combine(normalized, "DeskBox.exe"))) return null;
+            // The uninstall key can point to the very same isolated build.
+            // Apply its marker to both registration routes before offering it.
+            using var marker = baseKey.OpenSubKey(DirectInstallSubkey, writable: false);
+            object? owner = marker?.GetValue("InstallLocation") is string registered &&
+                InstallationIdentity.SameInstallLocation(normalized, registered)
+                    ? marker?.GetValue("InstallOwner") : null;
+            if (owner is null or string &&
+                InstallationIdentity.CanBePreferredDirect(owner as string, normalized)) return normalized;
         }
         catch
         {
@@ -563,11 +563,25 @@ internal static class ChannelCoexistenceService
         }
 
         var combined = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string declared = AppDataRootBootstrapStore.MigrationRoot(!effectivePaths.IsMicrosoftStoreRoot,
+            localAppData, userProfile, true);
+        string anchor = AppDataRootBootstrapStore.GetAnchorRootPath(!effectivePaths.IsMicrosoftStoreRoot, localAppData, userProfile);
+        if (!ManagedPath.Same(declared, anchor) && !Directory.Exists(Path.Combine(declared, "data")))
+            throw StoreProfileUpgrade.MissingSource(offline: true);
+        var catalog = ChannelRegistry.Current.Read();
         foreach (string siblingRoot in GetCandidateSiblingDataRoots(
                      effectivePaths.IsMicrosoftStoreRoot,
                      localAppData,
-                     userProfile))
+                     userProfile).Append(declared).Concat(new[] { catalog.DirectRoot, catalog.StoreRoot, catalog.SteamRoot }
+                .OfType<string>()).Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            if (ManagedPath.Same(siblingRoot, effectivePaths.RootPath)) continue;
+            string data = Path.Combine(siblingRoot, "data");
+            ProfileCompatibility.RequireSupported(data);
+            if (File.Exists(Path.Combine(data, "widget-layout.json")) &&
+                !TryCollectActiveFileWidgetPaths(Path.Combine(data, "widget-layout.json"), "layout",
+                    TryReadDefaultManagedStorageRootFromSettings(Path.Combine(data, "settings.json")), combined))
+                throw new InvalidDataException("Cannot verify the sibling widget layout.");
             combined.UnionWith(ReadActiveManagedFolderPathsFromDataRoot(siblingRoot));
         }
 

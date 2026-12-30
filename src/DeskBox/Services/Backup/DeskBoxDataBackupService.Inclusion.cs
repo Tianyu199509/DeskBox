@@ -29,6 +29,13 @@ public sealed partial class DeskBoxDataBackupService
         bool includeClipboard = true,
         string backupKind = "automatic")
     {
+        if (relativePath.Equals(SettingsFileCompatibility.Companion, StringComparison.OrdinalIgnoreCase) ||
+            relativePath.Equals(SettingsFileCompatibility.PresentationCompanion, StringComparison.OrdinalIgnoreCase) ||
+            relativePath.StartsWith("local-cache/inactive-receipts/", StringComparison.OrdinalIgnoreCase) ||
+            relativePath.StartsWith("local-cache/merged-todo/", StringComparison.OrdinalIgnoreCase) ||
+            relativePath.Equals("desktop-public-review.json", StringComparison.OrdinalIgnoreCase) ||
+            relativePath.Equals("desktop-organization-suppressions.json", StringComparison.OrdinalIgnoreCase))
+            return false;
         bool isManualExport = string.Equals(backupKind, "manual", StringComparison.OrdinalIgnoreCase);
         if (isManualExport &&
             (string.Equals(relativePath, "widget-permissions.key", StringComparison.OrdinalIgnoreCase) ||
@@ -92,7 +99,7 @@ public sealed partial class DeskBoxDataBackupService
     /// quick-capture/attachments/, ...), which must never be filtered by
     /// extension or store-sidecar heuristics.
     /// </summary>
-    private static bool IsAttachmentPath(string relativePath)
+    internal static bool IsAttachmentPath(string relativePath)
     {
         string normalized = relativePath.Replace('\\', '/');
         return normalized.StartsWith("attachments/", StringComparison.OrdinalIgnoreCase) ||

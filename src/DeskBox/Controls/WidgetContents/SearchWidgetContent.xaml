@@ -13,6 +13,27 @@
     SizeChanged="UserControl_SizeChanged">
 
     <UserControl.Resources>
+        <Style x:Key="InlineResultDetailStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style x:Key="DraftKeyStyle" TargetType="Border">
+            <Setter Property="Height" Value="20" />
+            <Setter Property="MinWidth" Value="20" />
+            <Setter Property="Padding" Value="5,0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Background" Value="{ThemeResource ControlFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="DraftActionStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
         <Style
             x:Key="SearchSubtleIconButtonStyle"
             BasedOn="{StaticResource SubtleButtonStyle}"
@@ -348,13 +369,13 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" MinHeight="32" />
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Height="28" Margin="6,0,6,5"
                     Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
                     VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" />
 
                     <Grid
+                        x:Name="SearchInputRow"
                         Grid.Row="0"
                         Padding="10,2,5,2"
                         ColumnSpacing="6">
@@ -376,6 +397,18 @@
                                 FontSize="14"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 Glyph="&#xE721;" />
+                            <Button x:Name="DraftBackButton" Style="{StaticResource DraftActionStyle}"
+                                    Padding="0" Click="ClearLatchedModeButton_Click" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <FontIcon x:Name="DraftBackIcon" Glyph="&#xE76B;" FontSize="12" Width="26" />
+                                    <TextBlock x:Name="DraftTitle" FontSize="14" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" Margin="2,0,5,0"
+                                               Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Border x:Name="DraftDivider" Visibility="Collapsed" Width="1" Height="18"
+                                    Background="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center" />
                             <Border
                                 x:Name="LatchedModeBadge"
                                 Padding="7,2,3,2"
@@ -416,6 +449,7 @@
                         <TextBox
                             x:Name="SearchInputBox"
                             Grid.Column="1"
+                            MinWidth="0"
                             MinHeight="30"
                             Padding="0,5,0,4"
                             VerticalAlignment="Center"
@@ -445,6 +479,7 @@
 
                         <!-- Right Cluster: Calc Result, Hover Micro Actions (L2), Hotkey, Clear, Submit -->
                         <StackPanel
+                            x:Name="SearchInputActions"
                             Grid.Column="2"
                             Orientation="Horizontal"
                             Spacing="4"
@@ -508,6 +543,18 @@
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Border>
 
+                            <Button x:Name="DraftOverflowButton" Visibility="Collapsed"
+                                    Click="DraftOverflowButton_Click"
+                                    Style="{StaticResource SearchSubtleIconButtonStyle}">
+                                <FontIcon FontSize="13" Glyph="&#xE712;" />
+                            </Button>
+
+                            <Button x:Name="LiteralSearchButton" Visibility="Collapsed"
+                                    Click="LiteralSearchButton_Click"
+                                    Style="{StaticResource SearchSubtleIconButtonStyle}">
+                                <FontIcon FontSize="13" Glyph="&#xE721;" />
+                            </Button>
+
                             <Button x:Name="CompactScheduleButton" Visibility="Collapsed"
                                     Click="CompactScheduleButton_Click"
                                     Style="{StaticResource SearchSubtleIconButtonStyle}">
@@ -542,7 +589,9 @@
                     <!-- Soft bottom focus hint -->
                     <Border
                         x:Name="SearchInputFocusUnderline"
-                        Grid.Row="2"
+                        Grid.RowSpan="2"
+                        VerticalAlignment="Bottom"
+                        IsHitTestVisible="False"
                         Height="1.5"
                         Margin="10,0"
                         Opacity="0.55"
@@ -551,6 +600,45 @@
                         Visibility="Collapsed" />
                 </Grid>
             </Border>
+
+            <!-- The editor replaces search shortcuts and history while a draft is active. -->
+            <Grid x:Name="DraftActions" Grid.Row="1" Margin="0,4,0,0" Visibility="Collapsed" ColumnSpacing="4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Button x:Name="DraftEscapeButton" Style="{StaticResource DraftActionStyle}"
+                        Click="ClearLatchedModeButton_Click" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Border Style="{StaticResource DraftKeyStyle}">
+                            <TextBlock Text="Esc" FontSize="11" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock x:Name="DraftEscapeLabel" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+                    <Button x:Name="DraftSave" Style="{StaticResource DraftActionStyle}" Click="SubmitButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock x:Name="DraftSaveLabel" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource DraftKeyStyle}">
+                                <TextBlock Text="&#x21B5;" FontSize="11" VerticalAlignment="Center" />
+                            </Border>
+                        </StackPanel>
+                    </Button>
+                    <Border Width="1" Height="14" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    <Button x:Name="DraftOpen" Style="{StaticResource DraftActionStyle}" Click="SubmitButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="3">
+                            <TextBlock x:Name="DraftOpenLabel" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource DraftKeyStyle}">
+                                <TextBlock Text="Ctrl" FontSize="11" VerticalAlignment="Center" />
+                            </Border>
+                            <Border Style="{StaticResource DraftKeyStyle}">
+                                <TextBlock Text="&#x21B5;" FontSize="11" VerticalAlignment="Center" />
+                            </Border>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
 
             <!-- Row 1: Quick-Mode Pills [+ 待办] [; 随记] [> 命令] (+ WideStrip horizontal queries in L3W) -->
             <Grid
@@ -740,12 +828,26 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <TextBlock
-                            x:Name="RecentOpenedHeaderText"
-                            Grid.Row="0"
-                            FontSize="11.5"
-                            FontWeight="Normal"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Grid Grid.Row="0" ColumnSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                x:Name="RecentOpenedHeaderText"
+                                VerticalAlignment="Center"
+                                FontSize="11.5"
+                                TextTrimming="CharacterEllipsis"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Button
+                                x:Name="ClearRecentOpenedButton"
+                                Grid.Column="1"
+                                Visibility="Collapsed"
+                                Style="{StaticResource SearchSubtleIconButtonStyle}"
+                                Click="ClearRecentOpenedButton_Click">
+                                <FontIcon FontSize="12" Glyph="&#xE894;" />
+                            </Button>
+                        </Grid>
 
                         <ScrollViewer
                             Grid.Row="1"
@@ -784,7 +886,7 @@
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                             <Setter Property="Padding" Value="10,0" />
-                            <Setter Property="MinHeight" Value="32" />
+                            <Setter Property="MinHeight" Value="0" />
                             <Setter Property="Margin" Value="0" />
                         </Style>
                     </ListView.ItemContainerStyle>

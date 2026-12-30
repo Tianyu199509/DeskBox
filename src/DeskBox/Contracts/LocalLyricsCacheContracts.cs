@@ -2,13 +2,17 @@ namespace DeskBox.Contracts;
 
 /// <summary>
 /// Supported local music players whose default/configured lyric cache directories
-/// can be auto-detected on user action.
+/// can be detected on Music widget activation or a manual rescan.
 /// </summary>
 public enum DetectedLyricsPlayerKind
 {
     QqMusic,
     KuGouMusic,
-    NetEaseCloudMusic
+    NetEaseCloudMusic,
+    Foobar2000,
+    MusicBee,
+    Aimp,
+    LocalPlayer
 }
 
 /// <summary>
@@ -80,11 +84,15 @@ public static class LocalLyricsFolderList
         return string.Join(';', combined);
     }
 
+    public static string MergeDetected(string? configuredFolders, IReadOnlyList<DetectedPlayerLyricsCache> detected) =>
+        new LyricsLocations(configuredFolders ?? "", "", "").Reconcile(detected).All;
+
     private static void AddUniquePath(List<string> list, string path)
     {
         for (int i = 0; i < list.Count; i++)
         {
-            if (string.Equals(list[i], path, StringComparison.OrdinalIgnoreCase))
+            if (Path.TrimEndingDirectorySeparator(list[i].AsSpan()).Equals(
+                    Path.TrimEndingDirectorySeparator(path.AsSpan()), StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }

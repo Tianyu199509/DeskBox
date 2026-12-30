@@ -39,19 +39,27 @@ public static class ShellClipboardHelper
         return success;
     }
 
+    internal static string[] NormalizeFileDropSelection(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0 || paths.Any(path => !File.Exists(path) && !Directory.Exists(path)))
+        {
+            return [];
+        }
+
+        return paths
+            .Select(Path.GetFullPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
     private static bool TrySetFileDropListOnce(IReadOnlyList<string> paths, bool cut,
         ClipboardAccess.WriteRequest request, out bool busy)
     {
         busy = false;
-        if (!request.IsCurrent || paths.Count == 0 || paths.Any(path => !File.Exists(path) && !Directory.Exists(path)))
-        {
-            return false;
-        }
+        if (!request.IsCurrent) return false;
 
-        string[] rawValidPaths = paths
-            .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        string[] rawValidPaths = NormalizeFileDropSelection(paths);
+        if (rawValidPaths.Length == 0) return false;
 
         if (Services.DragDrop.StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(rawValidPaths))
         {
@@ -404,7 +412,7 @@ public static class ShellClipboardHelper
         return handle;
     }
 
-    private static byte[] CreateDropFilesPayload(IReadOnlyList<string> paths)
+    internal static byte[] CreateDropFilesPayload(IReadOnlyList<string> paths)
     {
         string pathList = string.Join('\0', paths) + "\0\0";
         byte[] pathBytes = Encoding.Unicode.GetBytes(pathList);

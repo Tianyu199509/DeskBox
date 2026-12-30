@@ -77,6 +77,7 @@ public sealed record CustomWidgetRawEndpointProbeResult(
 /// </summary>
 public sealed partial class CustomWidgetNetworkSourceEngine
 {
+    internal const string InvalidFeedMessage = "Invalid RSS or Atom document.";
     private const int MaxRedirects = 3;
     private const int MaxCachedImagesCount = 96;
     private static readonly TimeSpan MaxCachedImageAge = TimeSpan.FromDays(7);
@@ -1151,6 +1152,12 @@ public sealed partial class CustomWidgetNetworkSourceEngine
         {
             throw;
         }
+        catch (XmlException) when (string.Equals(spec.Type, "rss", StringComparison.OrdinalIgnoreCase))
+        {
+            // A bad feed must never replace a previously readable snapshot. Do not
+            // surface arbitrary XML fragments or local paths in a widget message.
+            return Failure(InvalidFeedMessage);
+        }
         catch (Exception ex)
         {
             return Failure(ex.Message);
@@ -1166,7 +1173,7 @@ public sealed partial class CustomWidgetNetworkSourceEngine
         var items = new List<CustomWidgetRecord>();
         if (string.IsNullOrWhiteSpace(xml))
         {
-            return (stateUpdates, items);
+            throw new InvalidDataException(InvalidFeedMessage);
         }
 
         int limit = Math.Clamp(maxItems, 1, 100);
@@ -1185,6 +1192,14 @@ public sealed partial class CustomWidgetNetworkSourceEngine
         using var sr = new StringReader(xml.TrimStart('\uFEFF', ' ', '\t', '\r', '\n'));
         using var reader = XmlReader.Create(sr, settings);
 
+        if (reader.MoveToContent() != XmlNodeType.Element)
+            throw new InvalidDataException(InvalidFeedMessage);
+        bool atom = reader.LocalName.Equals("feed", StringComparison.OrdinalIgnoreCase);
+        bool rdf = reader.LocalName.Equals("RDF", StringComparison.OrdinalIgnoreCase);
+        if (!atom && !rdf && !reader.LocalName.Equals("rss", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException(InvalidFeedMessage);
+
+        bool hasChannel = false;
         string feedTitle = string.Empty;
         bool hasNode = reader.Read();
         while (hasNode)
@@ -1196,6 +1211,8 @@ public sealed partial class CustomWidgetNetworkSourceEngine
             }
 
             string localName = reader.LocalName;
+            if (reader.Depth == 1 && localName.Equals("channel", StringComparison.OrdinalIgnoreCase))
+                hasChannel = true;
             if (string.IsNullOrEmpty(feedTitle) &&
                 string.Equals(localName, "title", StringComparison.OrdinalIgnoreCase) &&
                 reader.Depth <= 2)
@@ -1205,26 +1222,21 @@ public sealed partial class CustomWidgetNetworkSourceEngine
                 continue;
             }
 
-            if (string.Equals(localName, "item", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(localName, "entry", StringComparison.OrdinalIgnoreCase))
+            if (reader.Depth == (atom || rdf ? 1 : 2) &&
+                localName.Equals(atom ? "entry" : "item", StringComparison.OrdinalIgnoreCase))
             {
-                bool hitLimit = false;
+                // Validate the tail even when the first page is full. Skip extra
+                // entries without materializing them or losing later feed metadata.
+                if (items.Count >= limit)
+                {
+                    reader.Skip();
+                    hasNode = !reader.EOF;
+                    continue;
+                }
                 using (XmlReader sub = reader.ReadSubtree())
                 {
                     CustomWidgetRecord? record = ParseFeedEntry(sub, nowTicks, items.Count, baseUri);
-                    if (record is not null)
-                    {
-                        items.Add(record);
-                        if (items.Count >= limit)
-                        {
-                            hitLimit = true;
-                        }
-                    }
-                }
-
-                if (hitLimit)
-                {
-                    break;
+                    if (record is not null) items.Add(record);
                 }
 
                 hasNode = reader.Read();
@@ -1234,16 +1246,11 @@ public sealed partial class CustomWidgetNetworkSourceEngine
             hasNode = reader.Read();
         }
 
-        if (!string.IsNullOrWhiteSpace(feedTitle))
-        {
-            stateUpdates["feedTitle"] = CustomWidgetScriptEngine.CreateStringJsonElement(feedTitle);
-        }
-
+        if (!atom && !hasChannel) throw new InvalidDataException(InvalidFeedMessage);
+        stateUpdates["feedTitle"] = CustomWidgetScriptEngine.CreateStringJsonElement(feedTitle);
         stateUpdates["feedCount"] = CustomWidgetScriptEngine.CreateNumberJsonElement(items.Count);
-        if (items.Count > 0 && items[0].Fields.TryGetValue("title", out string? topTitle))
-        {
-            stateUpdates["topHeadline"] = CustomWidgetScriptEngine.CreateStringJsonElement(topTitle);
-        }
+        stateUpdates["topHeadline"] = CustomWidgetScriptEngine.CreateStringJsonElement(
+            items.Count == 0 ? string.Empty : items[0].GetField("title"));
 
         return (stateUpdates, items);
     }
@@ -2075,15 +2082,6 @@ public sealed partial class CustomWidgetNetworkSourceEngine
             if (string.Equals(spec.Type, "rss", StringComparison.OrdinalIgnoreCase))
             {
                 (_, List<CustomWidgetRecord> rssItems) = ParseRssOrAtomXml(body, Math.Clamp(spec.MaxItems, 1, 20), currentUri);
-                if (rssItems.Count == 0)
-                {
-                    return new CustomWidgetNetworkProbeResult(
-                        IsHealthy: false,
-                        SkippedForUnconfiguredSecret: false,
-                        SummaryDiagnosis: $"RSS/Atom feed '{resolvedUrl}' yielded 0 items.",
-                        JsonSkeleton: null);
-                }
-
                 return new CustomWidgetNetworkProbeResult(
                     IsHealthy: true,
                     SkippedForUnconfiguredSecret: false,

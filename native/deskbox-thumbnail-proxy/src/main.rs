@@ -41,9 +41,10 @@ mod windows_proxy {
                 GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC, SelectObject,
             },
             Storage::FileSystem::{
-                FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-                FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesExW,
-                GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA,
+                FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
+                FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+                FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesExW, GetFileExInfoStandard,
+                WIN32_FILE_ATTRIBUTE_DATA,
             },
             System::{
                 Com::{
@@ -229,6 +230,7 @@ mod windows_proxy {
             mode: ExtractionMode,
         },
         ExtractBatch,
+        ExtractStream,
         ContextMenu {
             background: bool,
             path: PathBuf,
@@ -724,10 +726,12 @@ mod windows_proxy {
                         Ok(0)
                     }
                     Err(ImageExtractionError::NoThumbnail) => Ok(5),
+                    Err(ImageExtractionError::OnlineOnly) => Ok(7),
                     Err(ImageExtractionError::Failed(message)) => Err(message),
                 }
             }
-            ProxyRequest::ExtractBatch => run_extract_batch(),
+            ProxyRequest::ExtractBatch => run_extract_batch(false),
+            ProxyRequest::ExtractStream => run_extract_batch(true),
             ProxyRequest::ContextMenu {
                 background,
                 path,
@@ -1062,11 +1066,15 @@ mod windows_proxy {
                 top_most,
             });
         }
-        if first == "--extract-batch" {
+        if first == "--extract-batch" || first == "--extract-stream" {
             if arguments.next().is_some() {
                 return Err("unexpected extra arguments".to_string());
             }
-            return Ok(ProxyRequest::ExtractBatch);
+            return Ok(if first == "--extract-stream" {
+                ProxyRequest::ExtractStream
+            } else {
+                ProxyRequest::ExtractBatch
+            });
         }
         if first == "--context-menu" || first == "--folder-background-menu" {
             let path = arguments
@@ -1140,6 +1148,7 @@ mod windows_proxy {
     #[derive(Debug)]
     enum ImageExtractionError {
         NoThumbnail,
+        OnlineOnly,
         Failed(String),
     }
 
@@ -1155,11 +1164,19 @@ mod windows_proxy {
         size: i32,
         mode: ExtractionMode,
     ) -> Result<Vec<u8>, ImageExtractionError> {
-        // IShellItemImageFactory supports both files and folders. Reject only
-        // missing paths so directory icons (including desktop.ini overrides)
-        // use the same high-resolution path as associated file-type icons.
-        if !path.exists() {
-            return Err("Shell image source does not exist".to_string().into());
+        // A queued file can become online-only before this STA reaches it.
+        // Check before either the overlay API or the Shell image factory.
+        // A cloud folder can carry recall flags for its children.
+        match file_attributes(path) {
+            Some(attributes) if is_online_only_file(attributes) => {
+                return Err(ImageExtractionError::OnlineOnly);
+            }
+            Some(_) => {}
+            None if matches!(mode, ExtractionMode::Thumbnail) || !path.exists() => {
+                return Err("Shell image source is unavailable".to_string().into());
+            }
+            // Some namespace or share roots support icons but not a file stat.
+            None => {}
         }
 
         let parsing_name: Vec<u16> = path
@@ -1708,31 +1725,45 @@ mod windows_proxy {
 
     /// The Shell namespace is shared by files and folders. Concurrent
     /// SHCreateItemFromParsingName calls can terminate Windows.FileExplorer.Common
-    /// during lazy initialization. Keep one STA alive for the entire batch,
-    /// prime it once, and flush each response before starting the next item.
-    fn run_extract_batch() -> Result<i32, String> {
-        let requests = read_batch_manifest(&mut io::stdin().lock())?;
+    /// during lazy initialization. One STA per worker, even across manifests.
+    /// The parent owns the idle lifetime. Closing its pipe ends this session.
+    fn run_extract_batch(streaming: bool) -> Result<i32, String> {
+        let mut stdin = io::stdin().lock();
+        let mut requests = read_batch_manifest(&mut stdin)?;
         let _com = initialize_com()?;
         let _ = extract_shell_image_payload(
             Path::new(CONTEXT_MENU_WARMUP_PATH),
             48,
             ExtractionMode::Icon,
         );
+        loop {
+            if !write_extracted_items(&requests) || !streaming {
+                return Ok(0);
+            }
+            match stdin.fill_buf() {
+                Ok([]) | Err(_) => return Ok(0),
+                Ok(_) => requests = read_batch_manifest(&mut stdin)?,
+            }
+        }
+    }
+
+    fn write_extracted_items(requests: &[BatchExtractRequest]) -> bool {
         for (index, request) in requests.iter().enumerate() {
             let payload = extract_shell_image_payload(&request.path, request.size, request.mode);
             let frame = match payload {
                 Ok(bytes) => encode_batch_frame(index as u32, 0, &bytes),
                 Err(ImageExtractionError::NoThumbnail) => encode_batch_frame(index as u32, 2, &[]),
+                Err(ImageExtractionError::OnlineOnly) => encode_batch_frame(index as u32, 3, &[]),
                 Err(ImageExtractionError::Failed(error)) => {
                     eprintln!("batch extract {index} failed: {error}");
                     encode_batch_frame(index as u32, 1, &[])
                 }
             };
             if write_batch_frame(&frame).is_err() {
-                break; // The client stopped reading.
+                return false;
             }
         }
-        Ok(0)
+        true
     }
 
     fn read_batch_manifest(input: &mut impl BufRead) -> Result<Vec<BatchExtractRequest>, String> {
@@ -1838,6 +1869,10 @@ mod windows_proxy {
             return false;
         }
 
+        has_resident_file_data(path)
+    }
+
+    fn file_attributes(path: &Path) -> Option<u32> {
         let wide = encode_wide_path(path);
         let mut attr_data = WIN32_FILE_ATTRIBUTE_DATA::default();
         if unsafe {
@@ -1849,13 +1884,22 @@ mod windows_proxy {
         }
         .is_err()
         {
-            return false;
+            return None;
         }
+        Some(attr_data.dwFileAttributes)
+    }
 
-        let cloud_or_offline_mask = FILE_ATTRIBUTE_OFFLINE.0
-            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0
-            | FILE_ATTRIBUTE_RECALL_ON_OPEN.0;
-        (attr_data.dwFileAttributes & cloud_or_offline_mask) == 0
+    const RECALL_MASK: u32 = FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN.0;
+
+    fn is_online_only_file(attributes: u32) -> bool {
+        attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 && attributes & RECALL_MASK != 0
+    }
+
+    fn has_resident_file_data(path: &Path) -> bool {
+        // Clipboard flushing has the stricter rule even for directories.
+        file_attributes(path).is_some_and(|attributes| attributes & RECALL_MASK == 0)
     }
 
     /// Validates the batch manifest parser against a handcrafted two-request
@@ -3846,6 +3890,48 @@ mod windows_proxy {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn queued_image_requests_do_not_open_an_offline_file() {
+            use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
+            let path = std::env::temp_dir().join(format!(
+                "deskbox-queued-thumbnail-{}.clip",
+                std::process::id()
+            ));
+            let file = std::fs::File::create_new(&path).unwrap();
+            drop(file);
+            let wide = encode_wide_path(&path);
+            // SAFETY: both calls operate on our temporary file and the
+            // null-terminated path stays alive throughout the test.
+            unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_ATTRIBUTE_OFFLINE).unwrap() };
+            let results = [
+                ExtractionMode::Thumbnail,
+                ExtractionMode::Icon,
+                ExtractionMode::IconWithOverlays,
+            ]
+            .map(|mode| extract_shell_image_payload(&path, 96, mode));
+            unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_ATTRIBUTE_NORMAL).unwrap() };
+            let available = has_resident_file_data(&path);
+            std::fs::remove_file(&path).unwrap();
+            for result in results {
+                assert!(matches!(result, Err(ImageExtractionError::OnlineOnly)));
+            }
+            assert!(available);
+        }
+
+        #[test]
+        fn recall_flags_are_file_specific_when_reading_icons() {
+            for flag in [
+                FILE_ATTRIBUTE_OFFLINE.0,
+                FILE_ATTRIBUTE_RECALL_ON_OPEN.0,
+                FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0,
+            ] {
+                assert!(is_online_only_file(flag));
+                assert!(!is_online_only_file(flag | FILE_ATTRIBUTE_DIRECTORY.0));
+            }
+            // FILE_ATTRIBUTE_UNPINNED alone is common on fully resident files.
+            assert!(!is_online_only_file(0x0010_0000));
+        }
 
         #[test]
         fn extension_request_rejects_unrelated_or_unbounded_selections() {

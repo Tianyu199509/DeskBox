@@ -140,9 +140,11 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _themeService = (App.Current as App)?.ThemeService;
 
         InitializeComponent();
+        DetailsHeroImage.ImageFailed += FileIconArtwork.OnImageFailed;
 
         _hwnd = WindowNative.GetWindowHandle(this);
         _viewModel.OwnerWindowHandle = _hwnd;
+        _viewModel.ReadCommandInput = ReadCommandInput;
         var windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
 
@@ -325,6 +327,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         _resumeBubble.BeginOpening(initialQuery);
+        BeginPopupPlacement();
+        _measuredResultRowHeight = null;
         var showStopwatch = Stopwatch.StartNew();
 
         // Cancel any in-flight exit animation (and its pending window hide) so a fast
@@ -375,6 +379,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         PopupScaleTransform.ScaleY = AreSystemAnimationsEnabled() ? 0.985 : 1;
         _appWindow?.Show();
         IsPopupVisible = true;
+        RefreshResultActions();
         _isPopupInputActive = true;
         UpdateHotkeyHint();
         PopupShown?.Invoke(this, EventArgs.Empty);
@@ -574,10 +579,10 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _restoredDetails = null;
         _restoredSortHeader = null;
         _resumeGeneration++;
-        _fileRequests.Invalidate();
+        InvalidateResultActions();
         App.Log("[Search] Popup hidden");
         CancelUnfocusedAutoHideTimer();
-        DisarmDragOutCandidate();
+        _lastActivationKey = null;
         StopExternalDragFadeTimer(restoreOpacity: false);
         StopHeightMorphTimer();
         CompleteDetailsPaneClose();
@@ -770,7 +775,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private void ArmUnfocusedAutoHideTimer()
     {
         _waitingForForeground = false;
-        if (!IsPopupVisible || _isWindowClosed || _dragOutInProgress || _isExternalFileDragActive)
+        if (!AutoHideEnabled || !IsPopupVisible || _isWindowClosed || _dragOutInProgress || _isExternalFileDragActive)
         {
             CancelUnfocusedAutoHideTimer();
             return;
@@ -837,7 +842,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         nint foreground = Win32Helper.GetForegroundWindow();
         SearchPopupFocusAction action = SearchPopupFocusPolicy.Evaluate(
             _hwnd, foreground, _isPopupInputActive, _dragOutInProgress || _isExternalFileDragActive,
-            HasActivePopupGesture() || HasOpenModalOrContextPopup(), _waitingForForeground);
+            HasActivePopupGesture() || HasOpenModalOrContextPopup(), _waitingForForeground, AutoHideEnabled);
         if (action == SearchPopupFocusAction.Recheck)
         {
             _waitingForForeground = foreground == IntPtr.Zero;
@@ -877,11 +882,11 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     }
 
     /// <summary>
-    /// Toggles the popup visibility.
+    /// In manual mode, reuse the visible popup and focus its existing query.
     /// </summary>
     public void TogglePopup()
     {
-        if (IsPopupVisible)
+        if (IsPopupVisible && AutoHideEnabled)
         {
             HidePopup();
         }
@@ -967,6 +972,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             if (IsPopupVisible)
             {
                 ApplyMaterialFromSettings();
+                _measuredResultRowHeight = null;
                 if (_viewModel.QuickCreateKind is { } kind && !_viewModel.CanBeginQuickCreate(kind))
                     ExitLatchedScope();
                 UpdatePanelVisibility();
@@ -1028,6 +1034,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     {
         bool isActive = args.WindowActivationState != WindowActivationState.Deactivated;
         _isPopupInputActive = isActive;
+        if (!isActive) _resultClick = null;
         if (_backdropConfiguration is not null)
         {
             // Keep the backdrop active even when the popup is deactivated so
@@ -1226,7 +1233,9 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                 var opaqueBase = hc
                     ? WindowsCompatibilityService.ResolveHighContrastBackgroundColor(isDark)
                     : BuildOpaquePopupSurfaceColor(isDark, accentColor, materialIntensity);
-                PopupSurfacePlate.Background = new SolidColorBrush(opaqueBase);
+                PopupSurfacePlate.Background = new SolidColorBrush(
+                    SearchPopupSurfacePolicy.SolidPlate(opaqueBase, surfaceOpacity,
+                        _settingsService.Settings.Search.SearchSolidFollowOpacity, hc));
             }
             else
             {
@@ -1639,7 +1648,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         ToolTipService.SetToolTip(
             HiddenAppsEntryButton,
-            _localizationService.T("Search.Recommend.HiddenTitle"));
+            _localizationService.T("Search.Recommend.HiddenHint"));
         ToolTipService.SetToolTip(
             EverythingDismissButton,
             _localizationService.T("Search.EverythingBanner.DontRemind"));
@@ -1700,6 +1709,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         if (IsQuickCreating) return;
+
+        if (TryDismissManualPopup(e)) return;
 
         if (e.Key == Windows.System.VirtualKey.Tab && TryResumeWithTab())
         {
@@ -1983,7 +1994,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private bool TryMoveResultSelection(Windows.System.VirtualKey key)
     {
         if (key is not (Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Down) ||
-            !_viewModel.IsQueryActive ||
+            !_viewModel.CanUseResults ||
             !_viewModel.HasCurrentResults)
         {
             return false;
@@ -2319,21 +2330,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         var searchSlice = _settingsService.Settings.Search;
-        int? customX = searchSlice.SearchPopupCustomX;
-        int? customY = searchSlice.SearchPopupCustomY;
-
-        double scale = customX is int targetX && customY is int targetY
-            ? Win32Helper.GetDpiScaleForPoint(targetX, targetY)
-            : Win32Helper.GetDpiScaleForWindow(_hwnd, Content?.XamlRoot);
-        if (!double.IsFinite(scale) || scale <= 0)
-        {
-            scale = 1.0;
-        }
-
-        DisplayArea displayArea = customX is int savedX && customY is int savedY
-            ? DisplayArea.GetFromPoint(new PointInt32(savedX, savedY), DisplayAreaFallback.Nearest)
-            : DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
-        RectInt32 workAreaPhysical = displayArea.WorkArea;
+        var (workAreaPhysical, scale, customX, customY) = ResolvePopupPlacement();
         int workAreaLogicalWidth = Math.Max(320, (int)Math.Round(workAreaPhysical.Width / scale));
         int workAreaLogicalHeight = Math.Max(320, (int)Math.Round(workAreaPhysical.Height / scale));
         int desiredLogicalWidth = SearchPopupSurfacePolicy.ResolveEffectiveLogicalWidth(
@@ -2376,7 +2373,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             ShowFooter: FooterBar.Visibility == Visibility.Visible,
             ShowDetailsPane: showDetailsPane,
             PopupWidthLogical: desiredLogicalWidth,
-            ShowTodoSchedule: TodoScheduleHost.Visibility == Visibility.Visible);
+            ShowTodoSchedule: TodoScheduleHost.Visibility == Visibility.Visible,
+            ResultStride: ResultMetrics.Stride);
 
         int maxLogicalHeight = SearchPopupSurfacePolicy.ComputeMaxLogicalHeight(workAreaLogicalHeight);
         int desiredLogicalHeight = SearchPopupSurfacePolicy.ComputeDesiredLogicalHeight(
@@ -2778,6 +2776,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void SearchTextBox_TextChanged(object sender, TextChangedEventArgs e)
     {
+        InvalidateResultActions();
         if (_suppressScopeLatchTextChange)
         {
             return;
@@ -3018,7 +3017,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                     : _viewModel.ExecuteSelectedItem();
                 if (executed)
                 {
-                    HidePopup();
+                    AutoHidePopup();
                 }
                 break;
 
@@ -3048,7 +3047,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private bool FocusSelectedResult()
     {
-        if (_viewModel.SelectedItem is not { } selected ||
+        if (_viewModel.SelectedItem is not { } selected || !CanActivateResult(selected) ||
             FindRowByDataContext(ResultsRepeater, selected) is not { } row)
         {
             return false;
@@ -3060,6 +3059,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void ResultsPanel_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key != Windows.System.VirtualKey.Escape && !_viewModel.CanUseResults) return;
+
         switch (e.Key)
         {
             case Windows.System.VirtualKey.Escape:
@@ -3085,7 +3086,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                     : _viewModel.ExecuteSelectedItem();
                 if (opened)
                 {
-                    HidePopup();
+                    AutoHidePopup();
                 }
                 e.Handled = true;
                 break;
@@ -3171,7 +3172,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                 ? "Search.Recommend.EditDone"
                 : "Search.Recommend.Edit");
         EditRecommendationsLabel.Text = label;
-        ToolTipService.SetToolTip(EditRecommendationsButton, label);
+        ToolTipService.SetToolTip(EditRecommendationsButton,
+            isEditMode ? label : _localizationService.T("Search.Recommend.EditHint"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(EditRecommendationsButton, label);
         EditRecommendationsButton.Background = SearchRecommendationLayoutEngine.ResolveThemeBrush(
             RootGrid,
@@ -3188,29 +3190,29 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private void UpdateRecommendationEditStatusHint()
     {
         int selectedCount = RecommendedAppsGrid.MultiSelectedCount;
-        bool showHint = string.IsNullOrWhiteSpace(SearchTextBox.Text) &&
-                        RecommendedAppsGrid.IsAppsPanelVisible &&
-                        RecommendedAppsGrid.IsEditMode &&
-                        selectedCount > 0;
-        if (showHint)
+        bool showHint = !IsQuickCreating && string.IsNullOrWhiteSpace(SearchTextBox.Text) &&
+                        RecommendedAppsGrid.IsAppsPanelVisible && _viewModel.HasRecommendedEntries;
+        bool batch = showHint && RecommendedAppsGrid.IsEditMode && selectedCount > 0;
+        BatchHideSelectedButton.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        StatusBar.Visibility = showHint ? Visibility.Visible : Visibility.Collapsed;
+        if (!showHint) return;
+        if (batch)
         {
             string batchHideLabel = string.Format(
                 _localizationService.T("Search.Recommend.BatchHideFormat"),
                 selectedCount);
             BatchHideSelectedLabel.Text = batchHideLabel;
             ToolTipService.SetToolTip(BatchHideSelectedButton, batchHideLabel);
-            BatchHideSelectedButton.Visibility = Visibility.Visible;
-
             StatusTextBlock.Text = string.Format(
                 _localizationService.T("Search.Recommend.EditSelectionHint"),
                 selectedCount);
-            StatusBar.Visibility = Visibility.Visible;
         }
         else
         {
-            BatchHideSelectedButton.Visibility = Visibility.Collapsed;
-            StatusBar.Visibility = Visibility.Collapsed;
+            StatusTextBlock.Text = _localizationService.T(
+                RecommendedAppsGrid.IsEditMode ? "Search.Recommend.EditHint" : "Search.Recommend.ManageHint");
         }
+        ToolTipService.SetToolTip(StatusTextBlock, StatusTextBlock.Text);
     }
 
     private void BatchHideSelectedButton_Click(object sender, RoutedEventArgs e)
@@ -3261,7 +3263,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void OnViewModelContentRequested(object? sender, SearchResultItem item)
     {
-        HidePopup();
+        AutoHidePopup();
         ContentRequested?.Invoke(this, item);
     }
 
@@ -3282,6 +3284,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         Closed -= OnWindowClosed;
         DetachResumeBubble();
         _viewModel.ActionRequested -= OnViewModelActionRequested;
+        _viewModel.ReadCommandInput = null;
         _viewModel.ContentRequested -= OnViewModelContentRequested;
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         _viewModel.CurrentResults.CollectionChanged -= OnCurrentResultsCollectionChanged;
@@ -3373,7 +3376,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     bool ISearchRecommendationGridHost.IsDragOutInProgress => _dragOutInProgress;
     FrameworkElement ISearchRecommendationGridHost.PopupBoundsRoot => RootGrid;
     bool ISearchRecommendationGridHost.IsAnyOverlayOpen => RecommendationOverlays.IsAnyOverlayOpen;
-    void ISearchRecommendationGridHost.HidePopup() => HidePopup();
+    void ISearchRecommendationGridHost.HidePopup() => AutoHidePopup();
     void ISearchRecommendationGridHost.FocusSearchBox() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationGridHost.FocusPopupRoot() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationGridHost.OpenFolderOverlay(RecommendedGridEntry folderEntry, bool startRename) =>
@@ -3409,7 +3412,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     IntPtr ISearchRecommendationOverlayHost.OwnerWindowHandle => _hwnd;
     FrameworkElement ISearchRecommendationOverlayHost.PopupBoundsRoot => RootGrid;
     FrameworkElement ISearchRecommendationOverlayHost.SearchHeaderElement => SearchBoxRow;
-    void ISearchRecommendationOverlayHost.HidePopup() => HidePopup();
+    void ISearchRecommendationOverlayHost.HidePopup() => AutoHidePopup();
     void ISearchRecommendationOverlayHost.FocusSearchBox() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationOverlayHost.FocusPopupRoot() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationOverlayHost.CancelRecommendedGridDrag() => RecommendedAppsGrid.CancelDrag();
@@ -3424,72 +3427,4 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         TryStartRecommendedExternalDragOut(dragSource, e, candidatePaths, originTag, suspendInternalDrag);
     void ISearchRecommendationOverlayHost.AppendCommonRecommendedAppActions(MenuFlyout flyout, SearchResultItem item) =>
         RecommendedAppsGrid.AppendCommonRecommendedAppActions(flyout, item);
-
-    // Pure geometry / projection forwarders preserved for unit tests
-    internal const double DropAnchorDeadband = SearchRecommendationLayoutEngine.DropAnchorDeadband;
-    internal static Rect InflateDropAnchorRect(Rect anchor, double margin) =>
-        SearchRecommendationLayoutEngine.InflateDropAnchorRect(anchor, margin);
-    internal static Rect ComputeTileMergeAnchorRect(Rect tileRect, bool targetIsFolder) =>
-        SearchRecommendationLayoutEngine.ComputeTileMergeAnchorRect(tileRect, targetIsFolder);
-    internal static Rect ComputeTileReorderAnchorRect(
-        Rect tileRect,
-        double relX,
-        double relY,
-        bool beforeTile,
-        bool canMergeOntoTarget,
-        bool targetIsFolder) =>
-        SearchRecommendationLayoutEngine.ComputeTileReorderAnchorRect(
-            tileRect,
-            relX,
-            relY,
-            beforeTile,
-            canMergeOntoTarget,
-            targetIsFolder);
-    internal static Rect ComputeTrailingAppendAnchorRect(
-        Point pointInSurface,
-        Rect lastTileRect,
-        double surfaceWidth,
-        double surfaceHeight) =>
-        SearchRecommendationLayoutEngine.ComputeTrailingAppendAnchorRect(
-            pointInSurface,
-            lastTileRect,
-            surfaceWidth,
-            surfaceHeight);
-    internal static bool IsPointLeavingPopupDragBounds(
-        Point pointInRoot,
-        double rootWidth,
-        double rootHeight) =>
-        SearchRecommendationLayoutEngine.IsPointLeavingPopupDragBounds(
-            pointInRoot,
-            rootWidth,
-            rootHeight);
-    internal static bool WouldBatchReorderChangeOrder(
-        IReadOnlyList<RecommendedGridEntry> entries,
-        IReadOnlySet<string> draggedEntryKeys,
-        int targetVisibleIndex) =>
-        SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(
-            entries,
-            draggedEntryKeys,
-            targetVisibleIndex);
-    internal static List<string> ProjectReorderedEntryKeys(
-        IReadOnlyList<RecommendedGridEntry> entries,
-        IReadOnlySet<string> draggedEntryKeys,
-        int insertIndexInRemaining) =>
-        SearchRecommendationLayoutEngine.ProjectReorderedEntryKeys(
-            entries,
-            draggedEntryKeys,
-            insertIndexInRemaining);
-    internal static bool ShouldMergeOntoTile(
-        double relX,
-        double relY,
-        bool targetIsFolder,
-        bool isBatchDrag) =>
-        SearchRecommendationLayoutEngine.ShouldMergeOntoTile(
-            relX,
-            relY,
-            targetIsFolder,
-            isBatchDrag);
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-

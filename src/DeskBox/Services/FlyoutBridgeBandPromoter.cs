@@ -75,7 +75,7 @@ internal sealed class FlyoutBridgeBandPromoter : IDisposable
         _timer.Stop();
         foreach (IntPtr bridge in _promoted)
         {
-            if (Win32Helper.IsWindow(bridge))
+            if (Win32Helper.IsWindowInCurrentProcess(bridge))
             {
                 Win32Helper.ClearWindowTopMost(bridge);
             }

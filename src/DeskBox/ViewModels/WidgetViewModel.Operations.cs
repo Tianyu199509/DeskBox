@@ -109,7 +109,8 @@ public partial class WidgetViewModel
         CancellationToken cancellationToken = default,
         int? preferredManualIndex = null,
         bool activateManualSortOnSuccess = false,
-        WidgetVisibleInsertionAnchor? preferredStackAnchor = null)
+        WidgetVisibleInsertionAnchor? preferredStackAnchor = null,
+        FileTransferSources? capturedSources = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var requested = new FileImportTarget(Config.Id, CurrentFolderPath, Config.MappedFolderPath);
@@ -131,9 +132,16 @@ public partial class WidgetViewModel
         // must not be moved into managed storage: the folder would hold an
         // invisible file no tile can show. The probe does filesystem I/O, so
         // partition off the dispatcher thread.
-        (List<string> displayablePaths, int skippedUndisplayableCount) =
-            await Task.Run(() => FileImportPolicy.PartitionDisplayableImportPaths(normalizedPaths, cancellationToken),
-                cancellationToken).WaitAsync(cancellationToken);
+        var (displayablePaths, skippedUndisplayableCount, sources) = await Task.Run(() =>
+        {
+            var originals = capturedSources ?? FileTransferSources.Capture(normalizedPaths, cancellationToken);
+            var (visible, skipped) = FileImportPolicy.PartitionDisplayableImportPaths(normalizedPaths, cancellationToken);
+            // A missing path is also "not displayable". Don't let that silently
+            // turn an explicit selection into a smaller transfer.
+            if (skipped > 0)
+                originals.Verify(normalizedPaths, move: false, cancellationToken);
+            return (visible, skipped, originals);
+        }, cancellationToken).WaitAsync(cancellationToken);
         if (_isDisposed || !requested.Matches(Config.Id, CurrentFolderPath, Config.MappedFolderPath))
             throw new OperationCanceledException(cancellationToken);
         LastImportSkippedUndisplayableCount = skippedUndisplayableCount;
@@ -194,16 +202,20 @@ public partial class WidgetViewModel
         OrganizerOperationResult operation;
         try
         {
-            operation = await _organizerService.OrganizeDropAsync(
-                Config,
-                Name,
-                displayablePaths,
-                shouldMove,
-                useShellProgress,
-                ownerWindowHandle,
-                progress,
-                cancellationToken,
-                destinationFolderPath);
+            operation = await TrackFolderTransferAsync(
+                destinationFolderPath,
+                _organizerService.OrganizeDropAsync(
+                    Config,
+                    Name,
+                    displayablePaths,
+                    shouldMove,
+                    useShellProgress,
+                    ownerWindowHandle,
+                    progress,
+                    cancellationToken,
+                    destinationFolderPath,
+                    capturedSources: sources),
+                static result => result.CompletedItems.Count);
         }
         catch (Exception ex) when (
             ex is FileService.IFileTransferWithCompletedResults partial)
@@ -228,12 +240,8 @@ public partial class WidgetViewModel
         }
 
         LastImportSkippedConflictCount = operation.SkippedItemCount;
-        if (operation.CompletedItems.Count != 0)
-        {
-            ClearFolderRedo(destinationFolderPath);
-            if (!shouldMove && operation.NewCopies.Count != 0)
-                await RememberCopiesAsync(operation.NewCopies);
-        }
+        if (!shouldMove && operation.CompletedItems.Count != 0 && operation.NewCopies.Count != 0)
+            await RememberCopiesAsync(operation.NewCopies);
         LastImportUndoHistoryId =
             operation.History is { CanUndo: true, IsUndone: false } undoableHistory
                 ? undoableHistory.Id
@@ -1226,9 +1234,10 @@ public partial class WidgetViewModel
     /// paths were actually deleted are removed in the same pass.
     /// </summary>
     internal async Task<(FileDeleteBatchResult Result, string[] DeletedPaths)> DeleteDroppedPathsForBinAsync(
-        IReadOnlyList<string> paths,
+        RecycleDropSnapshot batch,
         IntPtr ownerHandle)
     {
+        var paths = batch.Paths;
         if (paths.Count == 0 || ownerHandle == IntPtr.Zero)
             return (new FileDeleteBatchResult(0, []), []);
 
@@ -1237,18 +1246,12 @@ public partial class WidgetViewModel
         string[] completed = [];
         try
         {
-            FileService.ShellDeleteOutcome? shellOutcome = null;
-            IReadOnlySet<string> deletedPaths =
-                await _fileService.DeleteEntriesWithShellAsync(
-                    paths,
-                    recycle: true,
-                    ownerHandle,
-                    outcome => shellOutcome = outcome,
-                    requireAllSources: true);
+            var shellOutcome = await _fileService.RecycleDroppedEntriesAsync(batch, ownerHandle);
+            var deletedPaths = shellOutcome.DeletedPaths;
             completed = deletedPaths.ToArray();
             if (shellOutcome is { RecycleLocations.Count: > 0 })
                 await RememberRecycledAsync(shellOutcome);
-            permanentlyDeletedCount = shellOutcome?.PermanentlyDeletedPaths.Count ?? 0;
+            permanentlyDeletedCount = shellOutcome.PermanentlyDeletedPaths.Count;
             if (shellOutcome is { Failures.Count: > 0 })
             {
                 foreach (FileService.ShellDeleteItemFailure failure in shellOutcome.Failures)

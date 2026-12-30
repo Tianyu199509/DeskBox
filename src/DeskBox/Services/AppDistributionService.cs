@@ -1,5 +1,6 @@
 using System.Buffers;
 using DeskBox.Platform;
+using DeskBox.Services.Distribution;
 
 namespace DeskBox.Services;
 
@@ -28,7 +29,8 @@ public sealed class AppDistributionService
 #if DESKBOX_STORE
         CurrentChannel = AppDistributionChannel.MicrosoftStore;
 #else
-        CurrentChannel = channel ?? AppDistributionChannel.Direct;
+        CurrentChannel = IsStorePackageIdentity ? AppDistributionChannel.MicrosoftStore :
+            channel ?? AppDistributionChannel.Direct;
 #endif
     }
 
@@ -48,7 +50,13 @@ public sealed class AppDistributionService
          PackageFullName.StartsWith(StorePackageFamilyPrefix, StringComparison.OrdinalIgnoreCase));
 
     public bool IsMicrosoftStore => CurrentChannel == AppDistributionChannel.MicrosoftStore;
-    public string ChannelName => IsMicrosoftStore ? "Microsoft Store" : "Direct";
+    public string ChannelName => IsMicrosoftStore ? "Microsoft Store" : ReleaseChannels.Get(CurrentChannel).Name;
+    private InstallationIdentity? _installation;
+    internal InstallationIdentity Installation =>
+        LazyInitializer.EnsureInitialized(ref _installation, () => InstallationIdentity.Resolve(this))!;
+    internal bool IsPlatformManaged => CurrentChannel == AppDistributionChannel.Steam ||
+        (ReferenceEquals(this, Current) && InstallationIdentity.IsHostExecutable && !IsMicrosoftStore &&
+         !Installation.CanSelfUpdate);
 
     public string? TryGetPackagedAppUserModelId() =>
         IsPackaged ? PackageIdentityHelper.TryGetApplicationUserModelId() : null;

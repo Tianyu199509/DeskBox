@@ -292,7 +292,6 @@ internal sealed class StudioLocaleCenterPanel : IDisposable
             {
                 string draftDir = _sessionStore.GetCreateDraftDirectory();
                 Directory.CreateDirectory(draftDir);
-                _session.TouchDraftWriteTick();
                 CustomWidgetStorageFileOps.ReplaceTextFileAtomically(
                     Path.Combine(draftDir, "manifest.json"),
                     workingManifestJson);
@@ -300,7 +299,6 @@ internal sealed class StudioLocaleCenterPanel : IDisposable
                     Path.Combine(draftDir, CustomWidgetDataStore.LocalesDirectoryName),
                     removeStaleFiles: false,
                     preferredKeyOrder: plan.RequiredKeys);
-                _session.TouchDraftWriteTick();
             }
             catch (Exception seedEx)
             {
@@ -370,14 +368,12 @@ internal sealed class StudioLocaleCenterPanel : IDisposable
                             {
                                 string draftDir = _sessionStore.GetCreateDraftDirectory();
                                 string localesDir = Path.Combine(draftDir, CustomWidgetDataStore.LocalesDirectoryName);
-                                _session.TouchDraftWriteTick();
                                 CustomWidgetLocaleCatalog.WriteSingleLocaleAtomically(
                                     localesDir,
                                     culture,
                                     entries,
                                     snapshotCatalog.Meta,
                                     plan.RequiredKeys);
-                                _session.TouchDraftWriteTick();
                             }
                             catch (Exception diskEx)
                             {

@@ -203,7 +203,7 @@ public partial class App
             IsDynamicCodeSupported = RuntimeFeature.IsDynamicCodeSupported,
             TodoNotificationUserClick = evidence
         };
-        WriteAotManagedUiResult(resultPath, result);
+        await WriteAotManagedUiResultAsync(resultPath, result);
 
         NativeAppNotificationService? notificationService =
             _nativeNotificationService;
@@ -335,7 +335,7 @@ public partial class App
         {
             CompleteAotTodoNotificationUserClickAnimation();
             result.CompletedAtUtc = DateTimeOffset.UtcNow;
-            WriteAotManagedUiResult(resultPath, result);
+            await WriteAotManagedUiResultAsync(resultPath, result);
             Log(
                 $"[AotTodoNotificationUserClick] phase={phase} " +
                 $"state={result.State} success={result.Success} " +
@@ -396,7 +396,7 @@ public partial class App
         evidence.CurrentInstruction = instruction;
         evidence.SystemNotificationAttempted = true;
         result.State = $"Awaiting{caseName}UserClick";
-        WriteAotManagedUiResult(result.ResultPath, result);
+        await WriteAotManagedUiResultAsync(result.ResultPath, result);
 
         bool shown = TryShowNativeTodoReminderNotification(
             new TodoReminderNotification(
@@ -566,7 +566,7 @@ public partial class App
             remaining.Count == 0,
             $"{caseName}-notification-history-cleaned",
             $"The '{caseName}' notification was not cleaned precisely.");
-        WriteAotManagedUiResult(result.ResultPath, result);
+        await WriteAotManagedUiResultAsync(result.ResultPath, result);
     }
 
     private async Task<AotTodoNotificationUserClickRouteObservation>

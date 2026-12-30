@@ -1,12 +1,128 @@
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
+using System.Collections.ObjectModel;
 
 namespace DeskBox.Tests;
 
 public sealed class FolderNavigationSessionTests : IDisposable
 {
     private readonly string _temp = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task EachNavigationPublishesOneCompletePageAndSameFolderRefreshKeepsIdentity()
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_temp, "root")).FullName;
+        string child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+        for (int i = 0; i < 420; i++) File.WriteAllText(Path.Combine(child, $"file{i}.txt"), "");
+        using var vm = await CreateAsync(root);
+        vm.SetViewportMinimum(45);
+        var notifications = new List<int>();
+        var oldPage = vm.RenderedItems;
+        int mutations = 0;
+        oldPage.CollectionChanged += (_, _) => mutations++;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(WidgetViewModel.RenderedItems)) notifications.Add(vm.RenderedItems.Count);
+        };
+
+        Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single()));
+        Assert.Equal(45, Assert.Single(notifications));
+        Assert.Equal(0, mutations);
+        Assert.NotSame(oldPage, vm.RenderedItems);
+        var childPage = Assert.IsType<ObservableCollection<WidgetItem>>(vm.RenderedItems);
+        Assert.Equal(420, vm.Items.Count);
+        Assert.Same(vm.Items[44], vm.RenderedItems[44]);
+        var first = vm.Items[0];
+        first.IsCut = first.IsSelected = true;
+        notifications.Clear();
+        await vm.RefreshFolderContentsAsync();
+        Assert.Same(first, vm.RenderedItems[0]);
+        Assert.True(first.IsCut && first.IsSelected);
+        Assert.Empty(notifications);
+        Assert.Same(childPage, vm.RenderedItems);
+
+        vm.EnsureRenderWindowCoversViewport(420);
+        vm.FolderSession.Save(child, new FolderViewport(first.Path, 0, 0, 0, 450, false));
+        notifications.Clear();
+        Assert.True(await vm.NavigateUpAsync());
+        Assert.Equal(1, Assert.Single(notifications));
+        Assert.IsType<ObservableCollection<WidgetItem>>(vm.RenderedItems);
+        Assert.Equal(child, vm.RenderedItems.Single().Path);
+        Assert.True(vm.Config.FileAddedAtByPath.ContainsKey(first.Path));
+        notifications.Clear();
+        Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single()));
+        Assert.Equal(45, Assert.Single(notifications));
+        Assert.Equal(first.AddedAt, vm.Items[0].AddedAt);
+    }
+
+    [Fact]
+    public async Task EmptyAndUnavailableDirectoriesHaveDistinctCommitSemantics()
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_temp, "root")).FullName;
+        string child = Directory.CreateDirectory(Path.Combine(root, "empty")).FullName;
+        using var vm = await CreateAsync(root);
+        var folder = vm.Items.Single();
+        var changes = new List<int>();
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(WidgetViewModel.RenderedItems)) changes.Add(vm.RenderedItems.Count);
+        };
+        Directory.Move(child, Path.Combine(_temp, "away"));
+        Assert.False(await vm.NavigateIntoFolderAsync(folder));
+        Assert.Empty(changes);
+        Assert.Same(folder, vm.RenderedItems.Single());
+        Directory.Move(Path.Combine(_temp, "away"), child);
+        Assert.True(await vm.NavigateIntoFolderAsync(folder));
+        Assert.Equal(0, Assert.Single(changes));
+        Assert.True(await vm.NavigateUpAsync());
+        Assert.Equal(child, vm.RenderedItems.Single().Path);
+    }
+
+    [Fact]
+    public void BottomAnchorOnlyFollowsTheEndOfACompleteUnchangedTail()
+    {
+        Assert.False(FolderViewport.IsAtEnd(0, 0, false));
+        Assert.False(FolderViewport.IsAtEnd(499, 500, true));
+        Assert.False(FolderViewport.IsAtEnd(401, 500, false));
+        Assert.True(FolderViewport.IsAtEnd(499.8, 500, false));
+        var bottom = new FolderViewport("tail", 419, 300, 14000, 475, true, AtEnd: true);
+        Assert.True(bottom.RestoreEnd(419, 420));
+        Assert.False(bottom.RestoreEnd(419, 421));
+        Assert.False((bottom with { AtEnd = false }).RestoreEnd(419, 420));
+        WidgetItem[] rows = [new() { Path = "first" }, new() { Path = "tail", IsFolder = true }];
+        var focusShift = new FolderViewport("first", 0, 0, 1, 475, true);
+        var restored = FolderViewport.ResolveReturn(focusShift, rows, "TAIL");
+        Assert.NotNull(restored);
+        Assert.Same(rows[1], restored.Locate(rows).Item);
+        Assert.True(restored.RestoreEnd(1, rows.Length));
+        Assert.Same(focusShift, FolderViewport.ResolveReturn(focusShift, rows, "first"));
+        Assert.Same(focusShift, FolderViewport.ResolveReturn(focusShift, rows, null));
+    }
+
+    [Fact]
+    public void ViewportTracksMovedAnchorsWithoutRetainingTheWholeScrollRange()
+    {
+        var items = Enumerable.Range(0, 10000).Select(i => new WidgetItem { Path = $"file{i}" }).ToArray();
+        var saved = new FolderViewport("FILE9000", 9000, -6, 15000, 400, false);
+        Assert.Equal(9042, saved.RequiredPrefix(items, 42));
+        (items[9000], items[17]) = (items[17], items[9000]);
+        Assert.Same(items[17], saved.Locate(items).Item);
+        Assert.Equal(59, saved.RequiredPrefix(items, 42));
+        Assert.Equal((null, 2), saved.Locate(items[..3]));
+        Assert.Equal((null, 0), saved.Locate([]));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Work\file.pdf", true)]
+    [InlineData(@"c:\work\Sub\file.pdf", false)]
+    [InlineData(@"C:\Worker\file.pdf", false)]
+    [InlineData(@"C:\Public\file.pdf", true)]
+    [InlineData(@"C:/Work/file.pdf", true)]
+    public void AddedTimesOnlyPruneDirectChildrenOfConfirmedDirectories(string path, bool expected)
+    {
+        Assert.Equal(expected, WidgetViewModel.IsInAddedAtScope(path, [@"C:\Work", @"C:\Public"]));
+    }
 
     [Fact]
     public void Layout_UsesMeasuredTitleSpaceAndReservesTheLeafBeforeAncestors()
@@ -137,7 +253,7 @@ public sealed class FolderNavigationSessionTests : IDisposable
     {
         var session = new FolderNavigationSession();
         session.Bind(_temp);
-        var position = new FolderViewport("photo", 451, -5, 4200, 200, false, 600);
+        var position = new FolderViewport("photo", 451, -5, 4200, 200, false);
         for (int i = 0; i <= FolderNavigationSession.Capacity; i++)
         {
             session.Save(i.ToString(), position);

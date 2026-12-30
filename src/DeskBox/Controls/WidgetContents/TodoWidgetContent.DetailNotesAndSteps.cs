@@ -148,7 +148,8 @@ public sealed partial class TodoWidgetContent
     {
         if (sender is TextBox textBox)
         {
-            await SaveDetailStepTextAsync(textBox);
+            try { await SaveDetailStepTextAsync(textBox); }
+            catch (Exception ex) { ReportTodoWriteFailure(ex); }
         }
     }
 
@@ -188,6 +189,26 @@ public sealed partial class TodoWidgetContent
         }
 
         Focus(FocusState.Programmatic);
+    }
+
+    private async void DetailPromoteStepButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TodoStepViewModel step } &&
+            ViewModel?.SelectedDetailItem is { } item)
+            await PromoteStepAsync(item, step);
+    }
+
+    private async Task PromoteStepAsync(TodoItemViewModel item, TodoStepViewModel step)
+    {
+        if (_isDisposed || ViewModel is not { } vm ||
+            !ReferenceEquals(vm.FindItem(item.Id), item) || !item.Steps.Contains(step)) return;
+        try
+        {
+            if (await vm.PromoteStepAsync(item.Id, step.Id) is null &&
+                ViewModel == vm && item.Steps.Contains(step))
+                ReportTodoWriteFailure();
+        }
+        catch (Exception ex) { ReportTodoWriteFailure(ex); }
     }
 
     private async void DetailDeleteStepButton_Click(object sender, RoutedEventArgs e)
@@ -306,6 +327,18 @@ public sealed partial class TodoWidgetContent
         EndNotesEditing();
     }
 
+    internal Task FlushForEndSession()
+    {
+        if (_isDisposed || ViewModel is not { } model) return Task.CompletedTask;
+        // An earlier autosave may still own _notesSaveGate until the next
+        // dispatcher turn. Snapshot the latest editor value before title
+        // changes can recycle the detail controls. END(TRUE) is terminal.
+        (string ItemId, string Source)? notes = _notesEditingItemId is { } id && DetailNotesEditor is { } editor
+            ? (id, editor.ReadForSave(_notesOriginalText)) : null;
+        _notesEditingItemId = null;
+        return model.FlushForEndSession(FlushPendingEditsBeforeTeardown, notes);
+    }
+
     private async Task<bool> SaveActiveNotesAsync(bool keepEditing)
     {
         _notesAutosaveTimer.Stop();
@@ -324,7 +357,7 @@ public sealed partial class TodoWidgetContent
             return true;
         }
 
-        string source = DetailNotesEditor?.Text ?? _notesOriginalText;
+        string source = DetailNotesEditor?.ReadForSave(_notesOriginalText) ?? _notesOriginalText;
         TodoWidgetViewModel viewModel = ViewModel;
         if (!keepEditing &&
             (_isDisposed || _isFlushingTeardown) &&
@@ -392,7 +425,7 @@ public sealed partial class TodoWidgetContent
         }
 
         bool sourceIsCurrent = DetailNotesEditor is null || string.Equals(
-            DetailNotesEditor.Text,
+            DetailNotesEditor.ReadForSave(source),
             source,
             StringComparison.Ordinal);
         if (_notesExitRequested && sourceIsCurrent)

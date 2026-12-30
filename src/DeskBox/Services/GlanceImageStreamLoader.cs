@@ -10,7 +10,7 @@ namespace DeskBox.Services;
 /// </summary>
 internal static class GlanceImageStreamLoader
 {
-    public static async Task LoadAsync(
+    public static async Task<bool> LoadAsync(
         Microsoft.UI.Xaml.Media.Imaging.BitmapImage bitmap,
         string sourcePath)
     {
@@ -19,6 +19,7 @@ internal static class GlanceImageStreamLoader
             using Windows.Storage.Streams.IRandomAccessStream stream =
                 DeskBox.Platform.ClipboardStorageFileOps.OpenPlainUnvirtualizedReadStream(sourcePath);
             await bitmap.SetSourceAsync(stream);
+            return true;
         }
         catch (Exception ex)
         {
@@ -32,12 +33,14 @@ internal static class GlanceImageStreamLoader
                     ? resolved
                     : sourcePath;
                 bitmap.UriSource = new Uri(path, UriKind.Absolute);
+                return true;
             }
             catch (Exception uriEx)
             {
                 App.Log(
                     $"[GlanceImageStreamLoader] URI fallback failed for " +
                     $"'{sourcePath}': {uriEx.Message}");
+                return false;
             }
         }
     }

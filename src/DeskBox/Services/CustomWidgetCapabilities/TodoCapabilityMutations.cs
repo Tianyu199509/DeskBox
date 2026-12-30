@@ -188,7 +188,7 @@ internal static class TodoCapabilityMutations
                         if (generated is not null &&
                             TodoRecurrenceService.ShouldRemoveGeneratedOccurrence(item, generated))
                         {
-                            TombstoneOfflineItem(generated, nowUtc);
+                            TombstoneOfflineItem(store, generated, nowUtc);
                         }
                     }
 
@@ -226,10 +226,10 @@ internal static class TodoCapabilityMutations
                     data.Items,
                     item,
                     DateTimeOffset.Now);
-                TombstoneOfflineItem(item, nowUtc);
+                TombstoneOfflineItem(store, item, nowUtc);
                 if (deferred is not null)
                 {
-                    TombstoneOfflineItem(deferred, nowUtc);
+                    TombstoneOfflineItem(store, deferred, nowUtc);
                 }
 
                 _ = store;
@@ -395,7 +395,7 @@ internal static class TodoCapabilityMutations
 
                 foreach (TodoItem entry in itemsToTombstone)
                 {
-                    TombstoneOfflineItem(entry, nowUtc);
+                    TombstoneOfflineItem(store, entry, nowUtc);
                 }
 
                 await store.SaveAsync(data).ConfigureAwait(false);
@@ -755,12 +755,12 @@ internal static class TodoCapabilityMutations
             : null;
     }
 
-    private static void TombstoneOfflineItem(TodoItem item, DateTimeOffset nowUtc)
+    private static void TombstoneOfflineItem(TodoWidgetStore store, TodoItem item, DateTimeOffset nowUtc)
     {
         item.IsDeleted = true;
         item.UpdatedAt = nowUtc;
         item.DeviceId = DeviceIdentity.Id;
-        TodoWidgetStore.StripTombstonePayload(item);
+        store.StripDeletedItem(item);
     }
 
     private static async Task RecycleOfflineStoreAttachmentsAsync(TodoWidgetStore store, TodoWidgetData data)
@@ -773,7 +773,6 @@ internal static class TodoCapabilityMutations
             }
 
             var referencedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var tombstoneIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (TodoItem item in data.Items)
             {
                 if (item is null)
@@ -783,11 +782,6 @@ internal static class TodoCapabilityMutations
 
                 if (item.IsDeleted)
                 {
-                    if (!string.IsNullOrWhiteSpace(item.Id))
-                    {
-                        tombstoneIds.Add(item.Id);
-                    }
-
                     continue;
                 }
 
@@ -810,11 +804,10 @@ internal static class TodoCapabilityMutations
             }
 
             var fileService = new FileService();
-            await AttachmentStorageService.RecycleUnreferencedManagedCopiesAsync(
-                store.AttachmentDirectory,
+            await store.RecycleUnreferencedAttachmentsAsync(
                 referencedPaths,
                 path => fileService.DeleteEntryAsync(path, recycle: true),
-                tombstoneIds,
+                data.Items,
                 TimeSpan.FromMinutes(2)).ConfigureAwait(false);
         }
         catch

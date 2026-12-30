@@ -120,6 +120,8 @@ namespace DeskBox.Features.Appearance;
     nameof(VerticalSpacingValueText),
     nameof(WidgetBackgroundDimPercent),
     nameof(WidgetBackgroundDimValueText),
+    nameof(ImageTransparency),
+    nameof(ImageTransparencyText),
     nameof(WidgetBackgroundMode),
     nameof(WidgetBackgroundUnifiedFit),
     nameof(WidgetOpacityValueText),

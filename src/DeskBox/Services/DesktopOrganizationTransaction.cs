@@ -13,6 +13,10 @@ public sealed partial class DesktopOrganizationTransaction
     private readonly IDesktopOrganizationTransfer _transfer;
     private readonly WidgetManager? _widgetManager;
 
+    // Automatic runs recheck consent, the rule and the file identity after
+    // acquiring the shared gate and immediately before handing off a move.
+    internal Func<bool>? IsAutomaticMoveCurrent { get; init; }
+
     public bool HasPendingRecovery => _recoveryStore.HasPendingJournal;
 
     internal DesktopAutoOrganizationSuppressionRegistry? AutoOrganizationSuppressions { get; init; }
@@ -49,8 +53,11 @@ public sealed partial class DesktopOrganizationTransaction
         await OperationGate.WaitAsync(cancellationToken);
         try
         {
+            _settingsService.RequireWritableProfile();
             if (HasPendingRecovery)
                 throw new DesktopOrganizationPendingRecoveryException();
+            if (IsAutomaticMoveCurrent?.Invoke() == false)
+                throw new OperationCanceledException();
             ValidatePlan(plan);
             ValidateAvailableSpace(plan);
 
@@ -78,6 +85,8 @@ public sealed partial class DesktopOrganizationTransaction
                     {
                         if (!Directory.Exists(target.TargetDirectoryPath))
                         {
+                            if (IsAutomaticMoveCurrent is not null)
+                                throw new OrganizerService.MappedFolderUnavailableException(target.TargetDirectoryPath);
                             Directory.CreateDirectory(target.TargetDirectoryPath);
                             createdDirectories.Add(target.TargetDirectoryPath);
                             (journal.CreatedDirectories ??= []).Add(target.TargetDirectoryPath);
@@ -165,6 +174,8 @@ public sealed partial class DesktopOrganizationTransaction
                         try
                         {
                             cancellationToken.ThrowIfCancellationRequested();
+                            if (IsAutomaticMoveCurrent?.Invoke() == false)
+                                throw new OperationCanceledException();
                             RevalidateSource(snapshotsByPath[item.SourcePath]);
                             ready.Add(item);
                         }
@@ -186,7 +197,14 @@ public sealed partial class DesktopOrganizationTransaction
                         try
                         {
                             var results = await _transfer.MoveAsync(
-                                ready.Select(item => new FileService.FileTransferPlan(item.SourcePath, item.DestinationPath)).ToList(),
+                                ready.Select(item => new FileService.FileTransferPlan(item.SourcePath, item.DestinationPath)
+                                {
+                                    VerifyBeforeMove = () =>
+                                    {
+                                        RevalidateSource(snapshotsByPath[item.SourcePath]);
+                                        return IsAutomaticMoveCurrent?.Invoke() != false;
+                                    }
+                                }).ToList(),
                                 isPublicBatch,
                                 ownerWindowHandle, RecordCompleted, cancellationToken);
                             foreach (var result in results) RecordCompleted(result);
@@ -549,7 +567,9 @@ public sealed partial class DesktopOrganizationTransaction
     {
         var attributes = (attributesProbe ?? File.GetAttributes)(item.SourcePath);
         bool isSafeTraversable = (safeTraversableProbe ?? Platform.StorageMigrationNativeMethods.IsSafeTraversablePath)(item.SourcePath);
-        if ((attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Temporary)) != 0 || !isSafeTraversable)
+        if (((attributes & FileAttributes.Directory) != 0) != item.IsDirectory ||
+            (item.SourceIdentity is { } expected && DesktopOrganizationScanner.ReadIdentity(item.SourcePath) != expected) ||
+            (attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Temporary)) != 0 || !isSafeTraversable)
             throw new DesktopOrganizationSourceChangedException(item.Name);
         if (item.IsDirectory)
         {
@@ -795,7 +815,7 @@ public sealed partial class DesktopOrganizationTransaction
             DesktopOrganizationSourceChangedException =>
                 DesktopOrganizationRetentionReason.SourceChanged,
             OperationCanceledException => DesktopOrganizationRetentionReason.Canceled,
-            UnauthorizedAccessException =>
+            UnauthorizedAccessException or IOException { HResult: unchecked((int)0x80070005) } =>
                 DesktopOrganizationRetentionReason.AccessDenied,
             FileNotFoundException or DirectoryNotFoundException =>
                 DesktopOrganizationRetentionReason.Unavailable,

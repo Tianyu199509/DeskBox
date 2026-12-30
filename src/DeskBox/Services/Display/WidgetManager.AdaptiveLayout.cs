@@ -87,6 +87,9 @@ internal sealed partial class WidgetTopologyLayoutService
 
 public sealed partial class WidgetManager
 {
+    internal void SetAdaptiveLayout(bool enabled) =>
+        _topologyLayoutService.SetAdaptiveLayout(_settingsService.Settings, enabled);
+
     private bool _pendingDisplayLayoutSave;
     private string? _reportedLayoutNotice;
 

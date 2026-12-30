@@ -9,7 +9,7 @@ internal static partial class StoreProfileUpgrade
     // Only an interrupted LocalCache migration from the selected Store
     // profile is evidence to repair. Never merge the two databases.
     internal static void RepairInterruptedAttachments(string oldRoot, string cacheRoot,
-        string target, string targetRecovery, string logicalData)
+        string target, string targetRecovery, string logicalData, string? cacheAlias = null)
     {
         string receipt = Path.Combine(target, ".store-attachments-checked.v1");
         string data = Path.Combine(target, "data");
@@ -27,7 +27,7 @@ internal static partial class StoreProfileUpgrade
 
             bool completed = true;
             string archive = Path.Combine(targetRecovery, "legacy-cache", "data");
-            bool archived = ReceiptMatches(Path.Combine(target, CacheReceipt), cacheRoot);
+            bool archived = ReceiptMatches(Path.Combine(target, CacheReceipt), cacheRoot, cacheAlias);
 
             void Fill(string relative)
             {
@@ -62,7 +62,7 @@ internal static partial class StoreProfileUpgrade
                     CheckAncestors(file);
                     if (!Exists(file)) return;
                     using var json = JsonDocument.Parse(ReadRequired(file));
-                    foreach (string relative in ManagedReferences(json.RootElement, owner, [data, oldData, cache, logicalData]))
+                    foreach (string relative in ManagedReferences(json.RootElement, owner, [data, oldData, cache, logicalData, Path.Combine(cacheAlias ?? cacheRoot, "data")]))
                         Fill(relative);
                 })) completed = false;
             }

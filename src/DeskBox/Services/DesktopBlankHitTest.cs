@@ -127,24 +127,31 @@ internal static partial class DesktopBlankHitTest
     /// The class-only verdict is retained while Explorer is restarting and
     /// GetShellWindow temporarily returns zero.
     /// </summary>
-    internal static bool IsDesktopHostWindow(IntPtr window)
+    internal static bool IsDesktopHostWindow(IntPtr window) =>
+        IsDesktopHostWindow(window, Win32Helper.GetShellWindow());
+
+    internal static bool IsDesktopHostWindow(IntPtr window, IntPtr shellWindow)
     {
         if (window == IntPtr.Zero)
         {
             return false;
         }
 
-        IntPtr shellWindow = Win32Helper.GetShellWindow();
+        // WorkerW is also used as a child of non-desktop Explorer windows.
+        // The quick ancestor path must validate the root even when the
+        // shell happens to share the same process or is restarting.
+        IntPtr root = Win32Helper.GetAncestor(window, Win32Helper.GA_ROOT);
+        if (root == IntPtr.Zero ||
+            (root != window && root != shellWindow && !DesktopToastHudInterop.IsDesktopRootWindowClass(GetWindowClass(root))))
+            return false;
+
         if (shellWindow == IntPtr.Zero)
         {
             return true;
         }
 
-        IntPtr root = Win32Helper.GetAncestor(window, Win32Helper.GA_ROOT);
         Win32Helper.GetWindowThreadProcessId(shellWindow, out uint shellProcessId);
-        Win32Helper.GetWindowThreadProcessId(
-            root == IntPtr.Zero ? window : root,
-            out uint rootProcessId);
+        Win32Helper.GetWindowThreadProcessId(root, out uint rootProcessId);
         return shellProcessId == 0 ||
                rootProcessId == 0 ||
                shellProcessId == rootProcessId;

@@ -776,7 +776,7 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
     {
         CustomWidgetTemplateBundle bundle = CustomWidgetTemplates.GetTemplateBundle(CustomWidgetTemplates.SystemPulseTemplateId);
         CustomWidgetManifest manifest = CustomWidgetManifestParser.Parse(bundle.ManifestJson).Manifest!;
-        Assert.Equal("1.0.1", manifest.Version);
+        Assert.Equal("2.0.0", manifest.Version);
 
         CustomWidgetNodeSpec topProcGrid = manifest.View
             .EnumerateAllNodes()
@@ -821,13 +821,13 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
             Assert.Equal(expectedCount, resolved.Count);
         }
 
-        // Verify uncustomized v1.0.0 workspace copy auto-upgrades to v1.0.1 without hardcoded maxItems: 3.
+        // Verify uncustomized v1.0.0 workspace copy auto-upgrades to v2.0.0 without hardcoded maxItems: 3.
         string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"deskbox-syspulse-upg-{Guid.NewGuid():N}");
         System.IO.Directory.CreateDirectory(tempDir);
         try
         {
             string legacyV100 = bundle.ManifestJson
-                .Replace("\"version\": \"1.0.1\"", "\"version\": \"1.0.0\"", StringComparison.Ordinal)
+                .Replace("\"version\": \"2.0.0\"", "\"version\": \"1.0.0\"", StringComparison.Ordinal)
                 .Replace("\"columns\": \"1\",", "\"columns\": \"1\",\n      \"maxItems\": 3,", StringComparison.Ordinal);
             string stampedLegacy = CustomWidgetManifestMetadataStamper.StampProvenance(
                 legacyV100,
@@ -838,7 +838,7 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
             await store.WriteWorkspaceBundleAsync(stampedLegacy, bundle.LogicJs, locales: bundle.Locales);
             string upgradedJson = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.SystemPulseTemplateId);
             CustomWidgetManifest upgradedManifest = CustomWidgetManifestParser.Parse(upgradedJson).Manifest!;
-            Assert.Equal("1.0.1", upgradedManifest.Version);
+            Assert.Equal("2.0.0", upgradedManifest.Version);
             Assert.Equal(
                 0,
                 upgradedManifest.View.EnumerateAllNodes()

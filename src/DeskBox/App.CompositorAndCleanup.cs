@@ -45,6 +45,8 @@ public partial class App
             return;
         }
 
+        // Invalidate a pool-side confirmation if focus changed underneath it.
+        s_memoryMaintenance.Invalidate();
         WidgetManager?.ObserveShowDesktopLayer("foreground");
         WidgetManager?.RefreshCompositorPressureSnapshot();
     }

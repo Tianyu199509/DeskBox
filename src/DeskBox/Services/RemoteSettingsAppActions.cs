@@ -143,6 +143,14 @@ public sealed class RemoteSettingsAppActions : ISettingsAppActions
             ((long)ownerWindowHandle).ToString());
     }
 
+    public async Task<bool> RequestWidgetCreationAsync(bool mapFolder)
+    {
+        GrantMainProcessForegroundRight();
+        (bool accepted, _, _) = await _client.RequestAsync(
+            SettingsIpcMethods.AppRequestWidgetCreation, mapFolder ? "folder" : "file");
+        return accepted;
+    }
+
     public void OpenReleaseNotesWindow(
         AppUpdateManifest? manifest,
         string version,

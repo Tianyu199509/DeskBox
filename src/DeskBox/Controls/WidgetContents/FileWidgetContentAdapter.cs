@@ -36,7 +36,6 @@ public sealed class FileWidgetContentAdapter :
     private Func<bool>? _hostHasActiveShellDragWindowProbe;
     private long _lastLaunchConsumedTicks;
     private int _hibernatedImportBusy;
-    private int _lastHibernatedImportCompletedCount;
     private IntPtr _hostWindowHandle;
     private bool _hasBeenWindowVisible;
     private bool _isWindowVisible = true;
@@ -664,8 +663,20 @@ public sealed class FileWidgetContentAdapter :
         Surface?.CloseOpenStackPopover();
     }
 
-    internal int LastImportCompletedItemCount =>
-        Surface?.LastImportCompletedItemCount ?? _lastHibernatedImportCompletedCount;
+    internal string LocalDropFolder => TransferIntentEngine.ResolveProspectiveManagedDestination(
+        ViewModel.CurrentFolderPath, ViewModel.MappedFolderPath,
+        _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
+
+    internal Func<bool> CaptureHostDropTarget()
+    {
+        string Destination() => TransferIntentEngine.ResolveProspectiveManagedDestination(
+            ViewModel.CurrentFolderPath, ViewModel.MappedFolderPath,
+            _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
+        string folder = Destination();
+        string id = WidgetId;
+        return () => !IsDisposed && WidgetId == id &&
+            string.Equals(Destination(), folder, StringComparison.OrdinalIgnoreCase);
+    }
 
     internal Task<bool> ImportNativeDroppedFilesAsync(
         IReadOnlyList<string> paths,
@@ -680,7 +691,8 @@ public sealed class FileWidgetContentAdapter :
         int? preferredStackMemberIndex = null,
         string? sourceWidgetIdOverride = null,
         int preMaterializationSkippedCount = 0,
-        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null)
+        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null,
+        HostFileDrop? handoff = null)
     {
         return MaterializedView is FileSurfaceContent content
             ? content.ImportNativeDroppedFilesAsync(
@@ -696,7 +708,8 @@ public sealed class FileWidgetContentAdapter :
                 preferredStackMemberIndex,
                 sourceWidgetIdOverride,
                 preMaterializationSkippedCount,
-                capturedSelfDrag)
+                capturedSelfDrag,
+                handoff)
             : ImportHibernatedNativeDroppedFilesAsync(
                 paths,
                 containsTemporaryFiles,
@@ -704,7 +717,8 @@ public sealed class FileWidgetContentAdapter :
                 forcedIntent,
                 allowedEffects,
                 itemOrigins,
-                sourceWidgetIdOverride ?? capturedSelfDrag?.WidgetId);
+                sourceWidgetIdOverride ?? capturedSelfDrag?.WidgetId,
+                handoff);
     }
 
     private async Task<bool> ImportHibernatedNativeDroppedFilesAsync(
@@ -714,10 +728,10 @@ public sealed class FileWidgetContentAdapter :
         FileDropIntent? forcedIntent,
         uint? allowedEffects,
         IReadOnlyList<DroppedItemOriginKind>? itemOrigins,
-        string? sourceWidgetIdOverride = null)
+        string? sourceWidgetIdOverride = null,
+        HostFileDrop? handoff = null)
     {
-        _lastHibernatedImportCompletedCount = 0;
-        if (paths.Count == 0 || IsDisposed)
+        if (paths.Count == 0 || IsDisposed || handoff?.CanCommit == false)
         {
             return false;
         }
@@ -754,12 +768,8 @@ public sealed class FileWidgetContentAdapter :
         ImportBusyChanged?.Invoke(true);
         try
         {
-            if (!ViewModel.IsInitialized)
-            {
-                await ViewModel.InitializeAsync();
-            }
-
             using var batch = await Task.Run(() =>
+                handoff?.Borrow(paths, itemOrigins) ??
                 DeskBoxDragData.ResolveDropPaths(paths, containsTemporaryFiles, itemOrigins));
             if (batch.Files.Count == 0)
             {
@@ -767,6 +777,11 @@ public sealed class FileWidgetContentAdapter :
                 return false;
             }
             var droppedFiles = batch.Files;
+            if (!ViewModel.IsInitialized)
+            {
+                await ViewModel.InitializeAsync();
+            }
+            if (IsDisposed || handoff?.CanCommit == false) return false;
 
             string destinationPath = TransferIntentEngine.ResolveProspectiveManagedDestination(
                 ViewModel.CurrentFolderPath,
@@ -785,7 +800,6 @@ public sealed class FileWidgetContentAdapter :
                 return false;
             }
 
-            bool allProviderTemporary = droppedFiles.All(static f => f.IsProviderTemporary);
             bool sameVolume = PathOriginClassifier.AreAllOnSameVolume(droppedPaths, destinationPath);
             bool isDeskBoxOwnedSource = preCapturedDeskBoxSource;
             if (!isDeskBoxOwnedSource &&
@@ -805,46 +819,19 @@ public sealed class FileWidgetContentAdapter :
             }
 
             SourceOriginSnapshot originSnapshot = PathOriginClassifier.ClassifySources(droppedPaths);
-            bool protectDefaultMoveAsCopy = originSnapshot.IsProtectedCopyByDefault;
-            bool sourceCanCopy = !originSnapshot.HasAppExecutionAliasSource &&
-                (allowedEffects is null ||
-                 (allowedEffects & NativeDropEffectPolicy.Copy) != 0 ||
-                 isDeskBoxOwnedSource);
-            bool sourceCanMove = !allProviderTemporary &&
-                !originSnapshot.HasAppExecutionAliasSource &&
-                !originSnapshot.IsMoveProtectedSystemOrSharedSource &&
-                (isDeskBoxOwnedSource ||
-                 allowedEffects is null ||
-                 (allowedEffects & NativeDropEffectPolicy.Move) != 0);
             bool followWindows = string.Equals(
                 _settingsService.Settings.FileWidget.ManagedDropAction,
                 SettingsService.ManagedDropActionFollowWindows,
                 StringComparison.Ordinal);
-
-            TransferDomain dropDomain = isDeskBoxOwnedSource
-                ? TransferDomain.InternalDeskBox
-                : TransferDomain.ExternalInbound;
             bool defaultMove = copyWhenMapped.HasValue
                 ? !copyWhenMapped.Value
                 : string.Equals(
                     _settingsService.Settings.FileWidget.ManagedDropAction,
                     SettingsService.ManagedDropActionMove,
                     StringComparison.Ordinal);
-            FileDropIntent intent = forcedIntent ??
-                FileDropIntentPolicy.ResolveMappedTransfer(
-                    hasMappedFolder: hasProspectiveFolder,
-                    forceCopy: allProviderTemporary,
-                    controlDown: false,
-                    shiftDown: false,
-                    defaultMove: followWindows || defaultMove,
-                    canCopy: sourceCanCopy,
-                    canMove: sourceCanMove,
-                    altDown: false,
-                    followWindows: followWindows,
-                    sameVolume: sameVolume,
-                    protectDefaultMoveAsCopy: protectDefaultMoveAsCopy,
-                    sourceOrigin: originSnapshot,
-                    domain: dropDomain);
+            FileDropIntent intent = FileDropIntentPolicy.ResolveNativeBatch(
+                droppedFiles, originSnapshot, hasProspectiveFolder, isDeskBoxOwnedSource,
+                allowedEffects, forcedIntent, defaultMove, followWindows, sameVolume);
             if (intent == FileDropIntent.None)
             {
                 return false;
@@ -852,6 +839,8 @@ public sealed class FileWidgetContentAdapter :
 
             moveWhenMapped = FileSurfaceContent.ResolveMoveWhenMapped(hasProspectiveFolder, intent);
 
+            var capturedSources = await FileTransferSources.ForImportAsync(droppedFiles);
+            if (IsDisposed || handoff?.CanCommit == false) return false;
             string[] regularPaths = droppedFiles
                 .Where(static f => !f.ForceManagedCopy)
                 .Select(static f => f.Path)
@@ -887,7 +876,8 @@ public sealed class FileWidgetContentAdapter :
                         regularPaths,
                         moveWhenMapped,
                         useShellProgress: true,
-                        ownerWindowHandle: _hostWindowHandle);
+                        ownerWindowHandle: _hostWindowHandle,
+                        capturedSources: capturedSources);
                     importedCount += completed.Count;
                     if (moveWhenMapped == true)
                     {
@@ -907,11 +897,12 @@ public sealed class FileWidgetContentAdapter :
                     managedCopyPaths,
                     moveWhenMapped: false,
                     useShellProgress: false,
-                    ownerWindowHandle: _hostWindowHandle);
+                    ownerWindowHandle: _hostWindowHandle,
+                    capturedSources: capturedSources);
                 importedCount += completed.Count;
             }
 
-            _lastHibernatedImportCompletedCount = importedCount;
+            handoff?.Record(intent, importedCount, movedSourcePaths.Count);
             if (movedSourcePaths.Count > 0 &&
                 !string.IsNullOrWhiteSpace(sourceWidgetId) &&
                 !string.Equals(sourceWidgetId, WidgetId, StringComparison.Ordinal) &&
@@ -948,7 +939,6 @@ public sealed class FileWidgetContentAdapter :
                 }
             }
 
-            _lastHibernatedImportCompletedCount = importedCount;
             if (movedSourcePaths.Count > 0 &&
                 !string.IsNullOrWhiteSpace(sourceWidgetId) &&
                 !string.Equals(sourceWidgetId, WidgetId, StringComparison.Ordinal) &&
@@ -966,7 +956,6 @@ public sealed class FileWidgetContentAdapter :
         }
         catch (OperationCanceledException)
         {
-            _lastHibernatedImportCompletedCount = importedCount;
             App.Log($"[WidgetSurface] Hibernated File drop canceled id={WidgetId}");
             return false;
         }
@@ -1082,6 +1071,7 @@ public sealed class FileWidgetContentAdapter :
         string[] sourcePaths = isInternal
             ? DeskBoxDragData.GetRawInternalSourcePaths(e.DataView).ToArray()
             : [];
+        DeskBox.Services.DragDrop.NativeFileOleSession.Current?.WatchFolder(LocalDropFolder);
         FileDropIntent intent = EvaluateHibernatedHostDropIntent(
             sourcePaths,
             supported,
@@ -1090,21 +1080,23 @@ public sealed class FileWidgetContentAdapter :
             ctrlDown: Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control),
             shiftDown: Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift),
             altDown: Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Menu));
-        DataPackageOperation resolved = intent switch
-        {
-            FileDropIntent.Copy => DataPackageOperation.Copy,
-            FileDropIntent.Move => DataPackageOperation.Move,
-            FileDropIntent.Shortcut or FileDropIntent.Reference => DataPackageOperation.Link,
-            _ => DataPackageOperation.None,
-        };
+        DataPackageOperation resolved = FileSurfaceContent.ToDataPackageOperation(intent);
         e.AcceptedOperation = DeskBoxDragData.ResolveFileDragFeedbackOperation(
             e.DataView,
             resolved,
             e.AllowedOperations);
         bool showXamlVisual = isInternal || HostHasActiveShellDragWindowProbe?.Invoke() != true;
         e.DragUIOverride.IsContentVisible = showXamlVisual;
-        e.DragUIOverride.IsGlyphVisible = showXamlVisual && e.AcceptedOperation != DataPackageOperation.None;
+        e.DragUIOverride.IsGlyphVisible =
+            showXamlVisual && DeskBoxDragData.ShouldShowFileDragGlyph(resolved, e.AcceptedOperation);
         e.DragUIOverride.IsCaptionVisible = showXamlVisual && e.AcceptedOperation != DataPackageOperation.None;
+        if (isInternal && e.AcceptedOperation != DataPackageOperation.None)
+        {
+            string target = string.IsNullOrWhiteSpace(ViewModel.Name)
+                ? ViewModel.CurrentFolderDisplayName
+                : ViewModel.Name;
+            e.DragUIOverride.Caption = FileSurfaceContent.FormatDropCaption(_localizationService, intent, target);
+        }
         e.Handled = true;
     }
 
@@ -1150,13 +1142,27 @@ public sealed class FileWidgetContentAdapter :
         bool ctrlDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control);
         bool shiftDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift);
         bool altDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Menu);
-        bool isInternal = DeskBoxDragData.IsInternalFileDrag(e.DataView);
+        var stillCurrent = CaptureHostDropTarget();
         e.Handled = true;
+        if (DeskBox.Services.DragDrop.NativeFileOleSession.Current is { } local)
+        {
+            var host = _hostWindowHandle;
+            var intent = local.LocalIntent(e);
+            DeskBox.Services.DragDrop.NativeFileOleSession.TryReceive(e, WidgetId, host,
+                () => host == _hostWindowHandle && stillCurrent() && local.WidgetId != WidgetId,
+                batch => ImportNativeDroppedFilesAsync(local.Paths, false, forcedIntent: intent,
+                    allowedEffects: local.Allowed, sourceWidgetIdOverride: local.WidgetId,
+                    itemOrigins: batch.Files.Select(f => f.OriginKind).ToArray(),
+                    handoff: new HostFileDrop(batch, stillCurrent)), LocalDropFolder,
+                rejected: NotifyUnavailableDrop);
+            return;
+        }
+        if (DeskBox.Services.DragDrop.NativeFileOleSession.IsRetired(e)) return;
         var deferral = e.GetDeferral();
         try
         {
             using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
-            if (batch.Files.Count == 0)
+            if (batch.Files.Count == 0 || batch.SkippedCount != 0 || !stillCurrent())
             {
                 if (batch.SkippedCount > 0) NotifyUnavailableDrop();
                 e.AcceptedOperation = DataPackageOperation.None;
@@ -1167,7 +1173,6 @@ public sealed class FileWidgetContentAdapter :
                 e.DataView,
                 allowedOperations);
             uint effects = Views.ContentWidgetWindow.ToNativeAllowedEffects(supported);
-            bool allTemp = batch.Files.All(static f => f.IsProviderTemporary);
             bool anyTemp = batch.Files.Any(static f => f.IsProviderTemporary);
             string[] paths = batch.Files.Select(static f => f.Path).ToArray();
             DroppedItemOriginKind[] origins = batch.Files.Select(static f => f.OriginKind).ToArray();
@@ -1176,16 +1181,9 @@ public sealed class FileWidgetContentAdapter :
                 shiftDown,
                 altDown,
                 effects,
-                allTemp,
+                anyTemp,
                 paths);
-            FileDropIntent resolvedIntent = forcedIntent ?? EvaluateHibernatedHostDropIntent(
-                paths,
-                supported,
-                isInternal,
-                forceCopy: allTemp,
-                ctrlDown: ctrlDown,
-                shiftDown: shiftDown,
-                altDown: altDown);
+            var handoff = new HostFileDrop(batch, stillCurrent);
             bool imported = await ImportHibernatedNativeDroppedFilesAsync(
                 paths,
                 anyTemp,
@@ -1193,28 +1191,9 @@ public sealed class FileWidgetContentAdapter :
                 forcedIntent: forcedIntent,
                 allowedEffects: effects,
                 itemOrigins: origins,
-                sourceWidgetIdOverride: sourceWidgetId);
-            int nonTempCount = batch.Files.Count(static f => !f.IsProviderTemporary);
-            DataPackageOperation requested = resolvedIntent switch
-            {
-                FileDropIntent.Copy => DataPackageOperation.Copy,
-                FileDropIntent.Move => DataPackageOperation.Move,
-                FileDropIntent.Shortcut or FileDropIntent.Reference => DataPackageOperation.Link,
-                _ => DataPackageOperation.None,
-            };
-            int completedMoveCount = Math.Min(nonTempCount, _lastHibernatedImportCompletedCount);
-            e.AcceptedOperation = imported
-                ? FileSurfaceContent.ResolveSafeDropCompletionOperation(
-                    requested,
-                    isInternal,
-                    requestedMoveCount: nonTempCount,
-                    completedMoveCount: completedMoveCount,
-                    canReportCopy: allowedOperations.HasFlag(DataPackageOperation.Copy))
-                : DataPackageOperation.None;
-            e.AcceptedOperation = DeskBoxDragData.ResolveFileDropCompletionFeedbackOperation(
-                e.DataView,
-                e.AcceptedOperation,
-                allowedOperations);
+                sourceWidgetIdOverride: sourceWidgetId,
+                handoff: handoff);
+            e.AcceptedOperation = handoff.Completion(imported, e.DataView, allowedOperations);
         }
         catch (Exception ex)
         {

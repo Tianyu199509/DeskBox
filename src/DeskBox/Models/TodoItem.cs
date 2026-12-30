@@ -23,6 +23,16 @@ public sealed class TodoItem
         PinkColorMarker
     ];
 
+    internal TodoItem CloneForStorage()
+    {
+        var row = (TodoItem)MemberwiseClone();
+        row.Recurrence = Recurrence?.Clone();
+        row.Steps = Steps is { Count: > 0 } ? Steps.ConvertAll(s => s.CloneForStorage()) : [];
+        row.LinkedNoteIds = LinkedNoteIds?.ToList();
+        row.Attachments = Attachments is { Count: > 0 } ? Attachments.ConvertAll(a => a.Clone()) : [];
+        return row;
+    }
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
     // Per-list identity supplied by an external sync provider. Retained on deletion.
@@ -52,6 +62,16 @@ public sealed class TodoItem
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LinkedNoteIds { get; set; }
+
+    // Conversion provenance belongs to the destination row. Older tasks without it
+    // are deliberately never matched by title, attachment path or an external key.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ConvertedFromNoteId { get; set; }
+
+    // Optional, local-only evidence for an explicit checklist write-back.
+    // Older v4 rows and copies without a source cannot write to a note.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ChecklistSourceFingerprint { get; set; }
 
     public List<TodoAttachment> Attachments { get; set; } = [];
 

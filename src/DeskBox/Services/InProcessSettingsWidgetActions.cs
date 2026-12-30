@@ -205,7 +205,10 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
             }
 
             if (change.AdaptiveDisplayLayout is bool enabled)
-                _settingsService.Settings.WidgetLayout.AdaptiveDisplayLayout = enabled;
+            {
+                if (_widgetManager is null) _settingsService.Settings.WidgetLayout.AdaptiveDisplayLayout = enabled;
+                else _widgetManager.SetAdaptiveLayout(enabled);
+            }
 
             if (change.DisplayScalingMode is not null)
             {

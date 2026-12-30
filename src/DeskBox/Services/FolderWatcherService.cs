@@ -41,7 +41,7 @@ public sealed record FolderWatcherHealthSnapshot(
 /// </summary>
 public sealed class FolderWatcherService : IDisposable
 {
-    private const int DebounceDelayMs = 250;
+    internal const int DebounceDelayMs = 250;
     internal const int MaxDebounceWaitMs = 1500;
     // Overflow protection, and since the view model stopped escalating large
     // known batches to full reloads, the ONLY count-based escalation left:

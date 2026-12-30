@@ -97,6 +97,9 @@ public sealed partial class SearchResultRowControl : UserControl
         return null;
     }
 
+    internal static ImageSource? ResolveDisplayIcon(SearchResultItem? item) =>
+        item is null ? null : FileIconArtwork.SearchIcon(item) ?? ResolveNativeWidgetSvgIcon(item);
+
     public static readonly DependencyProperty IsSelectedProperty =
         DependencyProperty.Register(
             nameof(IsSelected),
@@ -107,6 +110,7 @@ public sealed partial class SearchResultRowControl : UserControl
     public SearchResultRowControl()
     {
         InitializeComponent();
+        FileIcon.ImageFailed += FileIconArtwork.OnImageFailed;
         _defaultBackground = RowRoot.Background;
         _defaultBorderBrush = RowRoot.BorderBrush;
         PointerEntered += OnRowPointerEntered;
@@ -169,6 +173,12 @@ public sealed partial class SearchResultRowControl : UserControl
         RefreshQuickActionsVisibility();
     }
 
+    internal void SetPinIndicator(string? label)
+    {
+        PinnedIndicator.Visibility = label is null ? Visibility.Collapsed : Visibility.Visible;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PinnedIndicator, label ?? string.Empty);
+    }
+
     internal void SetUsedRecently(string? label)
     {
         UsedRecentlyText.Text = label ?? string.Empty;
@@ -196,11 +206,27 @@ public sealed partial class SearchResultRowControl : UserControl
         RefreshQuickActionsVisibility();
     }
 
+    private SearchResultMetrics _metrics = SearchResultMetrics.For(null);
+
+    internal void ApplyDensity(SearchResultMetrics metrics)
+    {
+        if (_metrics == metrics) return;
+        _metrics = metrics;
+        RowRoot.Height = RowRoot.MinHeight = metrics.Height;
+        RowRoot.ColumnDefinitions[0].Width = new GridLength(metrics.Icon + 10);
+        FileIcon.Width = FileIcon.Height = metrics.Icon;
+        IconColumn.Width = IconColumn.Height = GlyphBlock.Width = GlyphBlock.Height = metrics.Icon + 2;
+        if (GlyphBlock.Child is FontIcon glyph) glyph.FontSize = metrics.Icon - 7;
+        TypeText.FontSize = SizeText.FontSize = DateText.FontSize = SubtitleText.FontSize = metrics.Detail;
+        UsedRecentlyText.FontSize = metrics.Detail - 1;
+        ApplyTitleTypography(Item);
+    }
+
     private void ApplyTitleTypography(SearchResultItem? item)
     {
         bool isCalculator = item?.Kind == SearchResultKind.Action &&
                             item.ActionId?.StartsWith("copy-calc:", StringComparison.Ordinal) == true;
-        TitleText.FontSize = isCalculator ? 16 : 14;
+        TitleText.FontSize = _metrics.Title + (isCalculator ? 2 : 0);
         TitleText.FontWeight = isCalculator ? FontWeights.SemiBold : FontWeights.Normal;
     }
 
@@ -371,13 +397,9 @@ public sealed partial class SearchResultRowControl : UserControl
     public void RefreshIconVisuals()
     {
         var item = Item;
-        if (item is not null && item.Icon is null)
-        {
-            item.Icon = ResolveNativeWidgetSvgIcon(item);
-        }
-
-        bool hasIcon = item?.Icon is not null;
-        FileIcon.Source = item?.Icon;
+        var source = ResolveDisplayIcon(item);
+        bool hasIcon = source is not null;
+        if (!ReferenceEquals(FileIcon.Source, source)) FileIcon.Source = source;
         FileIcon.Visibility = hasIcon ? Visibility.Visible : Visibility.Collapsed;
         GlyphBlock.Visibility = hasIcon ? Visibility.Collapsed : Visibility.Visible;
         TypeText.Text = item?.TypeDisplay;

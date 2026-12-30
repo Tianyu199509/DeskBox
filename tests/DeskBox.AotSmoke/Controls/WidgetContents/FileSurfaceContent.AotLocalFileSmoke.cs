@@ -58,6 +58,13 @@ public sealed partial class FileSurfaceContent
         AotLocalFileSurfaceSnapshot last = CaptureAotLocalFileSurface();
         for (int attempt = 0; attempt < 200; attempt++)
         {
+            // A maximized window can cover the test desktop. Exercise the same
+            // reveal path as an actual uncover, leaving disk reconciliation and
+            // every presentation assertion to the real widget.
+            if (attempt is 10 or 50 && ViewModel.IsSurfaceActivitySuspended)
+            {
+                InteractionManager?.RevealAotFileFixtureMonitor(_hostWindowHandle);
+            }
             UpdateLayout();
             GetActiveItemsView().UpdateLayout();
             last = CaptureAotLocalFileSurface();
@@ -109,7 +116,8 @@ public sealed partial class FileSurfaceContent
         }
 
         throw new InvalidOperationException(
-            $"The real local-file surface did not stabilize. Snapshot={last}");
+            $"The real local-file surface did not stabilize. Expected={expectedNamesInOrder.Length}, " +
+            $"suspended={ViewModel.IsSurfaceActivitySuspended}. Snapshot={last}");
     }
 
     private AotLocalFileSurfaceSnapshot CaptureAotLocalFileSurface()
@@ -176,7 +184,8 @@ public sealed partial class FileSurfaceContent
             activeView.Items.Count,
             realizedContainerCount,
             projectedItemCount,
-            EmptyState.Visibility == Visibility.Visible,
+            // x:Load is false until an empty folder actually needs the label.
+            EmptyState is { Visibility: Visibility.Visible, IsLoaded: true },
             activeView.Visibility == Visibility.Visible,
             ViewModel.ViewMode.ToString(),
             items);

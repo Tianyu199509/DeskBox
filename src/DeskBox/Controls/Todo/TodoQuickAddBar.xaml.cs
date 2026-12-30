@@ -13,6 +13,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 {
     private TodoWidgetViewModel? _viewModel;
     private bool _isComposerOpen;
+    private readonly EditorCompositionSession _composition = new();
 
     public TodoQuickAddBar()
     {
@@ -21,7 +22,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public event EventHandler? SubmitRequested;
+    public event EventHandler<bool>? SubmitRequested;
 
     public event EventHandler? ExpandRequested;
 
@@ -48,6 +49,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
             }
 
+            _composition.Reset();
             _viewModel = value;
             if (_viewModel is not null)
             {
@@ -69,39 +71,38 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         get => _viewModel?.InputText ?? string.Empty;
         set
         {
-            if (InlineComposerTextBox is not null &&
-                Helpers.ImeCompositionGuard.IsActivelyComposing(InlineComposerTextBox)) return;
+            if (_composition.Active) return;
             if (_viewModel is not null && !string.Equals(_viewModel.InputText, value, StringComparison.Ordinal))
             {
                 _viewModel.InputText = value;
-                RaisePropertyChanged(nameof(CanSaveDraft));
-                RaisePropertyChanged(nameof(SaveButtonOpacity));
-                RaisePropertyChanged(nameof(CollapsedCardText));
             }
         }
     }
 
     public string PlaceholderText => _viewModel?.AddPlaceholderText ?? string.Empty;
 
-    public string CollapsedCardText
-    {
-        get
-        {
-            string draft = _viewModel?.InputText?.Trim() ?? string.Empty;
-            if (string.IsNullOrEmpty(draft))
-            {
-                return PlaceholderText;
-            }
+    private bool HasDraft => _viewModel is { } vm &&
+        (!string.IsNullOrWhiteSpace(vm.InputText) || vm.DraftImportant ||
+         vm.DraftDueDate is not null || vm.DraftRecurrenceActive);
 
-            int newlineIndex = draft.IndexOfAny(['\r', '\n']);
-            return newlineIndex >= 0 ? draft[..newlineIndex] : draft;
-        }
+    public string CollapsedCardText => HasDraft
+        ? _viewModel!.Localization.T("Search.Resume.Todo")
+        : PlaceholderText;
+
+    public string CollapsedActionGlyph => HasDraft ? "\uE70F" : "\uE710";
+
+    public Visibility EmptyHintVisibility => _isComposerOpen || (HasDraft && _viewModel?.HasSearchQuery != true)
+        ? Visibility.Collapsed : Visibility.Visible;
+
+    private void RefreshEntryAction()
+    {
+        RaisePropertyChanged(nameof(CollapsedCardText));
+        RaisePropertyChanged(nameof(CollapsedActionGlyph));
+        RaisePropertyChanged(nameof(EmptyHintVisibility));
     }
 
     public bool CanSaveDraft => !string.IsNullOrWhiteSpace(_viewModel?.InputText)
         && _viewModel.ScheduleDraft.Current.Issue == Helpers.ScheduleIssue.None;
-
-    public double SaveButtonOpacity => CanSaveDraft ? 1.0 : 0.38;
 
     public double InputFontSize => _viewModel?.TextSize ?? SettingsService.DefaultTextSize;
 
@@ -159,10 +160,10 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         if (InlineComposerCard is null)
         {
             _ = FindName(nameof(InlineComposerCard));
-            if (InlineComposerTextBox is not null)
-                InlineComposerTextBox.TextCompositionEnded += ComposerCompositionEnded;
             Bindings.Update();
         }
+        if (InlineComposerTextBox is not null)
+            _composition.Attach(InlineComposerTextBox, SynchronizeCommittedInput);
     }
 
     public void OpenComposer(bool focus = true)
@@ -172,9 +173,11 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         if (!_isComposerOpen)
         {
             _isComposerOpen = true;
+            RaisePropertyChanged(nameof(EmptyHintVisibility));
             RaisePropertyChanged(nameof(IsComposerOpen));
             RaisePropertyChanged(nameof(CollapsedButtonVisibility));
             RaisePropertyChanged(nameof(ExpandedCardVisibility));
+            if (focus) Helpers.WidgetEditorMotion.Reveal(InlineComposerCard);
         }
 
         if (focus && InlineComposerTextBox is not null)
@@ -205,6 +208,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 
     public void CloseComposer(bool clearDraft)
     {
+        _composition.Reset();
         if (clearDraft)
         {
             if (_viewModel is not null)
@@ -220,30 +224,25 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 
         if (_isComposerOpen)
         {
+            Helpers.WidgetEditorMotion.Reset(InlineComposerCard);
             _isComposerOpen = false;
             RaisePropertyChanged(nameof(IsComposerOpen));
             RaisePropertyChanged(nameof(CollapsedButtonVisibility));
             RaisePropertyChanged(nameof(ExpandedCardVisibility));
-            RaisePropertyChanged(nameof(CollapsedCardText));
+            RefreshEntryAction();
             RaisePropertyChanged(nameof(CanSaveDraft));
-            RaisePropertyChanged(nameof(SaveButtonOpacity));
         }
     }
 
-    private void ComposerCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
+    private void SynchronizeCommittedInput(TextBox sender)
     {
-        var model = _viewModel;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_isComposerOpen && _viewModel == model && !Helpers.ImeCompositionGuard.IsActivelyComposing(sender))
-                InputText = sender.Text;
-        });
+        if (_isComposerOpen && !_composition.Active && sender == InlineComposerTextBox)
+            InputText = sender.Text;
     }
 
     public void ReleaseVisualHandlers()
     {
-        if (InlineComposerTextBox is not null)
-            InlineComposerTextBox.TextCompositionEnded -= ComposerCompositionEnded;
+        _composition.Detach();
         ViewModel = null;
     }
 
@@ -271,17 +270,18 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
             case nameof(TodoWidgetViewModel.ScheduleDraft):
                 UpdateSchedule();
                 RaisePropertyChanged(nameof(CanSaveDraft));
-                RaisePropertyChanged(nameof(SaveButtonOpacity));
                 break;
             case nameof(TodoWidgetViewModel.InputText):
                 RaisePropertyChanged(nameof(InputText));
                 RaisePropertyChanged(nameof(CanSaveDraft));
-                RaisePropertyChanged(nameof(SaveButtonOpacity));
-                RaisePropertyChanged(nameof(CollapsedCardText));
+                if (!_isComposerOpen) RefreshEntryAction();
+                break;
+            case nameof(TodoWidgetViewModel.HasSearchQuery):
+                RaisePropertyChanged(nameof(EmptyHintVisibility));
                 break;
             case nameof(TodoWidgetViewModel.AddPlaceholderText):
                 RaisePropertyChanged(nameof(PlaceholderText));
-                RaisePropertyChanged(nameof(CollapsedCardText));
+                RefreshEntryAction();
                 break;
             case nameof(TodoWidgetViewModel.TextSize):
             case nameof(TodoWidgetViewModel.SecondaryTextSize):
@@ -295,6 +295,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 RaisePropertyChanged(nameof(ImportantActiveVisibility));
                 RaisePropertyChanged(nameof(ImportantInactiveVisibility));
                 RaisePropertyChanged(nameof(ImportantTooltipText));
+                if (!_isComposerOpen) RefreshEntryAction();
                 break;
             case nameof(TodoWidgetViewModel.DraftDueDate):
             case nameof(TodoWidgetViewModel.DraftHasDueTime):
@@ -303,6 +304,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 RaisePropertyChanged(nameof(DueDateTooltipText));
                 RaisePropertyChanged(nameof(DueDateChipText));
                 RaisePropertyChanged(nameof(DueDateChipVisibility));
+                if (!_isComposerOpen) RefreshEntryAction();
                 break;
             case nameof(TodoWidgetViewModel.DraftRecurrenceMode):
             case nameof(TodoWidgetViewModel.DraftRecurrenceText):
@@ -311,6 +313,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 RaisePropertyChanged(nameof(RecurrenceTooltipText));
                 RaisePropertyChanged(nameof(RecurrenceChipText));
                 RaisePropertyChanged(nameof(RecurrenceChipVisibility));
+                if (!_isComposerOpen) RefreshEntryAction();
                 break;
             case nameof(TodoWidgetViewModel.ExpandInputTooltipText):
                 RaisePropertyChanged(nameof(ExpandTooltipText));
@@ -345,7 +348,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
     private void InlineComposerTextBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         // Ignore IME composition confirmation/cancellation key events (VK_PROCESSKEY = 229 + 95ms post-end grace).
-        if (DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
+        if (_composition.Ignores(e))
         {
             return;
         }
@@ -367,11 +370,12 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 }
 
                 e.Handled = true;
-                if (!string.IsNullOrWhiteSpace(InlineComposerTextBox.Text))
+                if (!e.KeyStatus.WasKeyDown && !string.IsNullOrWhiteSpace(InlineComposerTextBox.Text))
                 {
+                    SynchronizeCommittedInput(InlineComposerTextBox);
                     if (_viewModel?.ScheduleDraft.Current.Issue != Helpers.ScheduleIssue.None &&
                         TodoSchedulePresenter.FocusChoice(TodoScheduleHost)) return;
-                    SubmitRequested?.Invoke(this, EventArgs.Empty);
+                    SubmitRequested?.Invoke(this, false);
                 }
 
                 return;
@@ -457,8 +461,14 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 
     private void ExpandToDetailButton_Click(object sender, RoutedEventArgs e)
     {
-        CloseComposer(clearDraft: false);
-        ExpandRequested?.Invoke(this, EventArgs.Empty);
+        if (TrySynchronizeForExpansion()) ExpandRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal bool TrySynchronizeForExpansion()
+    {
+        if (!_isComposerOpen || _composition.Active || InlineComposerTextBox is null) return false;
+        SynchronizeCommittedInput(InlineComposerTextBox);
+        return true;
     }
 
     private void InlineComposerCancelButton_Click(object sender, RoutedEventArgs e)
@@ -469,9 +479,10 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 
     private void InlineComposerSaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrWhiteSpace(InlineComposerTextBox.Text))
+        SynchronizeCommittedInput(InlineComposerTextBox);
+        if (!_composition.Active && CanSaveDraft)
         {
-            SubmitRequested?.Invoke(this, EventArgs.Empty);
+            SubmitRequested?.Invoke(this, true);
         }
     }
 
@@ -482,9 +493,8 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         RaisePropertyChanged(nameof(ExpandedCardVisibility));
         RaisePropertyChanged(nameof(InputText));
         RaisePropertyChanged(nameof(PlaceholderText));
-        RaisePropertyChanged(nameof(CollapsedCardText));
+        RefreshEntryAction();
         RaisePropertyChanged(nameof(CanSaveDraft));
-        RaisePropertyChanged(nameof(SaveButtonOpacity));
         RaisePropertyChanged(nameof(InputFontSize));
         RaisePropertyChanged(nameof(SecondaryFontSize));
         RaisePropertyChanged(nameof(ImportantGlyph));

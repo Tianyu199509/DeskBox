@@ -114,9 +114,12 @@ public sealed class WidgetVisualActivityContractTests
             StringComparison.Ordinal);
         Assert.True(
             softCleanupIndex >= 0 &&
-            softCleanupIndex < deepReclaimIndex &&
-            deepReclaimIndex < maintenanceIndex,
-            "Cache cleanup and finalization must run before long-hidden maintenance.");
+            softCleanupIndex < maintenanceIndex &&
+            maintenanceIndex < deepReclaimIndex,
+            "Release inactive resources before a GC cooldown can postpone collection.");
+        Assert.True(maintenanceIndex < coordinator.IndexOf("TimeSpan precheckCooldown", StringComparison.Ordinal));
+        Assert.Contains("state.CompletedStages |=", coordinator[maintenanceIndex..deepReclaimIndex]);
+        Assert.DoesNotContain("ReleaseLongHiddenInactiveContent()", coordinator[deepReclaimIndex..]);
         Assert.Contains(
             "GetCappedBackgroundRetryDelay",
             coordinator,
@@ -301,19 +304,15 @@ public sealed class WidgetVisualActivityContractTests
     }
 
     [Fact]
-    public void SettingsWindow_UnregistersNativeCallbacksBeforeDetachingItsTree()
+    public void SettingsWindow_DetachesSectionAndInputHandlersBeforeReleasingItsTree()
     {
         string window = Read("src/DeskBox/Views/SettingsWindow.xaml.cs");
-        string navigation = Read("src/DeskBox/Views/SettingsWindow.Navigation.cs");
         string app = Read("tests/DeskBox.AotSmoke/App.AotHarnessBootstrapSmoke.cs");
 
+        Assert.Contains("section.Loaded -= DeferredSettingsSection_Loaded;", window, StringComparison.Ordinal);
         Assert.Contains(
-            "ClearFeatureSettingsExpanderCallbacks();",
+            "SettingsRoot.RemoveHandler(UIElement.PointerPressedEvent, _settingsRootPointerPressedHandler);",
             window,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "UnregisterPropertyChangedCallback",
-            navigation,
             StringComparison.Ordinal);
         Assert.Contains(
             "_settingsSearchResults = Array.Empty<SettingsSearchResult>();",

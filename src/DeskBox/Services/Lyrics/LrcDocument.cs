@@ -125,6 +125,11 @@ public sealed class LrcDocument
         return result;
     }
 
+    internal bool IsInterlude(int index, TimeSpan position) =>
+        index >= 0 && index + 1 < Lines.Count &&
+        Lines[index + 1].Timestamp - Lines[index].Timestamp >= TimeSpan.FromSeconds(12) &&
+        position.TotalMilliseconds >= Lines[index].Timestamp.TotalMilliseconds + TotalOffsetMs + 7000;
+
     /// <summary>
     /// Computes the delay until the next lyric line becomes active at <paramref name="playbackRate"/>,
     /// clamped to <c>[40ms, 30s]</c>. Returns <see langword="null"/> when already on the final line.
@@ -148,6 +153,9 @@ public sealed class LrcDocument
             : 1.0;
 
         TimeSpan nextTriggerPlaybackPos = Lines[nextIndex].Timestamp + TimeSpan.FromMilliseconds(TotalOffsetMs);
+        if (activeIndex >= 0 && Lines[nextIndex].Timestamp - Lines[activeIndex].Timestamp >= TimeSpan.FromSeconds(12) &&
+            !IsInterlude(activeIndex, playbackPosition))
+            nextTriggerPlaybackPos = Lines[activeIndex].Timestamp + TimeSpan.FromMilliseconds(TotalOffsetMs + 7000d);
         double remainingMs = (nextTriggerPlaybackPos - playbackPosition).TotalMilliseconds / effectiveRate;
         if (!double.IsFinite(remainingMs) || remainingMs <= MinTimerDelay.TotalMilliseconds)
         {

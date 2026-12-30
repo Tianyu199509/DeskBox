@@ -617,6 +617,22 @@ public sealed partial class DesktopOrganizationPreviewCard : UserControl, IDispo
         };
         iconHost.Children.Add(image);
         iconHost.Children.Add(fallback);
+        if (item.SourceScope == DesktopOrganizationSourceScope.Public)
+        {
+            iconHost.Children.Add(new Border
+            {
+                Background = ResolveThemeBrush("AccentFillColorDefaultBrush"),
+                CornerRadius = new CornerRadius(4), Padding = new Thickness(3, 0, 3, 0),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Child = new TextBlock
+                {
+                    Text = T("DesktopOrganization.Public.Badge"), FontSize = 10,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Foreground = ResolveThemeBrush("TextOnAccentFillColorPrimaryBrush")
+                }
+            });
+        }
 
         string displayName = FileService.GetDisplayName(
             item.SourcePath,

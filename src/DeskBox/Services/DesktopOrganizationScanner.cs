@@ -109,7 +109,11 @@ public sealed class DesktopOrganizationScanner
                 }
                 // Manual scanning can opt into public items. Auto organization
                 // continues to pass the public root to CreateSnapshot and excludes it.
-                sourceItems.Add(CreateSnapshot(path, string.Empty, includeSlowItems, cancellationToken) with { SourceScope = scope });
+                var item = CreateSnapshot(path, string.Empty, includeSlowItems, cancellationToken) with { SourceScope = scope };
+                if (scope == DesktopOrganizationSourceScope.Public && item.SourceIdentity is null &&
+                    (item.IsEligible || item.CanOptIn))
+                    item = item with { ExclusionReason = DesktopOrganizationExclusionReason.Unavailable };
+                sourceItems.Add(item);
             }
             if (!includeSlowItems) ApplyQuickBatchLimit(sourceItems);
             items.AddRange(sourceItems);
@@ -259,8 +263,18 @@ public sealed class DesktopOrganizationScanner
             classification.CategoryId,
             classification.SubtypeId,
             reason,
-            isDirectory);
+            isDirectory)
+        {
+            SourceIdentity = reason is DesktopOrganizationExclusionReason.None or
+                DesktopOrganizationExclusionReason.Folder or DesktopOrganizationExclusionReason.SlowItem
+                ? ReadIdentity(fullPath) : null
+        };
     }
+
+    internal static DesktopOrganizationSourceIdentity? ReadIdentity(string path) =>
+        FileService.TryCaptureSourceIdentity(path) is { FileId: { } id } source
+            ? new(source.VolumeSerialNumber, id.High, id.Low, source.CreationTimeUtc)
+            : null;
 
     private static long InspectDirectoryTreeSafe(
         string rootDirectoryPath,

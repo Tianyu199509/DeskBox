@@ -549,6 +549,10 @@ internal static partial class PathOriginClassifier
         return snapshot;
     }
 
+    // The hover cache may predate a confirmation or path replacement.
+    internal static SourceOriginSnapshot ClassifyRecycleSources(string[] paths) =>
+        ClassifySourcesUncached(paths, null, null, null);
+
     private static SourceOriginSnapshot ClassifySourcesUncached(
         string[] rawPaths,
         Func<char, DriveType>? driveTypeProbe,
@@ -596,7 +600,9 @@ internal static partial class PathOriginClassifier
                 busProbe,
                 appExecProbe,
                 skipCacheAndCloudChecks: true);
-            if (itemProtection == InboundSourceProtectionKind.SystemOrSharedProtected)
+            if (itemProtection == InboundSourceProtectionKind.SystemOrSharedProtected ||
+                (driveTypeProbe is null && busProbe is null &&
+                 Services.DragDrop.StoreVirtualizedPathPolicy.IsWriteBlockedDestination(substResolved)))
             {
                 protection = InboundSourceProtectionKind.SystemOrSharedProtected;
                 hasMoveProtectedRoot = true;

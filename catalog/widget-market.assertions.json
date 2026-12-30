@@ -1,39 +1,173 @@
 {
   "sys-pulse": {
     "steps": [
-      {"op": "click", "id": "cpu"},
-      {"op": "assert", "state": "chartStyle", "value": "meter"},
-      {"op": "click", "id": "cpu"},
-      {"op": "assert", "state": "chartStyle", "value": "wave"}
+      {"op":"click","id":"cpu"},
+      {"op":"assert","state":"chartStyle","value":"meter"},
+      {"op":"click","id":"btn_compare_processes"},
+      {"op":"assert","state":"compareProcesses","value":true},
+      {"op":"click","id":"cpu"},
+      {"op":"assert","state":"chartStyle","value":"wave"},
+      {"op":"click","id":"btn_network_history"},
+      {"op":"assert","id":"traffic_details","visible":true},
+      {"op":"dismiss"},
+      {"op":"assert","id":"cpu","visible":true}
     ]
   },
-  "hydration": {
+  "pomodoro": {
     "steps": [
-      {"op": "assert", "collection": "logs", "count": 10},
-      {"op": "click", "id": "vessel_water_card"},
-      {"op": "assert", "collection": "logs", "count": 11},
-      {"op": "assert", "collection": "logs", "index": 0, "field": "amountMl", "value": "250"},
-      {"op": "click", "id": "btn_undo_last_drink"},
-      {"op": "assert", "collection": "logs", "count": 10}
+      {"op":"click","id":"btn_toggle_pomodoro"},
+      {"op":"assert","id":"btn_extend_timer","visible":true},
+      {"op":"click","id":"btn_extend_timer"},
+      {"op":"assert","id":"txt_pomodoro_countdown","containsText":"30:00"},
+      {"op":"advance_time","ms":5000},
+      {"op":"assert","id":"txt_pomodoro_countdown","containsText":"29:55"},
+      {"op":"click","id":"btn_toggle_pomodoro"},
+      {"op":"advance_time","ms":3000},
+      {"op":"assert","id":"txt_pomodoro_countdown","containsText":"29:55"}
+    ]
+  },
+  "countdown": {
+    "steps": [
+      {"op":"click","id":"btn_new_list_event"},
+      {"op":"click","id":"preset_birthday"},
+      {"op":"assert","state":"draftKind","value":"birthday"},
+      {"op":"assert","state":"draftRepeat","value":"yearly"},
+      {"op":"select","id":"seg_calendar_type","value":"lunar"},
+      {"op":"assert","state":"draftCalendar","value":"lunar"},
+      {"op":"dismiss"},
+      {"op":"assert","id":"btn_new_list_event","visible":true}
+    ]
+  },
+  "ai-pulse": {
+    "steps": [
+      {"op":"select","id":"provider_scope","value":"attention"},
+      {"op":"assert","state":"providerScope","value":"attention"},
+      {"op":"click","id":"btn_usage_history"},
+      {"op":"select","id":"trend_toggle","value":"cost"},
+      {"op":"assert","state":"trendMetric","value":"cost"},
+      {"op":"assert","id":"chart_usage","visible":true},
+      {"op":"dismiss"},
+      {"op":"assert","id":"provider_scope","visible":true}
+    ]
+  },
+  "world-clock": {
+    "steps": [
+      {"op":"click","id":"btn_open_meeting_planner"},
+      {"op":"select","id":"meeting_duration_picker","value":"90"},
+      {"op":"assert","state":"meetingMinutes","value":"90"},
+      {"op":"click","id":"btn_jump_golden_window"},
+      {"op":"assert","id":"btn_copy_meeting_times","visible":true},
+      {"op":"dismiss"},
+      {"op":"assert","id":"btn_open_meeting_planner","visible":true}
+    ]
+  },
+  "dev-toolbox": {
+    "steps": [
+      {"op":"click","id":"btn_tab_json"},
+      {"op":"assert","state":"activeTab","value":"json"},
+      {"op":"click","id":"btn_workspace_primary"},
+      {"op":"assert","state":"draft","value":"{\"name\":\"DeskBox\",\"version\":\"2.0\",\"ready\":true}"},
+      {"op":"click","id":"btn_workspace_primary"},
+      {"op":"assert","state":"draft","value":"{\n  \"name\": \"DeskBox\",\n  \"version\": \"2.0\",\n  \"ready\": true\n}"},
+      {"op":"click","id":"btn_undo_step"},
+      {"op":"assert","state":"draft","value":"{\"name\":\"DeskBox\",\"version\":\"2.0\",\"ready\":true}"}
     ]
   },
   "focus-dial": {
     "steps": [
-      {"op": "click", "id": "btn_preset_15m"},
-      {"op": "assert", "state": "durationMin", "value": "15"}
+      {"op":"click","id":"btn_preset_15m"},
+      {"op":"assert","state":"durationMin","value":15},
+      {"op":"click","id":"scene_night_card"},
+      {"op":"click","id":"btn_toggle_session"},
+      {"op":"assert","state":"isRunning","value":true},
+      {"op":"advance_time","ms":3000},
+      {"op":"assert","state":"remainingSec","value":897},
+      {"op":"click","id":"btn_toggle_session"},
+      {"op":"assert","state":"isRunning","value":false}
     ]
   },
   "snippet-grid": {
     "steps": [
-      {"op": "click", "id": "btn_group_dev"},
-      {"op": "assert", "state": "group", "value": "dev"}
+      {"op":"click","id":"btn_group_dev"},
+      {"op":"assert","state":"group","value":"dev"},
+      {"op":"click","id":"btn_search"},
+      {"op":"input","id":"inp_search","value":"git"},
+      {"op":"assert","state":"query","value":"git"},
+      {"op":"click","id":"btn_search"},
+      {"op":"assert","state":"searching","value":false}
+    ]
+  },
+  "weather-desk": {
+    "steps": [
+      {"op":"click","id":"btn_switch_forecast"},
+      {"op":"assert","state":"forecastMode","value":"rain"},
+      {"op":"click","id":"btn_expand_forecast"},
+      {"op":"assert","state":"showWeek","value":true},
+      {"op":"click","id":"btn_expand_forecast"},
+      {"op":"assert","state":"showWeek","value":false}
+    ]
+  },
+  "todo-agenda": {
+    "steps": [
+      {"op":"click","id":"btn_filter_p1"},
+      {"op":"assert","state":"filter","value":"p1"},
+      {"op":"input","id":"inp_task_draft","value":"Design review"},
+      {"op":"click","id":"btn_add_task"},
+      {"op":"assert","state":"draftTitle","value":""},
+      {"op":"click","id":"btn_filter_all"},
+      {"op":"assert","state":"filter","value":"all"}
+    ]
+  },
+  "hydration": {
+    "steps": [
+      {"op":"assert","state":"todayMl","value":1250},
+      {"op":"click","id":"vessel_water_card"},
+      {"op":"assert","state":"todayMl","value":1500},
+      {"op":"assert","collection":"logs","index":0,"field":"amountMl","value":"250"},
+      {"op":"click","id":"btn_undo_last_drink"},
+      {"op":"assert","state":"todayMl","value":1250},
+      {"op":"select","id":"main","value":"stats"},
+      {"op":"assert","id":"chart_weekly_trend","visible":true}
+    ]
+  },
+  "ai-inbox": {
+    "steps": [
+      {"op":"click","id":"btn_mode_todos"},
+      {"op":"assert","state":"mode","value":"todos"},
+      {"op":"input","id":"composer_draft_input","value":"Design review"},
+      {"op":"assert","state":"draft","value":"Design review"},
+      {"op":"click","id":"btn_open_history"},
+      {"op":"assert","id":"btn_back_workspace","visible":true},
+      {"op":"click","id":"btn_back_workspace"},
+      {"op":"assert","state":"draft","value":"Design review"}
+    ]
+  },
+  "news-rss": {
+    "steps": [
+      {"op":"click","id":"btn_toggle_search"},
+      {"op":"input","id":"inp_search_query","value":"Windows"},
+      {"op":"assert","state":"searchQuery","value":"Windows"},
+      {"op":"click","id":"btn_clear_search"},
+      {"op":"assert","state":"searchQuery","value":""},
+      {"op":"click","id":"btn_save_lead"},
+      {"op":"assert","collection":"savedArticles","count":1},
+      {"op":"click","id":"btn_view_saved"},
+      {"op":"assert","state":"view","value":"saved"}
     ]
   },
   "agent-hud": {
     "steps": [
-      {"op": "click", "id": "btnDemoStep"},
-      {"op": "assert", "state": "demoStage", "value": "1"},
-      {"op": "assert", "collection": "events", "count": 1}
+      {"op":"click","id":"btnDemoStep"},
+      {"op":"assert","computed":"normalizedProgress","value":"25"},
+      {"op":"assert","computed":"busy","value":true},
+      {"op":"assert","state":"progress","value":"0"},
+      {"op":"assert","collection":"events","count":0},
+      {"op":"click","id":"btndemonext"},
+      {"op":"assert","computed":"normalizedProgress","value":"60"},
+      {"op":"click","id":"btndemoexit"},
+      {"op":"assert","computed":"demo","value":false},
+      {"op":"assert","state":"progress","value":"0"},
+      {"op":"assert","collection":"events","count":0}
     ]
   }
 }

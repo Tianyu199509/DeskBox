@@ -100,7 +100,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         Func<bool>? isQuickCaptureEnabled = null,
         Action<Action>? uiDispatch = null,
         Func<string, CancellationToken, Task<SearchResponse>>? searchInline = null,
-        Func<SearchResultItem, Task>? openResult = null,
+        Func<SearchResultItem, Task<bool>>? openResult = null,
         Func<IReadOnlyList<SearchResultItem>, CancellationToken, Task>? loadResultIcons = null)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
@@ -115,8 +115,8 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         _openSettings = openSettings;
         _copyText = copyText;
         _setPrivacyMaskPreference = setPrivacyMaskPreference;
-        _isTodoEnabled = isTodoEnabled ?? (() => FeatureWidgetSettings.IsEnabled(_settings.Settings, WidgetKind.Todo));
-        _isQuickCaptureEnabled = isQuickCaptureEnabled ?? (() => FeatureWidgetSettings.IsEnabled(_settings.Settings, WidgetKind.QuickCapture));
+        _isTodoEnabled = isTodoEnabled;
+        _isQuickCaptureEnabled = isQuickCaptureEnabled;
         _uiDispatch = uiDispatch;
         _searchInline = searchInline;
         _openResult = openResult;
@@ -125,6 +125,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         if (_historyService is not null)
         {
             _historyService.HistoryChanged += OnExternalStateChanged;
+            _historyService.ResultPins.Changed += OnResultPinsChanged;
             _historyService.Session.Changed += OnCalculatorSessionChanged;
         }
 
@@ -175,6 +176,8 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
     internal Helpers.TodoScheduleDraft ScheduleDraft { get; private set; } = new();
     internal TodoSettingsSlice TodoPreferences => _settings.Settings.Todo;
     private bool _suppressNaturalTodo;
+    private string? _quickCreatePrefix;
+    internal bool CanSearchLiteral => _quickCreatePrefix is not null;
 
     public string QueryText
     {
@@ -193,9 +196,12 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
                 if (next.Length == 0) _suppressNaturalTodo = false;
                 TryAutoLatchPrefix();
                 if (_activeQuickMode != SearchQuickMode.None)
+                {
                     OnPropertyChanged(nameof(ActiveQuickMode));
+                    OnPropertyChanged(nameof(QuickModeHintText));
+                }
             }
-            if (_activeQuickMode == SearchQuickMode.Todo)
+            else if (_activeQuickMode == SearchQuickMode.Todo)
                 ScheduleDraft.Update(_queryText, DateTimeOffset.Now, TodoPreferences);
 
             EvaluateCalculator();
@@ -224,6 +230,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
                 ScheduleDraft = new();
                 _suppressNaturalTodo = _queryText.Length != 0;
             }
+            _quickCreatePrefix = null;
             _activeQuickMode = value;
             if (value == SearchQuickMode.Todo)
                 ScheduleDraft.Update(_queryText, DateTimeOffset.Now, TodoPreferences);
@@ -261,6 +268,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
     public bool ShowHistory => _settings.Settings.Search.SearchDesktopShowHistory;
 
     public bool ShowRecentOpened => _settings.Settings.Search.SearchDesktopShowRecentOpened;
+    internal SearchResultMetrics ResultMetrics => SearchResultMetrics.For(_settings.Settings.Search.SearchResultDensity);
 
     public bool IsPrivacyMaskEnabled => _settings.Settings.Search.SearchDesktopPrivacyMask;
 
@@ -336,8 +344,25 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         return true;
     }
 
+    internal bool IsQuickCreating => ActiveQuickMode is SearchQuickMode.Todo or SearchQuickMode.Note;
+
+    internal bool CanBeginQuickMode(SearchQuickMode mode) => mode switch
+    {
+        SearchQuickMode.Todo => SearchQuickCreate.IsEnabled(_settings.Settings, WidgetKind.Todo) &&
+            (_isTodoEnabled?.Invoke() ?? true),
+        SearchQuickMode.Note => SearchQuickCreate.IsEnabled(_settings.Settings, WidgetKind.QuickCapture) &&
+            (_isQuickCaptureEnabled?.Invoke() ?? true),
+        _ => true
+    };
+
+    internal bool CanSaveDraft => IsQuickCreating && CanBeginQuickMode(ActiveQuickMode) &&
+        SearchQuickCreate.CanSave(ActiveQuickMode == SearchQuickMode.Todo ? WidgetKind.Todo : WidgetKind.QuickCapture,
+            QueryText, ScheduleDraft);
+
     public bool ToggleQuickMode(SearchQuickMode mode)
     {
+        if (!CanBeginQuickMode(mode)) return false;
+
         if (mode == SearchQuickMode.None)
         {
             ActiveQuickMode = SearchQuickMode.None;
@@ -353,10 +378,30 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         ActiveQuickMode = SearchQuickMode.None;
     }
 
+    internal bool SearchLiteral()
+    {
+        if (_disposed || SearchQuickCreate.LiteralQuery(_quickCreatePrefix, _queryText) is not { } query)
+            return false;
+
+        // Replace the draft before dropping the latch. Otherwise the inline
+        // provider (or calculator) momentarily sees just the unescaped body.
+        _queryText = query;
+        ActiveQuickMode = SearchQuickMode.None;
+        OnPropertyChanged(nameof(QueryText));
+        OnPropertyChanged(nameof(HasQueryText));
+        if (!UsesInlineResults && _openSearchPopupWithQuery is not null)
+        {
+            OpenFullPopup();
+            return false;
+        }
+        return true;
+    }
+
     public void ClearQueryAndMode()
     {
-        ActiveQuickMode = SearchQuickMode.None;
         QueryText = string.Empty;
+        ActiveQuickMode = SearchQuickMode.None;
+        _suppressNaturalTodo = false;
     }
 
     public bool HandleEmptyBackspace()
@@ -396,14 +441,14 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         }
         else
         {
-            _settings.Settings.Search.SearchDesktopPrivacyMask = desired;
+            _settings.EditSearchSettings(search => search.SearchDesktopPrivacyMask = desired);
             _settings.SaveDebounced();
         }
 
         RefreshState();
     }
 
-    public async Task SubmitAsync()
+    public async Task SubmitAsync(bool openAfterSave = false)
     {
         string raw = _queryText;
         string trimmed = raw.Trim();
@@ -427,15 +472,27 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             return;
         }
 
-        if (_activeQuickMode == SearchQuickMode.Todo)
+        if (IsQuickCreating)
         {
-            await ExecuteQuickTodoAsync(trimmed);
-            return;
-        }
-
-        if (_activeQuickMode == SearchQuickMode.Note)
-        {
-            await ExecuteQuickNoteAsync(trimmed);
+            if (!CanSaveDraft) return;
+            bool todo = ActiveQuickMode == SearchQuickMode.Todo;
+            if (todo && SaveScheduledTodo is { } save)
+            {
+                var plan = ScheduleDraft.Current;
+                ClearQueryAndMode();
+                await save(plan, openAfterSave);
+            }
+            else if (_executeSearchAction is not null)
+            {
+                string command = SearchQuickCreate.Command(todo ? WidgetKind.Todo : WidgetKind.QuickCapture,
+                    trimmed, openAfterSave);
+                ClearQueryAndMode();
+                await _executeSearchAction(command);
+            }
+            else
+            {
+                OpenFullPopup();
+            }
             return;
         }
 
@@ -455,19 +512,6 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
 
         if (!string.IsNullOrEmpty(trimmed))
         {
-            ParsedSearchQuery parsed = SearchQuerySyntaxParser.Parse(trimmed);
-            if (parsed.IsQuickTodoIntent && !string.IsNullOrWhiteSpace(parsed.QuickTodoText))
-            {
-                await ExecuteQuickTodoAsync(parsed.QuickTodoText.Trim());
-                return;
-            }
-
-            if (parsed.IsQuickNoteIntent && !string.IsNullOrWhiteSpace(parsed.QuickNoteText))
-            {
-                await ExecuteQuickNoteAsync(parsed.QuickNoteText.Trim());
-                return;
-            }
-
             ClearQueryAndMode();
             _openSearchPopupWithQuery?.Invoke(trimmed);
             return;
@@ -495,37 +539,29 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
 
     public void OpenFullPopup()
     {
-        string trimmed = _queryText.Trim();
-        if (!string.IsNullOrEmpty(trimmed))
+        // Word prefixes keep numeric todo drafts out of the calculator on handoff.
+        string prefix = ActiveQuickMode switch
         {
-            string queryToOpen = _activeQuickMode switch
-            {
-                SearchQuickMode.Todo => $"+ {trimmed}",
-                SearchQuickMode.Note => $"; {trimmed}",
-                SearchQuickMode.Command => $"> {trimmed}",
-                _ => trimmed
-            };
-            ClearQueryAndMode();
-            _openSearchPopupWithQuery?.Invoke(queryToOpen);
-            return;
-        }
-
-        string modePrefix = _activeQuickMode switch
-        {
-            SearchQuickMode.Todo => "+ ",
-            SearchQuickMode.Note => "; ",
+            SearchQuickMode.Todo => "todo ",
+            SearchQuickMode.Note => "note ",
             SearchQuickMode.Command => "> ",
             _ => string.Empty
         };
-
-        if (!string.IsNullOrEmpty(modePrefix))
+        string query = prefix + (IsQuickCreating ? QueryText : QueryText.Trim());
+        if (_quickCreatePrefix is { } original)
         {
-            ClearQueryAndMode();
-            _openSearchPopupWithQuery?.Invoke(modePrefix);
+            string candidate = original + QueryText;
+            if (SearchQuerySyntaxParser.SplitQuickCreateInput(candidate, out var body).HasValue && body == QueryText)
+                query = candidate;
+        }
+        if (query.Length == 0)
+        {
+            _openSearchPopup?.Invoke();
             return;
         }
 
-        _openSearchPopup?.Invoke();
+        ClearQueryAndMode();
+        _openSearchPopupWithQuery?.Invoke(query);
     }
 
     public void TogglePinQuery(string? query)
@@ -577,6 +613,15 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         RefreshState();
     }
 
+    internal Task RemoveRecentQueryAsync(string query) =>
+        _disposed || _historyService is null ? Task.CompletedTask :
+        ObserveRecentChangeAsync(_historyService.RemoveRecentQueryAsync(query));
+
+    internal Task ClearRecentQueriesAsync() =>
+        _disposed || _historyService is null ? Task.CompletedTask :
+        ObserveRecentChangeAsync(_historyService.ClearRecentHistoryAsync());
+
+
     public Task OpenRecentItemAsync(SearchRecommendationItem? item)
     {
         if (item is null || _openRecommendation is null)
@@ -585,6 +630,21 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         }
 
         return _openRecommendation(item);
+    }
+
+    internal Task RemoveRecentOpenedAsync(SearchRecommendationItem item) =>
+        _disposed || _historyService is null ? Task.CompletedTask :
+        ObserveRecentChangeAsync(_historyService.RemoveRecentResultAsync(item));
+
+    internal Task ClearRecentOpenedAsync() =>
+        _disposed || _historyService is null ? Task.CompletedTask :
+        ObserveRecentChangeAsync(_historyService.ClearRecentResultsAsync());
+
+    private async Task ObserveRecentChangeAsync(Task<SearchHistoryService.RecentChange> change)
+    {
+        if (await change == SearchHistoryService.RecentChange.WriteFailed && !_disposed)
+            FeedbackRequested?.Invoke(this, new WidgetFeedbackRequestedEventArgs(
+                new WidgetFeedbackRequest(_localization.T("Content.WriteFailed"), WidgetFeedbackSeverity.Error)));
     }
 
     public void OpenSearchSettings()
@@ -599,6 +659,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        if (!CanBeginQuickMode(ActiveQuickMode)) ClearQuickMode();
         RebuildSnapshots();
         CapsuleRevision++;
         OnPropertyChanged(nameof(ShowHistory));
@@ -652,99 +713,31 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         if (_historyService is not null)
         {
             _historyService.HistoryChanged -= OnExternalStateChanged;
+            _historyService.ResultPins.Changed -= OnResultPinsChanged;
             _historyService.Session.Changed -= OnCalculatorSessionChanged;
         }
 
         _settings.SettingsChanged -= OnExternalStateChanged;
     }
 
-    private async Task ExecuteQuickTodoAsync(string todoText)
-    {
-        if (string.IsNullOrWhiteSpace(todoText))
-        {
-            ClearQueryAndMode();
-            _openSearchPopupWithQuery?.Invoke("+ ");
-            return;
-        }
-
-        if (SaveScheduledTodo is { } save && (_isTodoEnabled?.Invoke() ?? true))
-        {
-            ScheduleDraft.Update(todoText, DateTimeOffset.Now, TodoPreferences);
-            var plan = ScheduleDraft.Current;
-            if (!plan.CanSave) return;
-            ClearQueryAndMode();
-            await save(plan, false);
-            return;
-        }
-
-        if (_executeSearchAction is not null && (_isTodoEnabled?.Invoke() ?? true))
-        {
-            ClearQueryAndMode();
-            await _executeSearchAction($"quick-todo:{todoText}");
-            return;
-        }
-
-        ClearQueryAndMode();
-        _openSearchPopupWithQuery?.Invoke($"+ {todoText}");
-    }
-
-    private async Task ExecuteQuickNoteAsync(string noteText)
-    {
-        if (string.IsNullOrWhiteSpace(noteText))
-        {
-            ClearQueryAndMode();
-            _openSearchPopupWithQuery?.Invoke("; ");
-            return;
-        }
-
-        if (_executeSearchAction is not null && (_isQuickCaptureEnabled?.Invoke() ?? true))
-        {
-            ClearQueryAndMode();
-            await _executeSearchAction($"quick-note:{noteText}");
-            return;
-        }
-
-        ClearQueryAndMode();
-        _openSearchPopupWithQuery?.Invoke($"; {noteText}");
-    }
-
     private void TryAutoLatchPrefix()
     {
-        if (_queryText.StartsWith("+ ", StringComparison.Ordinal))
-        {
-            _activeQuickMode = SearchQuickMode.Todo;
-            _queryText = _queryText[2..];
-        }
-        else if (_queryText.StartsWith("; ", StringComparison.Ordinal))
-        {
-            _activeQuickMode = SearchQuickMode.Note;
-            _queryText = _queryText[2..];
-        }
-        else if (_queryText.StartsWith("> ", StringComparison.Ordinal))
+        if (_queryText.StartsWith("> ", StringComparison.Ordinal))
         {
             _activeQuickMode = SearchQuickMode.Command;
             _queryText = _queryText[2..];
+            return;
         }
-        else if (_settings.Settings.Search.SearchQuickCreateTodoEnabled && (_isTodoEnabled?.Invoke() ?? true))
-        {
-            if (SearchQuerySyntaxParser.SplitQuickCreateInput(_queryText, out var rest) == WidgetKind.Todo)
-            {
-                _activeQuickMode = SearchQuickMode.Todo;
-                _queryText = rest;
-            }
-            else if (!_suppressNaturalTodo && TodoPreferences.TodoRecognizeTime &&
-                Helpers.TodoNaturalDateParser.HasRequest(_queryText) &&
-                !SearchQuerySyntaxParser.Parse(_queryText).HasScopeFilter)
-            {
-                var draft = new Helpers.TodoScheduleDraft();
-                draft.Update(_queryText, DateTimeOffset.Now, TodoPreferences);
-                if (draft.Current.ShouldLatch)
-                {
-                    _activeQuickMode = SearchQuickMode.Todo;
-                    ScheduleDraft = draft;
-                }
-            }
-        }
+
+        if (SearchQuickCreate.Begin(_queryText, _settings.Settings, _suppressNaturalTodo) is not { } entry)
+            return;
+
+        var mode = entry.Kind == WidgetKind.Todo ? SearchQuickMode.Todo : SearchQuickMode.Note;
+        if (!CanBeginQuickMode(mode)) return;
+        _activeQuickMode = mode;
+        _quickCreatePrefix = entry.Prefix;
+        _queryText = entry.Body;
+        ScheduleDraft = entry.Schedule;
     }
 
     private void OnCalculatorSessionChanged()

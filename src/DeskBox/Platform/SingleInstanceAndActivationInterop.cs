@@ -660,7 +660,8 @@ internal static partial class SingleInstanceAndActivationInterop
         string title,
         string message,
         bool yesNo = true,
-        bool isRtl = false)
+        bool isRtl = false,
+        bool defaultNo = false)
     {
         uint flags = yesNo
             ? MessageBoxYesNo | MessageBoxIconQuestion | MessageBoxSetForeground | MessageBoxTopMost
@@ -670,6 +671,7 @@ internal static partial class SingleInstanceAndActivationInterop
             flags |= MessageBoxRight | MessageBoxRtlReading;
         }
 
+        if (yesNo && defaultNo) flags |= 0x00000100; // MB_DEFBUTTON2
         int result = MessageBoxW(IntPtr.Zero, message, title, flags);
         return !yesNo || result == DialogResultYes;
     }

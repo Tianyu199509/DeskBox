@@ -381,6 +381,7 @@ public partial class App
 
     private void CompleteStartupTracking()
     {
+        _lifecycleRecoveryWatcher?.FinishStartup();
         if (!IsShuttingDown) LogStartupCheckpoint("ready");
     }
 

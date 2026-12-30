@@ -37,10 +37,8 @@ internal sealed partial class SolidTintSystemBackdrop : SystemBackdrop, IDisposa
     [ThreadStatic]
     private static Windows.UI.Composition.Compositor? t_compositor;
 
+    private readonly WindowTintTarget _connection = new();
     private Windows.UI.Color _tintColor;
-    private ICompositionSupportsSystemBackdrop? _target;
-    private Windows.UI.Composition.CompositionColorBrush? _brush;
-    private IntPtr _hwnd;
     private bool _isDisposed;
 
     internal SolidTintSystemBackdrop(Windows.UI.Color tintColor)
@@ -48,15 +46,12 @@ internal sealed partial class SolidTintSystemBackdrop : SystemBackdrop, IDisposa
         _tintColor = tintColor;
     }
 
-    internal bool HasConnectedBrush
+    internal bool HasConnectedBrush => _connection.HasBrush;
+
+    internal void VerifyConnectedBrush()
     {
-        get
-        {
-            if (_isDisposed || _target is null || _brush is null) return false;
-            try { return _target.SystemBackdrop is not null; }
-            catch (NotImplementedException) { return true; }
-            catch (Exception) { return false; }
-        }
+        if (!_isDisposed && !_connection.HasBrush)
+            _connection.Apply(_tintColor);
     }
 
     internal Windows.UI.Color TintColor
@@ -65,16 +60,7 @@ internal sealed partial class SolidTintSystemBackdrop : SystemBackdrop, IDisposa
         set
         {
             _tintColor = value;
-            if (_brush is not null && !_isDisposed)
-            {
-                try
-                {
-                    _brush.Color = value;
-                }
-                catch
-                {
-                }
-            }
+            if (!_isDisposed) _connection.Apply(value);
         }
     }
 
@@ -96,103 +82,116 @@ internal sealed partial class SolidTintSystemBackdrop : SystemBackdrop, IDisposa
         XamlRoot xamlRoot)
     {
         base.OnTargetConnected(connectedTarget, xamlRoot);
-        if (_isDisposed)
-        {
-            return;
-        }
-
-        DetachBrushAndWindowState(connectedTarget);
-        _target = connectedTarget;
-
-        Windows.UI.Composition.Compositor? compositor = TryEnsureThreadCompositor();
-        if (compositor is null)
-        {
-            return;
-        }
-        _brush = compositor.CreateColorBrush(_tintColor);
-        connectedTarget.SystemBackdrop = _brush;
-
+        if (_isDisposed) return;
+        IntPtr hwnd = IntPtr.Zero;
         try
         {
             if (xamlRoot?.ContentIslandEnvironment is { } islandEnvironment)
-            {
-                _hwnd = Win32Interop.GetWindowFromWindowId(islandEnvironment.AppWindowId);
-                if (_hwnd != IntPtr.Zero)
-                {
-                    Win32Helper.EnableTransparentWindowHost(_hwnd);
-                }
-            }
+                hwnd = Win32Interop.GetWindowFromWindowId(islandEnvironment.AppWindowId);
         }
         catch (Exception ex)
         {
-            App.LogVerbose($"[SolidTintBackdrop] Window frame alpha setup failed: {ex.Message}");
+            App.LogVerbose($"[SolidTintBackdrop] Window lookup failed: {ex.Message}");
         }
+        _connection.Connect(connectedTarget, hwnd, _tintColor);
     }
 
-    protected override void OnTargetDisconnected(
-        ICompositionSupportsSystemBackdrop disconnectedTarget)
+    protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
     {
-        try
-        {
-            base.OnTargetDisconnected(disconnectedTarget);
-        }
-        finally
-        {
-            DetachBrushAndWindowState(disconnectedTarget);
-            if (ReferenceEquals(_target, disconnectedTarget))
-            {
-                _target = null;
-            }
-        }
+        try { base.OnTargetDisconnected(disconnectedTarget); }
+        finally { _connection.Disconnect(disconnectedTarget); }
     }
 
     public void Dispose()
     {
-        if (_isDisposed)
-        {
-            return;
-        }
-
+        if (_isDisposed) return;
         _isDisposed = true;
-        DetachBrushAndWindowState(_target);
-        _target = null;
+        _connection.Dispose();
     }
 
-    private void DetachBrushAndWindowState(ICompositionSupportsSystemBackdrop? target)
+    // Connection callbacks are not ordered pairs. Replacing A with B can
+    // deliver Connect(B) before Disconnect(A). The old callback must never
+    // dispose B's color brush or turn off alpha for B's HWND.
+    internal sealed class WindowTintTarget : IDisposable
     {
-        if (target is not null)
+        private readonly object _hostOwner = new();
+        private ICompositionSupportsSystemBackdrop? _target;
+        private Windows.UI.Composition.CompositionColorBrush? _brush;
+        private IntPtr _hwnd;
+
+        internal bool HasBrush => _target is { } target && _brush is { } brush &&
+            BackdropCallback.HasBrush(target, brush);
+
+        internal void Connect(ICompositionSupportsSystemBackdrop target, IntPtr hwnd, Windows.UI.Color tint)
         {
+            if (!ReferenceEquals(target, _target) || _hwnd != hwnd)
+            {
+                Release(hwnd);
+                _target = target;
+                _hwnd = hwnd;
+            }
+            if (_hwnd != IntPtr.Zero) Win32Helper.EnableTransparentWindowHost(_hwnd, _hostOwner);
+            Apply(tint);
+        }
+
+        internal void Apply(Windows.UI.Color tint)
+        {
+            if (_target is not { } target) return;
+            if (_hwnd != IntPtr.Zero && Win32Helper.IsTransparentWindowHostActive(_hwnd) &&
+                !Win32Helper.IsTransparentWindowHostActive(_hwnd, _hostOwner)) return;
             try
             {
-                if (_brush is null || ReferenceEquals(target.SystemBackdrop, _brush))
+                if (_brush is null)
                 {
-                    target.SystemBackdrop = null;
+                    _brush = TryEnsureThreadCompositor()?.CreateColorBrush(tint);
+                    if (_brush is null) return;
+                    target.SystemBackdrop = _brush;
+                }
+                else
+                {
+                    _brush.Color = tint;
+                    if (!BackdropCallback.HasBrush(target, _brush)) target.SystemBackdrop = _brush;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                // A closed compositor is never a usable factory for retries.
+                // Other windows keep their live brush until their own rebind.
+                if (ex.HResult is unchecked((int)0x80000013) or unchecked((int)0x80010108))
+                    t_compositor = null;
+                if (ReferenceEquals(_target, target)) ReleaseBrush(target);
+                App.LogVerbose($"[SolidTintBackdrop] Brush unavailable HR=0x{ex.HResult:X8}");
             }
         }
 
-        if (_brush is not null)
+        internal void Disconnect(ICompositionSupportsSystemBackdrop target)
         {
+            if (ReferenceEquals(_target, target)) Release(IntPtr.Zero);
+        }
+
+        public void Dispose() => Release(IntPtr.Zero);
+
+        private void Release(IntPtr nextHwnd)
+        {
+            var previous = _target;
+            _target = null;
+            if (previous is not null) ReleaseBrush(previous);
+            if (_hwnd != IntPtr.Zero && _hwnd != nextHwnd)
+                Win32Helper.DisableTransparentWindowHost(_hwnd, _hostOwner);
+            _hwnd = IntPtr.Zero;
+        }
+
+        private void ReleaseBrush(ICompositionSupportsSystemBackdrop target)
+        {
+            var owned = _brush;
+            _brush = null;
+            if (owned is null) return;
             try
             {
-                _brush.Dispose();
+                if (ReferenceEquals(target.SystemBackdrop, owned)) target.SystemBackdrop = null;
             }
-            catch
-            {
-            }
-            finally
-            {
-                _brush = null;
-            }
-        }
-
-        if (_hwnd != IntPtr.Zero)
-        {
-            Win32Helper.DisableTransparentWindowHost(_hwnd);
-            _hwnd = IntPtr.Zero;
+            catch { }
+            try { owned.Dispose(); } catch { }
         }
     }
 

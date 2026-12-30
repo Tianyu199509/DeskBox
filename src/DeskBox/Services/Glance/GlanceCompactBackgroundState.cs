@@ -4,7 +4,13 @@ internal readonly record struct GlanceCompactBackgroundRequest(
     int Token,
     string Path,
     int DecodePixelWidth,
-    bool IsInitialImmediateLoad);
+    bool IsInitialImmediateLoad,
+    long LastWriteTicks = 0)
+{
+    internal bool Matches(string path, int width, long lastWriteTicks) =>
+        DecodePixelWidth == width && LastWriteTicks == lastWriteTicks &&
+        string.Equals(path, Path, StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>
 /// Double-buffered state machine for the Glance compact (capsule) full-bleed
@@ -20,19 +26,17 @@ internal readonly record struct GlanceCompactBackgroundRequest(
 internal sealed class GlanceCompactBackgroundState
 {
     private int _token;
-    private object? _activeImage;
-    private string? _activePath;
-    private int _activeDecodeWidth;
+    private GlanceCompactBackgroundRequest? _active;
+    private GlanceCompactBackgroundRequest? _pending;
+    private GlanceCompactBackgroundRequest? _failed;
     private object? _pendingImage;
-    private string? _pendingPath;
-    private int _pendingDecodeWidth;
 
-    public object? ActiveImage => _activeImage;
-    public string? ActivePath => _activePath;
-    public int ActiveDecodeWidth => _activeDecodeWidth;
+    public object? ActiveImage { get; private set; }
+    public string? ActivePath => _active?.Path;
+    public int ActiveDecodeWidth => _active?.DecodePixelWidth ?? 0;
     public bool HasPending => _pendingImage is not null;
 
-    public GlanceCompactBackgroundRequest? BeginRequest(string? path, int decodePixelWidth)
+    public GlanceCompactBackgroundRequest? BeginRequest(string? path, int decodePixelWidth, long lastWriteTicks = 0)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -40,24 +44,22 @@ internal sealed class GlanceCompactBackgroundState
             return null;
         }
 
-        if (_activeImage is not null &&
-            IsSamePath(_activePath, path) &&
-            _activeDecodeWidth == decodePixelWidth)
+        // Clock ticks cannot keep retrying the same broken bytes. A new
+        // file revision, size or visible lifetime permits another decode.
+        if (_failed?.Matches(path, decodePixelWidth, lastWriteTicks) == true)
         {
             CancelPending();
             return null;
         }
-
-        if (_pendingImage is not null &&
-            IsSamePath(_pendingPath, path) &&
-            _pendingDecodeWidth == decodePixelWidth)
+        _failed = null;
+        if (_active?.Matches(path, decodePixelWidth, lastWriteTicks) == true)
         {
+            CancelPending();
             return null;
         }
-
-        int token = ++_token;
-        bool isInitial = _activeImage is null;
-        return new GlanceCompactBackgroundRequest(token, path, decodePixelWidth, isInitial);
+        if (_pending?.Matches(path, decodePixelWidth, lastWriteTicks) == true) return null;
+        CancelPending();
+        return new(++_token, path, decodePixelWidth, ActiveImage is null, lastWriteTicks);
     }
 
     public void AttachStartedLoad(GlanceCompactBackgroundRequest request, object image)
@@ -69,18 +71,13 @@ internal sealed class GlanceCompactBackgroundState
 
         if (request.IsInitialImmediateLoad)
         {
-            _activeImage = image;
-            _activePath = request.Path;
-            _activeDecodeWidth = request.DecodePixelWidth;
-            _pendingImage = null;
-            _pendingPath = null;
-            _pendingDecodeWidth = 0;
+            ActiveImage = image;
+            _active = request;
             return;
         }
 
         _pendingImage = image;
-        _pendingPath = request.Path;
-        _pendingDecodeWidth = request.DecodePixelWidth;
+        _pending = request;
     }
 
     public bool TryCompletePending(int token)
@@ -90,53 +87,43 @@ internal sealed class GlanceCompactBackgroundState
             return false;
         }
 
-        _activeImage = _pendingImage;
-        _activePath = _pendingPath;
-        _activeDecodeWidth = _pendingDecodeWidth;
+        ActiveImage = _pendingImage;
+        _active = _pending;
         _pendingImage = null;
-        _pendingPath = null;
-        _pendingDecodeWidth = 0;
+        _pending = null;
         return true;
     }
 
-    public void OnFailed(int token)
+    public bool OnFailed(int token)
     {
-        if (token != _token)
+        if (_pending?.Token == token)
         {
-            return;
+            _failed = _pending;
+            CancelPending();
+            return false;
         }
 
-        _pendingImage = null;
-        _pendingPath = null;
-        _pendingDecodeWidth = 0;
+        if (_active is not { IsInitialImmediateLoad: true } first || first.Token != token) return false;
+        _failed = first;
+        ActiveImage = null;
+        _active = null;
+        return true;
     }
 
     public void Clear()
     {
         _token++;
-        _activeImage = null;
-        _activePath = null;
-        _activeDecodeWidth = 0;
+        ActiveImage = null;
+        _active = _pending = _failed = null;
         _pendingImage = null;
-        _pendingPath = null;
-        _pendingDecodeWidth = 0;
     }
 
     private void CancelPending()
     {
-        if (_pendingImage is null && _pendingPath is null)
-        {
-            return;
-        }
+        if (_pending is null) return;
 
         _token++;
         _pendingImage = null;
-        _pendingPath = null;
-        _pendingDecodeWidth = 0;
+        _pending = null;
     }
-
-    private static bool IsSamePath(string? left, string? right) =>
-        left is not null &&
-        right is not null &&
-        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 }

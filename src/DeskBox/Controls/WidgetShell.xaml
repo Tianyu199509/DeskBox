@@ -224,6 +224,12 @@
                                     Glyph="&#xE713;" />
                             </Button>
                             <Button
+                                x:Name="TemporaryPinButton"
+                                Style="{StaticResource WidgetTitleActionButtonStyle}"
+                                Visibility="Collapsed">
+                                <FontIcon x:Name="TemporaryPinIcon" FontSize="12" Glyph="&#xE718;" />
+                            </Button>
+                            <Button
                                 x:Name="MoreButton"
                                 Click="MoreButton_Click"
                                 Style="{StaticResource WidgetTitleActionButtonStyle}">

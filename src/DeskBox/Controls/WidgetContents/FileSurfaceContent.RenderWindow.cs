@@ -9,6 +9,7 @@ public sealed partial class FileSurfaceContent
 {
     private ScrollViewer? _gridRenderWindowScrollViewer;
     private ScrollViewer? _listRenderWindowScrollViewer;
+    private bool _coverageQueued;
     private int _lastLayoutGrowRenderedCount = -1;
     private double _lastLayoutGrowExtentHeight = -1;
 
@@ -19,6 +20,11 @@ public sealed partial class FileSurfaceContent
     /// </summary>
     private void RegisterRenderWindowScrollTracking()
     {
+        ViewModel.PublishLargeProjection = TryPublishLargeProjection;
+        ViewModel.BeginRenderWindowReorder = BeginRenderWindowReorder;
+        ViewModel.SelectedRowsForSort = GetRowsForExplicitSort;
+        ItemsGrid.ContainerContentChanging += OnViewportContainerChanging;
+        ItemsList.ContainerContentChanging += OnViewportContainerChanging;
         ItemsGrid.Loaded += ItemsView_LoadedForRenderWindow;
         ItemsList.Loaded += ItemsView_LoadedForRenderWindow;
         ItemsGrid.SizeChanged += ItemsView_SizeChangedForRenderWindow;
@@ -66,6 +72,14 @@ public sealed partial class FileSurfaceContent
     /// </summary>
     internal void UnregisterRenderWindowTracking()
     {
+        if (ViewModel.PublishLargeProjection == TryPublishLargeProjection)
+            ViewModel.PublishLargeProjection = null;
+        if (ViewModel.BeginRenderWindowReorder == BeginRenderWindowReorder)
+            ViewModel.BeginRenderWindowReorder = null;
+        if (ViewModel.SelectedRowsForSort == GetRowsForExplicitSort)
+            ViewModel.SelectedRowsForSort = null;
+        ItemsGrid.ContainerContentChanging -= OnViewportContainerChanging;
+        ItemsList.ContainerContentChanging -= OnViewportContainerChanging;
         ItemsGrid.Loaded -= ItemsView_LoadedForRenderWindow;
         ItemsList.Loaded -= ItemsView_LoadedForRenderWindow;
         ItemsGrid.LayoutUpdated -= ItemsView_LayoutUpdatedForRenderWindow;
@@ -93,21 +107,17 @@ public sealed partial class FileSurfaceContent
 
     internal void QueueRenderWindowViewportCoverage()
     {
-        if (_isDisposed)
-        {
-            return;
-        }
+        if (_isDisposed || _coverageQueued) return;
+        _coverageQueued = true;
 
         // Scattered item changes coalesce once per dispatcher pass; a batched
         // import defers all of them to its single end-of-batch reconcile, so
         // this check runs once after the batch settles.
-        _ = DispatcherQueue.TryEnqueue(() =>
+        if (!DispatcherQueue.TryEnqueue(() =>
         {
-            if (!_isDisposed)
-            {
-                EnsureRenderWindowCoversViewport(GetMainItemsView());
-            }
-        });
+            _coverageQueued = false;
+            if (!_isDisposed) EnsureRenderWindowCoversViewport(GetMainItemsView());
+        })) _coverageQueued = false;
     }
 
     private void ItemsView_SizeChangedForRenderWindow(
@@ -154,9 +164,10 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        UpdateIconViewport(itemsView);
         if (ReferenceEquals(itemsView, ItemsGrid))
         {
-            ViewModel.EnsureRenderWindowCoversViewport(
+            ViewModel.SetViewportMinimum(
                 WidgetViewModel.ComputeViewportRenderMinimum(
                     viewportWidth,
                     viewportHeight,
@@ -170,7 +181,7 @@ public sealed partial class FileSurfaceContent
             // first realized container and fall back to a conservative small
             // row height (over-rendering beats stranding items).
             double rowHeight = EstimateListRowHeight(itemsView);
-            ViewModel.EnsureRenderWindowCoversViewport(
+            ViewModel.SetViewportMinimum(
                 WidgetViewModel.ComputeViewportRenderMinimum(
                     viewportWidth,
                     viewportHeight,
@@ -257,6 +268,75 @@ public sealed partial class FileSurfaceContent
         }
     }
 
+    private bool _iconRangeQueued;
+    private bool _popoverRangeQueued;
+
+    private void OnViewportContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (!args.InRecycleQueue && !_isDisposed)
+            QueueIconViewport(ReferenceEquals(sender, _stackPopoverItemsView));
+    }
+
+    // ViewChanged can precede realization. Read once after layout, including
+    // programmatic ScrollIntoView, automation and recycled stack containers.
+    private void QueueIconViewport(bool popover)
+    {
+        if (_isDisposed || (popover ? _popoverRangeQueued : _iconRangeQueued)) return;
+        if (popover) _popoverRangeQueued = true;
+        else _iconRangeQueued = true;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            if (popover) _popoverRangeQueued = false;
+            else _iconRangeQueued = false;
+            if (_isDisposed) return;
+            var view = popover ? _stackPopoverItemsView : GetMainItemsView();
+            if (view is not null && view.IsLoaded) UpdateIconViewport(view);
+        }))
+        {
+            if (popover) _popoverRangeQueued = false;
+            else _iconRangeQueued = false;
+        }
+    }
+
+    private void UpdateIconViewport(ListViewBase view)
+    {
+        bool popup = ReferenceEquals(view, _stackPopoverItemsView);
+        if (_isDisposed || (!popup && !ReferenceEquals(view, GetMainItemsView()))) return;
+        int columns = Math.Max(1, (int)(view.ActualWidth / Math.Max(1, ViewModel.IconCellWidth)));
+        var (first, last) = VisibleItemRange(view, GetRenderWindowScrollViewer(view));
+        if (first < 0) return;
+        if (popup) ViewModel.SetPopoverIconViewport(first, last);
+        else ViewModel.SetIconViewport(first, last, ReferenceEquals(view, ItemsGrid) ? columns * 2 : 4);
+    }
+
+    // Native AOT can expose the items host as its base Panel. Work with
+    // realized containers and their viewport coordinates; no dependency on
+    // a particular projected ItemsWrapGrid/ItemsStackPanel runtime type.
+    private static (int First, int Last) VisibleItemRange(ListViewBase view, ScrollViewer? viewer)
+    {
+        int count = view.Items.Count;
+        if (count == 0) return (-1, -1);
+        double height = viewer?.ViewportHeight > 0 ? viewer.ViewportHeight : view.ActualHeight;
+        if (height <= 0) return (-1, -1);
+        int first = int.MaxValue, last = -1;
+        if (view.ItemsPanelRoot is { } panel)
+        {
+            foreach (UIElement child in panel.Children)
+            {
+                if (child is not FrameworkElement { IsLoaded: true, ActualHeight: > 0 } element) continue;
+                int index = view.IndexFromContainer(element);
+                if ((uint)index >= (uint)count) continue;
+                double top = element.TransformToVisual(view).TransformPoint(default).Y;
+                if (top >= height || top + element.ActualHeight <= 0) continue;
+                first = Math.Min(first, index);
+                last = Math.Max(last, index);
+            }
+        }
+        if (last >= first) return (first, last);
+        if (viewer is null) return (-1, -1);
+        return WidgetViewModel.EstimateIconViewport(count, viewer.VerticalOffset, height, viewer.ExtentHeight);
+    }
+
     private void ItemsView_ViewChangedForRenderWindow(
         object? sender,
         ScrollViewerViewChangedEventArgs e)
@@ -266,10 +346,19 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        App.NoteMemorySensitiveInput();
+        QueueIconViewport(popover: false);
         // The expanded-label overlay is positioned against the viewport;
         // scrolling invalidates that position, so collapse it rather than
         // chase the item.
         HideNameExpansion(isPopoverView: false);
+        if (_observeLayout && ReferenceEquals(scrollViewer, GetRenderWindowScrollViewer(GetMainItemsView())))
+        {
+            // A scroll animation can move all the hit regions every frame.
+            // Keep them out of the way until the stable viewport is known.
+            _scrollingGestureView = e.IsIntermediate;
+            if (!e.IsIntermediate || _currentCells.Count != 0) CheckNativeMouseLayout(null, null);
+        }
 
         // Grow while unrendered content remains and the user is within two
         // viewports of the rendered end, so scrolling never hits a wall.

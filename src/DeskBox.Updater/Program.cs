@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Microsoft.Win32;
+using DeskBox.UpdaterPlatform;
 
 [assembly: InternalsVisibleTo("DeskBox.Tests")]
 
@@ -22,6 +23,12 @@ internal static class Program
     internal const int VersionMismatchExitCode = 22;
     internal const int AccessDeniedExitCode = 23;
     internal const int FilesInUseExitCode = 24;
+    internal const int UnsafePathExitCode = 25;
+    internal const int HashInvalidExitCode = 26;
+    internal const int PublisherInvalidExitCode = 27;
+    internal const int OfferInvalidExitCode = 28;
+    internal const int DiskFullExitCode = 29;
+    internal const int StorageFailureExitCode = 30;
     private const int InstallerTimedOutExitCode = 1460;
     private const string UpdateInstallResultArgument = "--update-install-result";
     internal const string BlockedByPolicyOutcome = "blocked-by-policy";
@@ -65,6 +72,7 @@ internal static class Program
             return watchResult;
 
         UpdateOptions? options = null;
+        bool restartOnFailure = false;
         try
         {
             options = UpdateOptions.Parse(args);
@@ -80,15 +88,22 @@ internal static class Program
                 return RestartApp(options.AppPath, parentProcessId: options.ParentProcessId) ? 0 : 3;
             }
 
+            // A successful .ready acknowledges the whole preflight. The old
+            // app is still usable on any failure before this point.
+            using var ticket = new InstallerTicket();
+            if (options.Handoff != null)
+            {
+                int rejected = ticket.Prepare(options);
+                if (rejected != 0) return rejected;
+            }
             if (options.Handoff is { } handoff && !ConfirmHandoff(handoff))
             {
                 Log("Update handoff abandoned before shutdown.");
                 return 2;
             }
 
-            // Wait for the parent to exit BEFORE touching the installer or
-            // deciding anything: restarting the app while the old instance
-            // still holds the single-instance mutex makes the new process a
+            restartOnFailure = true;
+            // Restarting while the old instance holds the mutex makes the new process a
             // bare secondary that drops this result argument and exits,
             // leaving the desktop without an app until the next manual start.
             WaitForParentExit(options.ParentProcessId);
@@ -99,15 +114,18 @@ internal static class Program
                 return FilesInUseExitCode;
             }
 
-            if (string.IsNullOrWhiteSpace(options.InstallerPath) || !File.Exists(options.InstallerPath))
+            if (options.Handoff == null)
             {
-                Log("Installer not found.");
-                RestartAfterIncompleteUpdate(options, "failed");
-                return 2;
+                int rejected = ticket.Prepare(options);
+                if (rejected != 0)
+                {
+                    RestartAfterIncompleteUpdate(options, GetIncompleteUpdateOutcome(rejected));
+                    return rejected;
+                }
             }
 
             int exitCode = RunInstaller(
-                options,
+                options, ticket,
                 out bool elevationRequired,
                 out bool installerLogWritten,
                 out bool validateAdminCodeSignatures,
@@ -133,7 +151,7 @@ internal static class Program
         catch (Exception ex)
         {
             Log($"Fatal: {ex}");
-            if (options is not null)
+            if (restartOnFailure && options is not null)
             {
                 RestartAfterIncompleteUpdate(options, "failed");
             }
@@ -180,8 +198,64 @@ internal static class Program
         }
     }
 
+    private sealed class InstallerTicket : IDisposable
+    {
+        internal string Installer { get; private set; } = string.Empty;
+        internal string Directory { get; private set; } = string.Empty;
+        internal FileStream? File;
+        internal InstallerLogReservation LogReservation { get; private set; } = null!;
+        private UpdatePathPolicy.DirectoryLease? _lease;
+
+        internal int Prepare(UpdateOptions options)
+        {
+            try
+            {
+                if (!TryGetInstallDirectory(options, out string target)) return InstallRegistrationMismatchExitCode;
+                Directory = target;
+                Installer = UpdatePathPolicy.Installer(UpdatePathPolicy.DefaultRoot, options.InstallerPath);
+                _lease = new UpdatePathPolicy.DirectoryLease(Path.GetDirectoryName(Installer)!);
+                if (!VerifyAndLockInstallerBeforeLaunch(Installer, options.ExpectedSha256,
+                    AuthenticodeTrustVerifier.VerifyFile, out _, out File, out int rejected, Log)) return rejected;
+                UpdatePathPolicy.ConfirmFile(Installer, File!);
+                if (!UpdateVersion.TryGetTarget(Installer, Directory, options.TargetVersion, out _))
+                    return OfferInvalidExitCode;
+                LogReservation = new InstallerLogReservation(Installer);
+                return 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Log($"Update preflight refused: {ex.Message}");
+                return StorageExitCode(ex);
+            }
+        }
+
+        internal int Recheck(UpdateOptions options)
+        {
+            try
+            {
+                if (!ManagedPath.Same(Installer, UpdatePathPolicy.Installer(UpdatePathPolicy.DefaultRoot, options.InstallerPath)))
+                    return UnsafePathExitCode;
+                LogReservation.Validate();
+                UpdatePathPolicy.ConfirmFile(Installer, File!);
+                return 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log($"Installer identity recheck failed: {ex.Message}");
+                return StorageExitCode(ex);
+            }
+        }
+
+        public void Dispose()
+        {
+            LogReservation?.Dispose();
+            File?.Dispose();
+            _lease?.Dispose();
+        }
+    }
+
     private static int RunInstaller(
-        UpdateOptions options,
+        UpdateOptions options, InstallerTicket ticket,
         out bool elevationRequired,
         out bool installerLogWritten,
         out bool validateAdminCodeSignatures,
@@ -191,32 +265,19 @@ internal static class Program
         installerLogWritten = false;
         validateAdminCodeSignatures = false;
         installerHasValidSignature = false;
-        if (!TryGetInstallDirectory(options, out string installDirectory))
-        {
-            Log("Current installation directory is missing or invalid; refusing to run a silent update without /DIR.");
-            return 4;
-        }
-
-        if (!VerifyAndLockInstallerBeforeLaunch(
-                options.InstallerPath,
-                options.ExpectedSha256,
-                DeskBox.UpdaterPlatform.AuthenticodeTrustVerifier.VerifyFile,
-                out DeskBox.UpdaterPlatform.AuthenticodeVerificationResult signatureVerification,
-                out FileStream? lockedInstallerStream))
-        {
-            return VersionMismatchExitCode;
-        }
+        string installDirectory = ticket.Directory;
+        int recheck = ticket.Recheck(options);
+        if (recheck != 0) return recheck;
 
         Process? process;
         Version targetVersion;
         DirectInstallScope installerScopeForCheck;
-        string? installerLogPath;
-        DateTime? previousLogWriteUtc;
-        using (lockedInstallerStream)
+        string installerLogPath = ticket.LogReservation.LogPath;
+        using (ticket)
         {
-            installerHasValidSignature = signatureVerification.HasAnyValidAuthenticodeSignature;
+            installerHasValidSignature = true;
             // Check the signed file while its handle still prevents replacement.
-            if (!UpdateVersion.TryGetTarget(options.InstallerPath, installDirectory, options.TargetVersion, out targetVersion))
+            if (!UpdateVersion.TryGetTarget(ticket.Installer, installDirectory, options.TargetVersion, out targetVersion))
             {
                 Log($"Rejected update: setup must match the offered version ({options.TargetVersion ?? "legacy"}) and be newer than DeskBox.exe.");
                 return VersionMismatchExitCode;
@@ -235,9 +296,9 @@ internal static class Program
 
             var startInfo = new ProcessStartInfo
             {
-                FileName = options.InstallerPath,
+                FileName = ticket.Installer,
                 UseShellExecute = true,
-                WorkingDirectory = Path.GetDirectoryName(options.InstallerPath) ?? Environment.CurrentDirectory
+                WorkingDirectory = Path.GetDirectoryName(ticket.Installer) ?? Environment.CurrentDirectory
             };
 
             // Inno Setup otherwise falls back to DefaultDirName during a silent
@@ -252,33 +313,18 @@ internal static class Program
                 startInfo.ArgumentList.Add(argument);
             }
 
-            // Inno's own log is the only place a failed silent setup explains
-            // itself; keep one per version under the updates root.
-            string? installerDirectory = Path.GetDirectoryName(options.InstallerPath);
-            string? updatesRoot = Path.GetDirectoryName(installerDirectory);
-            string? resolvedLogPath =
-                !string.IsNullOrWhiteSpace(updatesRoot) && !string.IsNullOrWhiteSpace(installerDirectory)
-                    ? Path.Combine(updatesRoot, $"installer-{Path.GetFileName(installerDirectory)}.log")
-                    : null;
-            DateTime? previousLogWrite =
-                resolvedLogPath is not null && File.Exists(resolvedLogPath)
-                    ? File.GetLastWriteTimeUtc(resolvedLogPath)
-                    : null;
-            if (resolvedLogPath is not null)
-            {
-                startInfo.ArgumentList.Add($"/LOG={resolvedLogPath}");
-            }
-
+            startInfo.ArgumentList.Add($"/LOG={installerLogPath}");
             installerScopeForCheck = installScope2;
-            installerLogPath = resolvedLogPath;
-            previousLogWriteUtc = previousLogWrite;
 
             Log(
-                $"Starting installer: {options.InstallerPath}; " +
+                $"Starting installer: {ticket.Installer}; " +
                 $"version: {targetVersion}; silent: {options.Silent}; target directory: {installDirectory}; scope: {installScope2}; " +
                 $"language: {(installerLanguage.Length == 0 ? "<installer default>" : installerLanguage)}");
             try
             {
+                recheck = ticket.Recheck(options);
+                if (recheck != 0) return recheck;
+                ticket.LogReservation.Dispose();
                 process = Process.Start(startInfo);
             }
             catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -328,11 +374,7 @@ internal static class Program
                 return InstallerTimedOutExitCode;
             }
 
-            installerLogWritten =
-                installerLogPath is not null &&
-                File.Exists(installerLogPath) &&
-                (previousLogWriteUtc is null ||
-                 File.GetLastWriteTimeUtc(installerLogPath) > previousLogWriteUtc.Value);
+            installerLogWritten = InstallerLogReservation.HasOutput(installerLogPath);
             Log(
                 $"Installer exited with code {process.ExitCode} " +
                 $"(elevationRequired={elevationRequired}, logWritten={installerLogWritten}, " +
@@ -612,12 +654,22 @@ internal static class Program
         };
     }
 
+    internal static int StorageExitCode(Exception ex) => UpdatePathPolicy.StorageFailure(ex) switch
+    {
+        "access-denied" => AccessDeniedExitCode,
+        "files-in-use" => FilesInUseExitCode,
+        "disk-full" => DiskFullExitCode,
+        "unsafe-path" => UnsafePathExitCode,
+        _ => StorageFailureExitCode
+    };
+
     // Inno uses exit code 5 for cancel. Translate Win32 launch errors before
     // they reach the setup exit-code classifier.
     internal static int GetLaunchFailureExitCode(int nativeError) => nativeError switch
     {
         5 or 740 => AccessDeniedExitCode,
         32 or 33 => FilesInUseExitCode,
+        39 or 112 or 1295 => DiskFullExitCode,
         _ => 3
     };
 
@@ -660,6 +712,12 @@ internal static class Program
             VersionMismatchExitCode or 12 => "verification-failed",
             AccessDeniedExitCode => "access-denied",
             FilesInUseExitCode => "files-in-use",
+            UnsafePathExitCode => "unsafe-path",
+            HashInvalidExitCode => "hash-invalid",
+            PublisherInvalidExitCode => "publisher-invalid",
+            OfferInvalidExitCode => "version-invalid",
+            DiskFullExitCode => "disk-full",
+            StorageFailureExitCode => "storage-failed",
             _ => "failed"
         };
     }
@@ -846,31 +904,24 @@ internal static class Program
         }
     }
 
-    internal static bool VerifyInstallerIntegrityBeforeLaunch(string installerPath, string expectedSha256) =>
-        VerifyInstallerIntegrityBeforeLaunch(
-            installerPath,
-            expectedSha256,
-            static path => DeskBox.UpdaterPlatform.AuthenticodeTrustVerifier.VerifyFile(path),
-            out _);
-
+    // Verification probes use the same file lock and validation core as the
+    // updater, with their own log sink. They never append to the user's log.
     internal static bool VerifyInstallerIntegrityBeforeLaunch(
         string installerPath,
         string expectedSha256,
-        Func<string, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult> signatureVerifier) =>
-        VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedSha256, signatureVerifier, out _);
-
-    private static bool VerifyInstallerIntegrityBeforeLaunch(
-        string installerPath,
-        string expectedSha256,
-        Func<string, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult> signatureVerifier,
-        out DeskBox.UpdaterPlatform.AuthenticodeVerificationResult verificationResult)
+        Action<string> writeLog,
+        Func<string, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult>? signatureVerifier = null)
     {
         bool ok = VerifyAndLockInstallerBeforeLaunch(
             installerPath,
             expectedSha256,
-            (path, _) => signatureVerifier(path),
-            out verificationResult,
-            out FileStream? lockedStream);
+            signatureVerifier is null
+                ? AuthenticodeTrustVerifier.VerifyFile
+                : (path, _) => signatureVerifier(path),
+            out _,
+            out FileStream? lockedStream,
+            out _,
+            writeLog);
         lockedStream?.Dispose();
         return ok;
     }
@@ -880,8 +931,20 @@ internal static class Program
         string expectedSha256,
         Func<string, Microsoft.Win32.SafeHandles.SafeFileHandle?, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult> signatureVerifier,
         out DeskBox.UpdaterPlatform.AuthenticodeVerificationResult verificationResult,
-        out FileStream? lockedInstallerStream)
+        out FileStream? lockedInstallerStream,
+        Action<string> writeLog) =>
+        VerifyAndLockInstallerBeforeLaunch(installerPath, expectedSha256, signatureVerifier,
+            out verificationResult, out lockedInstallerStream, out _, writeLog);
+
+    private static bool VerifyAndLockInstallerBeforeLaunch(
+        string installerPath,
+        string expectedSha256,
+        Func<string, Microsoft.Win32.SafeHandles.SafeFileHandle?, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult> signatureVerifier,
+        out DeskBox.UpdaterPlatform.AuthenticodeVerificationResult verificationResult,
+        out FileStream? lockedInstallerStream, out int failure,
+        Action<string> writeLog)
     {
+        failure = HashInvalidExitCode;
         verificationResult = default;
         lockedInstallerStream = null;
         FileStream? stream = null;
@@ -889,22 +952,18 @@ internal static class Program
         {
             if (string.IsNullOrWhiteSpace(expectedSha256))
             {
-                Log("Refusing to launch installer without an expected SHA-256 digest.");
+                writeLog("Refusing to launch installer without an expected SHA-256 digest.");
                 return false;
             }
 
             string fullPath = Path.GetFullPath(installerPath);
             if (!File.Exists(fullPath))
             {
-                Log($"Refusing to launch missing installer '{fullPath}'.");
+                writeLog($"Refusing to launch missing installer '{fullPath}'.");
                 return false;
             }
 
-            if (HasReparsePointInHierarchy(fullPath))
-            {
-                Log($"Refusing to launch installer along a reparse-point path '{fullPath}'.");
-                return false;
-            }
+            ManagedPath.CheckTree(fullPath);
 
             string normalizedExpected = expectedSha256.Trim();
             if (normalizedExpected.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
@@ -922,15 +981,16 @@ internal static class Program
             string actualSha256 = Convert.ToHexString(SHA256.HashData(stream));
             if (!string.Equals(actualSha256, normalizedExpected, StringComparison.OrdinalIgnoreCase))
             {
-                Log($"Installer SHA-256 mismatch before launch (expected={normalizedExpected}, actual={actualSha256}).");
+                writeLog($"Installer SHA-256 mismatch before launch (expected={normalizedExpected}, actual={actualSha256}).");
                 stream.Dispose();
                 return false;
             }
 
+            failure = PublisherInvalidExitCode;
             verificationResult = signatureVerifier(fullPath, stream.SafeFileHandle);
             if (!verificationResult.IsTrustedOfficialRelease)
             {
-                Log(
+                writeLog(
                     $"Refusing to launch installer failing official Authenticode verification: " +
                     $"status=0x{verificationResult.WinTrustStatus:X8}, " +
                     $"hasValidSig={verificationResult.HasAnyValidAuthenticodeSignature}, " +
@@ -941,61 +1001,17 @@ internal static class Program
                 return false;
             }
 
+            failure = 0;
             lockedInstallerStream = stream;
             stream = null;
             return true;
         }
         catch (Exception ex)
         {
+            failure = StorageExitCode(ex);
             stream?.Dispose();
-            Log($"Installer integrity verification failed: {ex.Message}");
+            writeLog($"Installer integrity verification failed: {ex.Message}");
             return false;
-        }
-    }
-
-    internal static bool HasReparsePointInHierarchy(string fullTargetPath)
-    {
-        try
-        {
-            if ((File.GetAttributes(fullTargetPath) & FileAttributes.ReparsePoint) != 0)
-            {
-                return true;
-            }
-
-            string? root = Path.GetPathRoot(fullTargetPath);
-            string? normalizedRoot = string.IsNullOrWhiteSpace(root)
-                ? null
-                : Path.TrimEndingDirectorySeparator(root);
-            string? current = Path.GetDirectoryName(fullTargetPath);
-            while (!string.IsNullOrWhiteSpace(current))
-            {
-                string trimmedCurrent = Path.TrimEndingDirectorySeparator(current);
-                if (normalizedRoot is not null &&
-                    string.Equals(trimmedCurrent, normalizedRoot, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                if (Directory.Exists(current) &&
-                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                {
-                    return true;
-                }
-
-                string? parent = Path.GetDirectoryName(current);
-                if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = parent;
-            }
-
-            return false;
-        }
-        catch
-        {
-            return true;
         }
     }
 

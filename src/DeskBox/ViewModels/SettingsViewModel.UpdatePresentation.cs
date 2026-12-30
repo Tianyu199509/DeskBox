@@ -17,7 +17,7 @@ public partial class SettingsViewModel
     public Visibility UpdateSummaryVisibility => UpdateNotesManifest is null ? Visibility.Collapsed : Visibility.Visible;
     public Visibility UpdateHistoryButtonVisibility => UpdateNotesManifest is null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility UpdatePrimaryActionVisibility =>
-        IsDownloadingUpdate || IsCheckingForUpdates ? Visibility.Collapsed : Visibility.Visible;
+        IsExternalUpdateDelivery || IsDownloadingUpdate || IsCheckingForUpdates ? Visibility.Collapsed : Visibility.Visible;
 
     public bool UpdateProgressIsIndeterminate => IsDownloadingUpdate && _updateTotalBytes is not > 0;
     public string UpdateRouteText => (CurrentDownloadHost ?? DownloadRoutes.FirstOrDefault()?.Host) switch

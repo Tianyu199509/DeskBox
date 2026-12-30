@@ -47,6 +47,24 @@ public sealed class SearchApplicationCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task ExplicitLiteralSearchFindsTheParametrizedShortcutInsteadOfCreatingANote()
+    {
+        string target = Path.Combine(_root.FullName, "browser.exe");
+        File.WriteAllText(target, string.Empty);
+        foreach (var name in new[] { "Edge", ";edge", ";edge beta" })
+        {
+            var result = ShortcutNativeBackend.WriteShortcut(Path.Combine(_root.FullName, name + ".lnk"),
+                new ShortcutInfo(target, "--profile=" + name, string.Empty, _root.FullName, string.Empty, 0));
+            Assert.True(result.Success, result.Detail);
+        }
+        using var engine = CreateEngine(new SearchApplicationCatalog([_root.FullName], [], () => []));
+        var matches = (await engine.SearchAsync("\";edge\"")).RankedItems;
+        Assert.Equal(";edge.lnk", matches[0].Title);
+        Assert.DoesNotContain(matches, item => item.Kind == SearchResultKind.Action || item.IsFallback);
+        Assert.Empty((await engine.SearchAsync("\";non-existent\"")).RankedItems);
+    }
+
+    [Fact]
     public async Task PackagedResult_HasNativeIdentityLaunchTargetAndHistoryWithoutFakeFile()
     {
         using var engine = CreateEngine(new SearchApplicationCatalog([], [],
@@ -96,6 +114,37 @@ public sealed class SearchApplicationCatalogTests : IDisposable
         Assert.Equal(launch, vm.SelectedItem!.LaunchTarget);
         Assert.True(await vm.EnsureQueryResultsAsync("uninstall"));
         Assert.Equal(uninstall, vm.SelectedItem!.LaunchTarget);
+    }
+
+    [Fact]
+    public async Task SharedFileShortcutsFollowTheEditorFromRecommendationsToPublishedResults()
+    {
+        Shortcut(_root.FullName, "Cloud");
+        var settings = CreateSettings();
+        using var engine = CreateEngine(new SearchApplicationCatalog([], [_root.FullName], () => []), settings);
+        var history = new SearchHistoryService(Path.Combine(_root.FullName, "history.json"));
+        using var meta = new FileMetaService();
+        using var vm = CreatePopup(engine, settings, history, meta);
+        string? input = "";
+        vm.ReadCommandInput = () => input;
+        await vm.LoadRecommendationsAsync();
+        var app = Assert.Single(vm.RecommendedEntries).AppItem!;
+        Assert.True(vm.CanUseItem(app));
+        Assert.False(vm.CanUseResult(app));
+
+        input = null; // The window is hidden or composition is in progress.
+        Assert.False(vm.CanUseItem(app));
+        input = "cloud"; // The editor has advanced ahead of the debounced query.
+        Assert.False(vm.CanUseItem(app));
+        Assert.False(vm.CanUseRecommendation(app));
+        Assert.True(await vm.EnsureQueryResultsAsync(input));
+        Assert.True(vm.CanUseItem(vm.SelectedItem!));
+        Assert.False(vm.CanUseRecommendation(app));
+        input = "";
+        Assert.False(vm.CanUseItem(vm.SelectedItem!));
+        Assert.False(vm.CanUseRecommendation(app));
+        await vm.EnsureQueryResultsAsync(input);
+        Assert.True(vm.CanUseItem(Assert.Single(vm.RecommendedEntries).AppItem!));
     }
 
     [Fact]

@@ -13,14 +13,29 @@ internal readonly record struct FileThumbnailStamp(
     bool IsCloudUnhydrated)
 {
     public bool IsValid => FileSize >= 0 && LastWriteTimeUtcTicks > 0;
+
+    // Size and mtime alone can survive an editor's atomic replacement.
+    // A warm directory entry has no object identity. It can paint a type
+    // preview immediately but must leave final validation to the worker.
+    internal ulong VersionTag { get; init; }
+
+    internal static FileThumbnailStamp ForHandler(FileArtworkVersion source)
+    {
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes(source.CacheKey), hash);
+        return new(source.Length, source.WriteTicks, source.IsCloudUnhydrated)
+        {
+            VersionTag = BinaryPrimitives.ReadUInt64LittleEndian(hash) >> 1
+        };
+    }
 }
 
 /// <summary>
 /// Bounded, NativeAOT-safe persistent negative cache for local non-media files
 /// whose registered Shell thumbnail handler deterministically reported no
-/// embedded thumbnail. Keyed by 128-bit normalized-path digest and validated
-/// against <see cref="FileThumbnailStamp"/> (size, UTC write time, and cloud
-/// placeholder hydration bit) so file edits or OneDrive hydration automatically
+/// embedded thumbnail. Keyed by a 128-bit digest of the provider and path and validated
+/// against <see cref="FileThumbnailStamp"/> (object version, size, UTC write time,
+/// and placeholder hydration bit) so file edits or OneDrive hydration automatically
 /// invalidate stale entries without opening file streams.
 /// </summary>
 internal sealed class ShellNoThumbnailLedger
@@ -28,7 +43,7 @@ internal sealed class ShellNoThumbnailLedger
     public const int MaxEntries = 4096;
 
     private const uint FileMagic = 0x4E54_4C31; // "NTL1"
-    private const uint FileVersion = 2;
+    private const uint FileVersion = 3;
     private const int HeaderByteLength = 16;
     private const int RecordByteLength = 40;
     private const ulong FlagCloudUnhydrated = 1UL << 0;
@@ -43,12 +58,14 @@ internal sealed class ShellNoThumbnailLedger
         public LinkedListNode<LedgerEntry>? Node { get; set; }
     }
 
-    public static ShellNoThumbnailLedger Current { get; } = new(customFilePath: null);
+    public static ShellNoThumbnailLedger Current { get; } = new(customFilePath: null,
+        cachedProvider: ShellThumbnailProxy.GetCachedProviderIdentity);
 
     private readonly object _gate = new();
     private readonly object _flushIoLock = new();
     private readonly string? _customFilePath;
     private readonly Func<string, (bool Exists, FileThumbnailStamp Stamp)>? _stampProbe;
+    private readonly Func<string, string?>? _cachedProvider;
     private readonly Dictionary<PathDigest, LedgerEntry> _entries = new();
     private readonly LinkedList<LedgerEntry> _lru = new();
 
@@ -56,15 +73,19 @@ internal sealed class ShellNoThumbnailLedger
     private bool _dirty;
     private ulong _mutationGeneration;
     private int _flushScheduled;
+    private long _revision;
+    internal long Revision => Volatile.Read(ref _revision);
 
     internal ShellNoThumbnailLedger(
         string? customFilePath,
-        Func<string, (bool Exists, FileThumbnailStamp Stamp)>? stampProbe = null)
+        Func<string, (bool Exists, FileThumbnailStamp Stamp)>? stampProbe = null,
+        Func<string, string?>? cachedProvider = null)
     {
         _customFilePath = string.IsNullOrWhiteSpace(customFilePath)
             ? null
             : Path.GetFullPath(customFilePath.Trim());
         _stampProbe = stampProbe;
+        _cachedProvider = cachedProvider;
     }
 
     internal int EntryCount
@@ -166,12 +187,12 @@ internal sealed class ShellNoThumbnailLedger
         }
     }
 
-    internal void RecordNoThumbnail(string? path, FileThumbnailStamp? knownStamp = null)
+    internal bool RecordNoThumbnail(string? path, FileThumbnailStamp? knownStamp = null, long? expectedRevision = null)
     {
         string normalizedPath = NormalizeLedgerPath(path);
         if (!ShouldTrackPath(normalizedPath))
         {
-            return;
+            return false;
         }
 
         FileThumbnailStamp stamp;
@@ -181,12 +202,13 @@ internal sealed class ShellNoThumbnailLedger
         }
         else if (!TryCaptureStamp(normalizedPath, out stamp) || !stamp.IsValid)
         {
-            return;
+            return false;
         }
 
         PathDigest digest = ComputePathDigest(normalizedPath);
         lock (_gate)
         {
+            if (expectedRevision.HasValue && expectedRevision.Value != _revision) return false;
             EnsureLoadedLocked();
             if (_entries.TryGetValue(digest, out LedgerEntry? existing))
             {
@@ -198,16 +220,17 @@ internal sealed class ShellNoThumbnailLedger
                     MarkDirtyAndScheduleFlushLocked();
                 }
 
-                return;
+                return true;
             }
 
             PutEntryAtFrontLocked(digest, stamp);
             TrimToCapacityLocked();
             MarkDirtyAndScheduleFlushLocked();
+            return true;
         }
     }
 
-    internal void Invalidate(string? path)
+    internal void Invalidate(string? path, long? expectedRevision = null)
     {
         string normalizedPath = NormalizeLedgerPath(path);
         if (string.IsNullOrWhiteSpace(normalizedPath))
@@ -218,6 +241,7 @@ internal sealed class ShellNoThumbnailLedger
         PathDigest digest = ComputePathDigest(normalizedPath);
         lock (_gate)
         {
+            if (expectedRevision.HasValue && expectedRevision.Value != _revision) return;
             EnsureLoadedLocked();
             if (_entries.TryGetValue(digest, out LedgerEntry? existing))
             {
@@ -231,6 +255,8 @@ internal sealed class ShellNoThumbnailLedger
     {
         lock (_gate)
         {
+            // Even an empty ledger can have outstanding proxy requests.
+            Interlocked.Increment(ref _revision);
             EnsureLoadedLocked();
             if (_entries.Count == 0)
             {
@@ -266,6 +292,12 @@ internal sealed class ShellNoThumbnailLedger
         {
             try
             {
+                // A newer snapshot may have already won the I/O lock.
+                lock (_gate)
+                {
+                    if (_mutationGeneration != capturedGeneration ||
+                        !string.Equals(_loadedBackingFilePath, backingFilePath, StringComparison.OrdinalIgnoreCase)) return;
+                }
                 string physicalTarget = ResolvePhysicalBackingPath(backingFilePath);
                 ShellNoThumbnailLedgerStorageInterop.CommitBinaryFileAtomically(physicalTarget, serializedSnapshot);
 
@@ -280,7 +312,7 @@ internal sealed class ShellNoThumbnailLedger
             }
             catch (Exception ex)
             {
-                App.LogVerbose($"[ShellNoThumbnailLedger] Flush failed: {ex.Message}");
+                App.LogVerbose($"[ShellNoThumbnailLedger] Flush failed error=0x{ex.HResult:X8}");
             }
         }
     }
@@ -323,7 +355,9 @@ internal sealed class ShellNoThumbnailLedger
             return exists && probed.IsValid;
         }
 
-        return TryCaptureFileStampOnDisk(normalizedPath, out stamp);
+        var file = FileArtworkVersion.TryRead(normalizedPath);
+        stamp = file is { } version ? FileThumbnailStamp.ForHandler(version) : default;
+        return stamp.IsValid;
     }
 
     private string ResolveConfiguredBackingPath()
@@ -336,7 +370,7 @@ internal sealed class ShellNoThumbnailLedger
         return Path.Combine(
             DeskBoxDataPathService.Current.DataDirectory,
             "cache",
-            "no-thumb-ledger.bin");
+            "no-thumb-ledger-v3.bin");
     }
 
     private static string ResolvePhysicalBackingPath(string path)
@@ -418,7 +452,7 @@ internal sealed class ShellNoThumbnailLedger
                     var stamp = new FileThumbnailStamp(
                         fileSize,
                         utcTicks,
-                        (flags & FlagCloudUnhydrated) != 0);
+                        (flags & FlagCloudUnhydrated) != 0) { VersionTag = flags >> 1 };
                     if (!stamp.IsValid)
                     {
                         continue;
@@ -447,7 +481,7 @@ internal sealed class ShellNoThumbnailLedger
         {
             _entries.Clear();
             _lru.Clear();
-            App.LogVerbose($"[ShellNoThumbnailLedger] Load self-healed empty state: {ex.Message}");
+            App.LogVerbose($"[ShellNoThumbnailLedger] Load self-healed empty state error=0x{ex.HResult:X8}");
         }
     }
 
@@ -472,7 +506,8 @@ internal sealed class ShellNoThumbnailLedger
             BinaryPrimitives.WriteUInt64LittleEndian(record.Slice(8, 8), entry.Digest.Hi);
             BinaryPrimitives.WriteInt64LittleEndian(record.Slice(16, 8), entry.Stamp.FileSize);
             BinaryPrimitives.WriteInt64LittleEndian(record.Slice(24, 8), entry.Stamp.LastWriteTimeUtcTicks);
-            ulong flags = entry.Stamp.IsCloudUnhydrated ? FlagCloudUnhydrated : 0UL;
+            ulong flags = (entry.Stamp.VersionTag << 1) |
+                (entry.Stamp.IsCloudUnhydrated ? FlagCloudUnhydrated : 0UL);
             BinaryPrimitives.WriteUInt64LittleEndian(record.Slice(32, 8), flags);
             offset += RecordByteLength;
         }
@@ -560,9 +595,10 @@ internal sealed class ShellNoThumbnailLedger
         });
     }
 
-    private static PathDigest ComputePathDigest(string normalizedPath)
+    private PathDigest ComputePathDigest(string normalizedPath)
     {
-        string upper = normalizedPath.ToUpperInvariant();
+        // Keep both the registration and the user path out of the binary and logs.
+        string upper = string.Concat(_cachedProvider?.Invoke(normalizedPath), "\0", normalizedPath).ToUpperInvariant();
         int maxByteCount = Encoding.UTF8.GetMaxByteCount(upper.Length);
         Span<byte> hash = stackalloc byte[32];
         if (maxByteCount <= 1024)

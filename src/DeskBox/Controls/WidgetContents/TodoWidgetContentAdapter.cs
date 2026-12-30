@@ -185,6 +185,7 @@ public sealed class TodoWidgetContentAdapter :
     public override void ApplyAppearance()
     {
         ViewModel.ApplyAppearance();
+        (MaterializedView as TodoWidgetContent)?.ApplyEditorVisualStyle();
     }
 
     public override void OnActivated()
@@ -205,12 +206,12 @@ public sealed class TodoWidgetContentAdapter :
         }
     }
 
-    internal void FlushPendingEditsForShutdown()
+    internal Task FlushForEndSession()
     {
-        if (!IsDisposed && MaterializedView is TodoWidgetContent todoContent)
-        {
-            todoContent.FlushPendingEditsBeforeTeardown();
-        }
+        if (IsDisposed) return Task.CompletedTask;
+        return MaterializedView is TodoWidgetContent todoContent
+            ? todoContent.FlushForEndSession()
+            : ViewModel.FlushForEndSession(static () => { });
     }
 
     internal void RefreshForDateRollover()
@@ -450,14 +451,20 @@ public sealed class TodoWidgetContentAdapter :
 
         try
         {
-            if (DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } qcItems)
+            if (DeskBoxDragData.GetQuickCaptureDropPayload(dataView) is { } qcItems)
             {
-                int importedCount = await ViewModel.ImportQuickCaptureItemsAsync(qcItems);
-                if (importedCount > 0)
+                var result = await ViewModel.ImportNotesAsync(qcItems);
+                if (result.Skipped.Count > 0)
+                {
+                    TodoNoteImportFeedback.OfferCopy(result, ViewModel.Localization,
+                        () => ViewModel.ImportNotesAsync(result.Skipped, allowCopies: true),
+                        args => FeedbackRequested?.Invoke(this, args));
+                }
+                else if (result.Created > 0)
                 {
                     RaiseHibernatedTodoFeedback("Todo.Dropped", WidgetFeedbackSeverity.Success);
-                    return true;
                 }
+                return result.Created > 0;
             }
 
             if (DeskBoxDragData.HasDroppedFiles(dataView))

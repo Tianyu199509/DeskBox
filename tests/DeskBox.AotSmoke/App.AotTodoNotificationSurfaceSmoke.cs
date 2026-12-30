@@ -128,7 +128,7 @@ public partial class App
             IsDynamicCodeSupported = RuntimeFeature.IsDynamicCodeSupported,
             TodoNotificationSurface = evidence
         };
-        WriteAotManagedUiResult(resultPath, result);
+        await WriteAotManagedUiResultAsync(resultPath, result);
 
         try
         {
@@ -284,7 +284,7 @@ public partial class App
         {
             CompleteAotTodoNotificationSurfaceAnimation();
             result.CompletedAtUtc = DateTimeOffset.UtcNow;
-            WriteAotManagedUiResult(resultPath, result);
+            await WriteAotManagedUiResultAsync(resultPath, result);
             Log(
                 $"[AotTodoNotificationSurface] state={result.State} " +
                 $"success={result.Success} result='{resultPath}'");

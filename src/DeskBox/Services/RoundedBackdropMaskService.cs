@@ -829,15 +829,16 @@ internal sealed partial class MaskedBackdropTargetProxy :
         }
     }
 
-    internal bool HasAppliedBrush
+    internal bool HasAppliedBrush => !_disposed && _sourceBrush is not null &&
+        _appliedTargetBrush is { } applied && BackdropCallback.HasBrush(_realTarget, applied);
+
+    // Used only at a scheduled material check. A lost compositor assignment
+    // may not have thrown or changed the radius, DPI or controller identity.
+    internal void VerifyAppliedBrush()
     {
-        get
-        {
-            if (_disposed || _sourceBrush is null || _appliedTargetBrush is null) return false;
-            try { return _realTarget.SystemBackdrop is not null; }
-            catch (NotImplementedException) { return true; }
-            catch (Exception) { return false; }
-        }
+        if (_disposed || _sourceBrush is null || HasAppliedBrush) return;
+        _retryBrush = true;
+        SyncTargetBrush();
     }
 
     internal void RetryPendingBrush()

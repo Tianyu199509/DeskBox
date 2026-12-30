@@ -291,8 +291,8 @@ def main() -> int:
         "CustomWidget.Workshop.AgentStage.ReviewHint",
         "CustomWidget.AgentHub.BridgeDescription",
         "CustomWidget.AgentHub.BridgeSubtitleReady",
-        "CustomWidget.AiWizard.Agent.Description",
-        "CustomWidget.AgentHub.Workspace.Desc",
+        "CustomWidget.Workshop.AgentStage.Notice",
+        "CustomWidget.AgentHub.Tool.Upsert",
     )
     zh_catalog = catalogs.get("zh-CN", {})
     for key in desktop_claim_keys:

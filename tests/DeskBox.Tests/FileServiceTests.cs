@@ -15,6 +15,32 @@ public sealed class FileServiceTests : IDisposable
         Directory.CreateDirectory(_tempRoot);
     }
 
+    [Fact]
+    public async Task FolderBadgeCountsMatchVisibleDirectChildrenAndHonorCancellation()
+    {
+        var service = new FileService();
+        string dir = Directory.CreateDirectory(Path.Combine(_tempRoot, "counts")).FullName;
+        File.WriteAllText(Path.Combine(dir, "Desktop.INI"), "");
+        string hidden = Path.Combine(dir, "hidden.txt");
+        File.WriteAllText(hidden, "");
+        File.SetAttributes(hidden, FileAttributes.Hidden);
+        var hiddenFolder = Directory.CreateDirectory(Path.Combine(dir, "hidden-folder"));
+        hiddenFolder.Attributes |= FileAttributes.Hidden;
+        var nested = Directory.CreateDirectory(Path.Combine(dir, "nested.pdf"));
+        File.WriteAllText(Path.Combine(nested.FullName, "deeper.txt"), "");
+        File.WriteAllText(Path.Combine(dir, "document.txt"), "");
+        File.WriteAllText(Path.Combine(dir, "file-without-extension"), "");
+        Assert.Equal(3, await service.CountVisibleChildrenAsync(dir));
+        Assert.Equal(Directory.EnumerateFileSystemEntries(dir).Count(FileService.ShouldDisplayEntry),
+            await service.CountVisibleChildrenAsync(dir));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.CountVisibleChildrenAsync(dir, cancelled.Token));
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() =>
+            service.CountVisibleChildrenAsync(Path.Combine(dir, "missing")));
+    }
+
     [Theory]
     [InlineData("  name  ", "name")]
     [InlineData("trailing.", "trailing")]

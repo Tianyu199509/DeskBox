@@ -5,6 +5,7 @@ using DeskBox.Services;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
@@ -23,6 +24,32 @@ public sealed partial class CustomWidgetNativeRenderer
         public required Ellipse EventDot { get; init; }
         public string TargetIso { get; set; } = string.Empty;
         public int ClickedMonthDelta { get; set; }
+
+        private string? _subtitle;
+        private double _naturalWidth;
+
+        public void SetSubtitle(string text)
+        {
+            if (_subtitle == text) return;
+            _subtitle = text;
+            SubText.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+            SubText.Text = text;
+            if (SubText.Visibility != Visibility.Visible) return;
+            SubText.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            _naturalWidth = SubText.DesiredSize.Width;
+            FitSubtitle();
+        }
+
+        // Avoid showing a fragment of a holiday name in a narrow day cell.
+        // The full label stays available on hover, selection and screen readers.
+        public void FitSubtitle()
+        {
+            if (string.IsNullOrWhiteSpace(_subtitle) || Button.ActualWidth <= 0) return;
+            double available = Button.ActualWidth - Button.BorderThickness.Left - Button.BorderThickness.Right -
+                Button.Padding.Left - Button.Padding.Right;
+            string label = _naturalWidth > available ? "✦" : _subtitle;
+            if (SubText.Text != label) SubText.Text = label;
+        }
     }
 
     private FrameworkElement BuildCalendarGrid(
@@ -70,11 +97,23 @@ public sealed partial class CustomWidgetNativeRenderer
 
         if (isCollapsible)
         {
-            var inlineHeader = new StackPanel
+            // Measure the header against the space left by the navigation controls.
+            // An unconstrained horizontal StackPanel lets long holiday labels run under Previous.
+            var inlineHeader = new Grid { ColumnSpacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            inlineHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            inlineHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            inlineHeader.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            inlineHeader.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetColumn(subTb, 1);
+            inlineHeader.SizeChanged += (_, args) =>
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                VerticalAlignment = VerticalAlignment.Center
+                double width = args.NewSize.Width;
+                if (width <= 0) return;
+                bool stacked = width < 168;
+                titleTb.MaxWidth = width;
+                Grid.SetColumn(subTb, stacked ? 0 : 1);
+                Grid.SetColumnSpan(subTb, stacked ? 2 : 1);
+                Grid.SetRow(subTb, stacked ? 1 : 0);
             };
             inlineHeader.Children.Add(titleTb);
             inlineHeader.Children.Add(subTb);
@@ -224,27 +263,29 @@ public sealed partial class CustomWidgetNativeRenderer
                 {
                     Spacing = 0,
                     HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children = { dayTb, subCellTb, eventDot }
+                    VerticalAlignment = VerticalAlignment.Center
                 };
 
                 var cornerBadgeTb = new TextBlock
                 {
                     FontSize = 7.5,
                     FontWeight = FontWeights.SemiBold,
-                    HorizontalAlignment = HorizontalAlignment.Right,
                     VerticalAlignment = VerticalAlignment.Top,
-                    Margin = new Thickness(0, 1, 2, 0),
+                    Margin = new Thickness(0, 1, 0, 0),
                     Visibility = Visibility.Collapsed
                 };
                 WidgetTextShadow.SetCast(cornerBadgeTb, false);
 
-                var cellContentGrid = new Grid
+                // Keep the workday badge out of the day number even in a 280 DIP widget.
+                cellStack.Children.Add(new StackPanel
                 {
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    VerticalAlignment = VerticalAlignment.Stretch,
-                    Children = { cellStack, cornerBadgeTb }
-                };
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Spacing = 2,
+                    Children = { dayTb, cornerBadgeTb }
+                });
+                cellStack.Children.Add(subCellTb);
+                cellStack.Children.Add(eventDot);
 
                 var cellBtn = new Button
                 {
@@ -257,7 +298,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     VerticalContentAlignment = VerticalAlignment.Stretch,
                     CornerRadius = CornerSmall,
                     BorderThickness = new Thickness(1),
-                    Content = cellContentGrid
+                    Content = cellStack
                 };
                 MarkInteractiveElement(cellBtn);
 
@@ -269,6 +310,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     CornerBadge = cornerBadgeTb,
                     EventDot = eventDot
                 };
+                cellBtn.SizeChanged += (_, _) => slot.FitSubtitle();
                 cellSlots[idx] = slot;
 
                 Grid.SetColumn(cellBtn, c);
@@ -413,8 +455,10 @@ public sealed partial class CustomWidgetNativeRenderer
                 nextFi.Glyph = isRtlCalendar ? "\uE76B" : "\uE76C";
             }
 
-            ToolTipService.SetToolTip(prevBtn, ResolveCalendarNavTooltip(culture, isWeekMode, isPrevious: true));
-            ToolTipService.SetToolTip(nextBtn, ResolveCalendarNavTooltip(culture, isWeekMode, isPrevious: false));
+            SetCalendarHint(prevBtn, LocalizationService.TranslateForCulture(culture, isWeekMode
+                ? "CustomWidget.Renderer.Calendar.PreviousWeek" : "CustomWidget.Renderer.Calendar.PreviousMonth"));
+            SetCalendarHint(nextBtn, LocalizationService.TranslateForCulture(culture, isWeekMode
+                ? "CustomWidget.Renderer.Calendar.NextWeek" : "CustomWidget.Renderer.Calendar.NextMonth"));
 
             todayBtn.Content = LocalizationService.TranslateForCulture(culture, "CustomWidget.Renderer.Calendar.Today");
             bool isAwayFromToday = monthOffset != 0 || selectedDate != capturedToday;
@@ -466,11 +510,16 @@ public sealed partial class CustomWidgetNativeRenderer
                     : Visibility.Visible;
             }
 
+            ToolTipService.SetToolTip(subTb, subTb.Text);
             if (weekPillBtn is not null && monthPillBtn is not null)
             {
-                (string weekShort, string monthShort) = ResolveWeekMonthLabels(culture);
-                weekPillBtn.Content = weekShort;
-                monthPillBtn.Content = monthShort;
+                weekPillBtn.Content = LocalizationService.TranslateForCulture(culture, "CustomWidget.Renderer.Calendar.WeekShort");
+                monthPillBtn.Content = LocalizationService.TranslateForCulture(culture, "CustomWidget.Renderer.Calendar.MonthShort");
+                string weekHint = LocalizationService.TranslateForCulture(culture, "CustomWidget.Renderer.Calendar.WeekView");
+                string monthHint = LocalizationService.TranslateForCulture(culture, "CustomWidget.Renderer.Calendar.MonthView");
+                SetCalendarHint(weekPillBtn, weekHint);
+                SetCalendarHint(monthPillBtn, monthHint);
+                if (handleBtn is not null) SetCalendarHint(handleBtn, isWeekMode ? monthHint : weekHint);
 
                 Brush activePillBg = GetOrCreateSolidBrush(IsDark
                     ? Color.FromArgb(46, 255, 255, 255)
@@ -559,7 +608,7 @@ public sealed partial class CustomWidgetNativeRenderer
                                     weekRowGrids[r].Visibility == Visibility.Collapsed &&
                                     desiredVis == Visibility.Visible;
                 weekRowGrids[r].Visibility = desiredVis;
-                if (justRevealed)
+                if (justRevealed && AllowMotion)
                 {
                     FluentMotionHelper.PlaySubtleFadeIn(weekRowGrids[r], durationMs: 150);
                 }
@@ -596,10 +645,7 @@ public sealed partial class CustomWidgetNativeRenderer
                                 : ResolveForegroundBrush("default")));
                     WidgetTextShadow.SetCast(slot.DayText, !isSelectedHighlight);
 
-                    slot.SubText.Text = cell.SubtitleText;
-                    slot.SubText.Visibility = string.IsNullOrWhiteSpace(cell.SubtitleText)
-                        ? Visibility.Collapsed
-                        : Visibility.Visible;
+                    slot.SetSubtitle(cell.SubtitleText);
                     slot.SubText.Foreground = isSelectedHighlight
                         ? onSelectedFg
                         : (cell.IsFestival
@@ -652,17 +698,14 @@ public sealed partial class CustomWidgetNativeRenderer
                         ApplyButtonStateOverrides(slot.Button, SubtleHoverBrush, SubtlePressedBrush, transparent, transparent);
                     }
 
+                    string hint = string.IsNullOrWhiteSpace(cell.SubtitleText)
+                        ? cell.IsoDate : $"{cell.IsoDate} · {cell.SubtitleText}";
                     if (cell.EventCount > 0 && !string.IsNullOrWhiteSpace(cell.FirstEventTitle))
                     {
-                        string tip = cell.EventCount > 1
-                            ? $"{cell.IsoDate} · {cell.FirstEventTitle} (+{cell.EventCount - 1})"
-                            : $"{cell.IsoDate} · {cell.FirstEventTitle}";
-                        ToolTipService.SetToolTip(slot.Button, tip);
+                        hint += $" · {cell.FirstEventTitle}";
+                        if (cell.EventCount > 1) hint += $" (+{cell.EventCount - 1})";
                     }
-                    else
-                    {
-                        ToolTipService.SetToolTip(slot.Button, null);
-                    }
+                    SetCalendarHint(slot.Button, hint);
 
                     slot.TargetIso = cell.IsoDate;
                     slot.ClickedMonthDelta = ((cell.Date.Year - visibleMonth.Year) * 12) + (cell.Date.Month - visibleMonth.Month);
@@ -837,59 +880,11 @@ public sealed partial class CustomWidgetNativeRenderer
         return dt.ToString("MMM d · ddd", culture);
     }
 
-    private static (string WeekLabel, string MonthLabel) ResolveWeekMonthLabels(string cultureName)
+    private static void SetCalendarHint(Button button, string hint)
     {
-        if (cultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
-        {
-            return ("周", "月");
-        }
-
-        if (cultureName.StartsWith("ja", StringComparison.OrdinalIgnoreCase))
-        {
-            return ("週", "月");
-        }
-
-        if (cultureName.StartsWith("ko", StringComparison.OrdinalIgnoreCase))
-        {
-            return ("주", "월");
-        }
-
-        return ("W", "M");
-    }
-
-    private static string ResolveCalendarNavTooltip(string cultureName, bool isWeekMode, bool isPrevious)
-    {
-        if (!isWeekMode)
-        {
-            string key = isPrevious
-                ? "CustomWidget.Renderer.Calendar.PreviousMonth"
-                : "CustomWidget.Renderer.Calendar.NextMonth";
-            return LocalizationService.TranslateForCulture(cultureName, key);
-        }
-
-        if (cultureName.StartsWith("zh-TW", StringComparison.OrdinalIgnoreCase) ||
-            cultureName.StartsWith("zh-HK", StringComparison.OrdinalIgnoreCase) ||
-            cultureName.StartsWith("zh-MO", StringComparison.OrdinalIgnoreCase))
-        {
-            return isPrevious ? "上一週" : "下一週";
-        }
-
-        if (cultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
-        {
-            return isPrevious ? "上一周" : "下一周";
-        }
-
-        if (cultureName.StartsWith("ja", StringComparison.OrdinalIgnoreCase))
-        {
-            return isPrevious ? "前の週" : "次の週";
-        }
-
-        if (cultureName.StartsWith("ko", StringComparison.OrdinalIgnoreCase))
-        {
-            return isPrevious ? "이전 주" : "다음 주";
-        }
-
-        return isPrevious ? "Previous week" : "Next week";
+        if (AutomationProperties.GetName(button) == hint) return;
+        AutomationProperties.SetName(button, hint);
+        ToolTipService.SetToolTip(button, hint);
     }
 
     private static string FormatHolidayCountdown(string cultureName, string holidayName, int daysUntil)

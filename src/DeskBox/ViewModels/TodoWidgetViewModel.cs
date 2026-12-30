@@ -70,7 +70,8 @@ internal sealed record TodoUndoSnapshot(
     IReadOnlyList<TodoUndoDeletedEntry> DeletedEntries,
     string Message,
     IReadOnlyList<TodoUndoModifiedEntry>? ModifiedEntries = null,
-    IReadOnlyList<string>? AddedItemIdsToRetract = null);
+    IReadOnlyList<string>? AddedItemIdsToRetract = null,
+    TodoStepPromotion? StepPromotion = null);
 
 public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 {
@@ -108,6 +109,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     internal TodoScheduleDraft ScheduleDraft { get; private set; } = new();
     private bool _suppressDraftManualOverrideTracking;
     private string _searchQuery = string.Empty;
+    private string _foldedSearchQuery = string.Empty;
     private bool _isSearchOpen;
     private string? _lastSingleCreatedItemId;
     private TodoItemViewModel? _selectedDetailItem;
@@ -182,13 +184,15 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<TodoItemViewModel> Items { get; } = [];
 
-    public ObservableCollection<TodoItemViewModel> VisibleItems { get; } = [];
+    private readonly ContentListProjection<TodoItemViewModel> _visibleRows = [];
+    public ObservableCollection<TodoItemViewModel> VisibleItems => _visibleRows;
 
     private object[]? _cachedVisibleItemsSource;
 
-    // ListView.ItemsSource is object-valued at the WinRT ABI boundary.
-    // Keep the typed collection for filtering and project a concrete object
-    // array so populated task rows remain available in Native AOT builds.
+    public object PresentedRows => _visibleRows.Presentation;
+
+    // Keep an independent, memoized array for snapshot callers and for the
+    // native fallback on systems that cannot project collection notifications.
     public object[] VisibleItemsSource => _cachedVisibleItemsSource ??= VisibleItems.Cast<object>().ToArray();
 
     public string InputText
@@ -196,6 +200,8 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         get => _inputText;
         set
         {
+            if (_inputText == value) return;
+            _draftRevision++;
             if (SetProperty(ref _inputText, value))
             {
                 OnPropertyChanged(nameof(CanAddInput));
@@ -210,6 +216,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         set
         {
             string normalized = value ?? string.Empty;
+            _foldedSearchQuery = SettingsSearchMatcher.FoldTurkishI(normalized.Trim());
             if (SetProperty(ref _searchQuery, normalized))
             {
                 OnPropertyChanged(nameof(HasSearchQuery));
@@ -218,6 +225,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
+                OnPropertyChanged(nameof(EmptyStateHint));
                 OnPropertyChanged(nameof(EmptyStateVisibility));
             }
         }
@@ -263,6 +271,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _draftImportant, value))
             {
+                _draftRevision++;
                 OnPropertyChanged(nameof(DraftImportantGlyph));
                 OnPropertyChanged(nameof(DraftImportantTooltipText));
             }
@@ -288,6 +297,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     {
         if (!_suppressDraftManualOverrideTracking)
         {
+            _draftRevision++;
             ScheduleDraft.SetDue(dueDate, hasDueTime);
             OnPropertyChanged(nameof(ScheduleDraft));
         }
@@ -344,6 +354,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     {
         if (!_suppressDraftManualOverrideTracking)
         {
+            _draftRevision++;
             ScheduleDraft.SetRecurrence(mode);
         }
 
@@ -380,6 +391,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public void ResetDraftComposerState(bool clearMetadata = false)
     {
+        _draftRevision++;
         _suppressDraftManualOverrideTracking = true;
         try
         {
@@ -408,6 +420,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     internal void RefreshScheduleDraft()
     {
+        _draftRevision++;
         var schedule = ScheduleDraft.Current;
         _suppressDraftManualOverrideTracking = true;
         try
@@ -510,6 +523,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
+                OnPropertyChanged(nameof(EmptyStateHint));
                 OnPropertyChanged(nameof(IsAllFilterSelected));
                 OnPropertyChanged(nameof(IsActiveFilterSelected));
                 OnPropertyChanged(nameof(IsTodayFilterSelected));
@@ -538,6 +552,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
+                OnPropertyChanged(nameof(EmptyStateHint));
                 OnPropertyChanged(nameof(IsRedColorFilterSelected));
                 OnPropertyChanged(nameof(IsOrangeColorFilterSelected));
                 OnPropertyChanged(nameof(IsYellowColorFilterSelected));
@@ -569,7 +584,10 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public int TodayFilterCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && (IsInTodayView(item) || IsSameDayCompletedRecurringInTodayView(item)) && ShouldCountInNonCompletedFilter(item));
 
-    public int TodayOverdueCount => Items.Count(item => IsOverdueFromPreviousDays(item) && MatchesActiveColorFilter(item));
+    public int TodayOverdueCount => Items.Count(IsInOverdueSection);
+
+    private bool IsInOverdueSection(TodoItemViewModel item) =>
+        IsOverdueFromPreviousDays(item) && MatchesActiveColorFilter(item) && MatchesSearchQuery(item);
 
     public bool IsTodayOverdueExpanded => _isTodayOverdueExpanded;
 
@@ -633,7 +651,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public int AnyColorFilterCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && item.HasColorMarker && ShouldCountInNonCompletedFilter(item));
 
-    public bool HasCompletedItems => CompletedCount > 0;
+    public bool HasCompletedItems => Items.Any(item => item.IsCompleted);
 
     public bool HasItems => TotalCount > 0;
 
@@ -648,7 +666,12 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public Visibility FooterStatsVisibility => ShowFooterStats ? Visibility.Visible : Visibility.Collapsed;
 
-    public Visibility ClearCompletedButtonVisibility => ShowClearCompletedButton ? Visibility.Visible : Visibility.Collapsed;
+    // ClearCompletedAsync is a global operation. Do not offer it as if it
+    // would only remove the entries matching a text or color filter.
+    public Visibility ClearCompletedButtonVisibility =>
+        ShowClearCompletedButton && !HasSearchQuery && SelectedColorFilter == TodoColorFilter.All && HasCompletedItems
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
     public Visibility FooterVisibility => ShowFooterStats || ShowClearCompletedButton ? Visibility.Visible : Visibility.Collapsed;
 
@@ -873,6 +896,22 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         TodoFilter.Completed => "Todo.Empty.Completed",
         _ => "Todo.Empty.Title"
     });
+
+    // Hints belong to the empty view, never to the task store, search or reminders.
+    public string EmptyStateHint => SelectedFilter switch
+    {
+        _ when HasSearchQuery => _localizationService.T("QuickCapture.Empty.SearchText"),
+        _ when SelectedColorFilter != TodoColorFilter.All => _localizationService.T("Content.Empty.Filter"),
+        TodoFilter.Completed => _localizationService.T("Todo.Empty.CompleteHint"),
+        TodoFilter.Important => _localizationService.T("Todo.Empty.ImportantHint"),
+        _ when IsAllTasksCompletedEmptyState => string.Empty,
+        TodoFilter.Today => _localizationService.T("Todo.Empty.All"),
+        TodoFilter.All or TodoFilter.Active =>
+            _localizationService.T(_settingsService?.Settings.Todo.TodoRecognizeTime == true
+                ? "Todo.Empty.Example"
+                : "Todo.Empty.All"),
+        _ => string.Empty
+    };
 
     public string ClearCompletedText => _localizationService.T("Todo.ClearCompleted");
 

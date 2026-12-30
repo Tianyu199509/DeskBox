@@ -10,6 +10,14 @@ public sealed class SearchPopupQuickCreateTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("DeskBox-QuickEntry-");
 
     [Theory]
+    [InlineData("+", WidgetKind.Todo, "")]
+    [InlineData("＋", WidgetKind.Todo, "")]
+    [InlineData("+打电话", WidgetKind.Todo, "打电话")]
+    [InlineData("＋明天开会  ", WidgetKind.Todo, "明天开会  ")]
+    [InlineData(";", WidgetKind.QuickCapture, "")]
+    [InlineData("；", WidgetKind.QuickCapture, "")]
+    [InlineData(";明天提醒我开会", WidgetKind.QuickCapture, "明天提醒我开会")]
+    [InlineData("；随记 两行  ", WidgetKind.QuickCapture, "随记 两行  ")]
     [InlineData("待办 ", WidgetKind.Todo, "")]
     [InlineData("待办　你好", WidgetKind.Todo, "你好")]
     [InlineData("  待办  明天 上午开会  ", WidgetKind.Todo, "明天 上午开会  ")]
@@ -25,6 +33,89 @@ public sealed class SearchPopupQuickCreateTests : IDisposable
     {
         Assert.Equal(kind, SearchQuerySyntaxParser.SplitQuickCreateInput(raw, out var body));
         Assert.Equal(expected, body);
+        using var popup = CreatePopup(out var settings);
+        using var widget = new SearchWidgetViewModel(new WidgetConfig { WidgetKind = WidgetKind.Search },
+            new LocalizationService(settings), settings);
+        Assert.True(popup.TryBeginQuickCreate(raw, out var popupBody));
+        widget.QueryText = raw;
+        Assert.Equal(kind, popup.QuickCreateKind);
+        Assert.Equal(kind == WidgetKind.Todo ? SearchQuickMode.Todo : SearchQuickMode.Note, widget.ActiveQuickMode);
+        Assert.Equal(expected, popupBody);
+        Assert.Equal(popupBody, widget.QueryText);
+        Assert.False(widget.ShouldTriggerInstantHandoff());
+        Assert.False(widget.HasInlineQuery);
+        Assert.Equal(popup.CanSubmitQuickCreate(popupBody), widget.CanSaveDraft);
+        Assert.Equal(popup.ScheduleDraft.Current.Title, widget.ScheduleDraft.Current.Title);
+    }
+
+    [Theory]
+    [InlineData(";edge", "edge beta", ";edge beta")]
+    [InlineData("；工作", "工作", "；工作")]
+    [InlineData("＋  任务", "任务", "＋  任务")]
+    [InlineData("+", "1+2", "+1+2")]
+    [InlineData("NOTE hello", "Hi", "NOTE Hi")]
+    [InlineData("待办　明天", "周报", "待办　周报")]
+    public async Task ExplicitLiteralSearchRetainsPrefixThroughResumeAndPopupHandoff(
+        string input, string edited, string expected)
+    {
+        using var popup = CreatePopup(out var settings);
+        Assert.True(popup.TryBeginQuickCreate(input, out _));
+        popup.RememberDraft(edited, edited.Length);
+        popup.EndQuickCreate();
+        Assert.Null(popup.QuickCreatePrefix);
+        Assert.True(popup.ResumeDraft(popup.Session.Draft!));
+        string encoded = Assert.IsType<string>(SearchQuickCreate.LiteralQuery(popup.QuickCreatePrefix, edited));
+        popup.EndQuickCreate();
+        Assert.False(popup.TryBeginQuickCreate(encoded, out _));
+        Assert.False(popup.TrySubmitQuickCreate(edited, false));
+        var parsed = SearchQuerySyntaxParser.Parse(encoded);
+        Assert.Equal(expected, parsed.EffectiveQuery);
+        Assert.True(parsed.IsLiteral);
+        Assert.False(parsed.IsQuickNoteIntent || parsed.IsQuickTodoIntent);
+
+        var providers = new List<string>();
+        var handedOff = new List<string>();
+        using var widget = new SearchWidgetViewModel(new WidgetConfig { WidgetKind = WidgetKind.Search },
+            new LocalizationService(settings), settings, openSearchPopupWithQuery: handedOff.Add,
+            searchInline: (query, _) =>
+            {
+                providers.Add(query);
+                return Task.FromResult(new SearchResponse { Query = query, Groups = [], RankedItems = [], IsComplete = true });
+            });
+        widget.QueryText = input;
+        widget.QueryText = edited;
+        Assert.True(widget.IsQuickCreating);
+        Assert.False(widget.HasInlineQuery || widget.HasCalcResult);
+        Assert.Empty(providers);
+        Assert.True(widget.SearchLiteral());
+        Assert.False(widget.CanSearchLiteral || widget.IsQuickCreating || widget.HasCalcResult);
+        Assert.Equal(encoded, widget.QueryText);
+        await widget.SubmitAsync();
+        Assert.Equal(encoded, Assert.Single(providers));
+        widget.OpenFullPopup();
+        Assert.Equal(encoded, Assert.Single(handedOff));
+        widget.RunQuery(encoded);
+        Assert.False(widget.IsQuickCreating);
+        widget.ClearQueryAndMode();
+        widget.QueryText = ";";
+        Assert.True(widget.IsQuickCreating);
+    }
+
+    [Fact]
+    public void LiteralSearchInCompactWidgetHandsOffOnlyOnRequest()
+    {
+        using var popup = CreatePopup(out var settings);
+        var handedOff = new List<string>();
+        using var widget = new SearchWidgetViewModel(new WidgetConfig { WidgetKind = WidgetKind.Search },
+            new LocalizationService(settings), settings, openSearchPopupWithQuery: handedOff.Add);
+        widget.QueryText = ";edge";
+        Assert.Empty(handedOff);
+        widget.SearchLiteral();
+        Assert.Equal("\";edge\"", Assert.Single(handedOff));
+        Assert.False(widget.HasQueryText || widget.HasActiveQuickMode);
+        Assert.False(widget.SearchLiteral());
+        Assert.False(SearchQuerySyntaxParser.Parse("\"two words\"").IsLiteral);
+        Assert.False(SearchQuerySyntaxParser.Parse("\"C:\\Program Files\"").IsLiteral);
     }
 
     [Theory]
@@ -45,6 +136,61 @@ public sealed class SearchPopupQuickCreateTests : IDisposable
     {
         Assert.Null(SearchQuerySyntaxParser.SplitQuickCreateInput(text, out var body));
         Assert.Equal(text, body);
+    }
+
+    [Theory]
+    [InlineData("+", false, "quick-todo:随记 正文")]
+    [InlineData("＋", true, "quick-todo-open:随记 正文")]
+    [InlineData("待办 ", true, "quick-todo-open:随记 正文")]
+    [InlineData(";", true, "quick-note-open:随记 正文")]
+    [InlineData("；", false, "quick-note:随记 正文")]
+    [InlineData("随记 ", true, "quick-note-open:随记 正文")]
+    public async Task PopupAndWidget_SaveTheSameLiteralDraft(string trigger, bool open, string command)
+    {
+        using var popup = CreatePopup(out var settings);
+        var actions = new List<string>();
+        popup.ActionRequested += (_, id) => actions.Add(id);
+        using var widget = new SearchWidgetViewModel(new WidgetConfig { WidgetKind = WidgetKind.Search },
+            new LocalizationService(settings), settings,
+            openSearchPopupWithQuery: _ => throw new InvalidOperationException("Unexpected handoff"),
+            executeSearchAction: id => { actions.Add(id); return Task.CompletedTask; });
+        Assert.True(popup.TryBeginQuickCreate(trigger, out var body));
+        widget.QueryText = trigger;
+        Assert.Empty(body);
+        Assert.False(widget.CanSaveDraft);
+        await widget.SubmitAsync(open);
+        Assert.True(widget.IsQuickCreating);
+        Assert.Empty(actions);
+        widget.QueryText = "随记 正文";
+        Assert.True(popup.TrySubmitQuickCreate(widget.QueryText, open));
+        await widget.SubmitAsync(open);
+        Assert.Equal([command, command], actions);
+        Assert.False(widget.IsQuickCreating);
+        Assert.Empty(widget.QueryText);
+    }
+
+    [Theory]
+    [InlineData("；记录", WidgetKind.QuickCapture)]
+    [InlineData("随记 记录", WidgetKind.QuickCapture)]
+    [InlineData("+任务", WidgetKind.Todo)]
+    [InlineData("待办 任务", WidgetKind.Todo)]
+    public void DisabledFeatureOrPreferenceKeepsInputLiteralOnBothSurfaces(string input, WidgetKind kind)
+    {
+        using var popup = CreatePopup(out var settings);
+        using var widget = new SearchWidgetViewModel(new WidgetConfig { WidgetKind = WidgetKind.Search },
+            new LocalizationService(settings), settings);
+        for (int i = 0; i < 2; i++)
+        {
+            settings.Settings.Search.SearchQuickCreateTodoEnabled = i == 1 || kind != WidgetKind.Todo;
+            settings.Settings.Search.SearchQuickCreateNoteEnabled = i == 1 || kind != WidgetKind.QuickCapture;
+            if (i == 1) FeatureWidgetSettings.SetEnabled(settings.Settings, kind, false);
+            widget.QueryText = input;
+            Assert.False(widget.IsQuickCreating);
+            Assert.Equal(input, widget.QueryText);
+            Assert.False(popup.TryBeginQuickCreate(input, out var literal));
+            Assert.Equal(input, literal);
+            widget.ClearQueryAndMode();
+        }
     }
 
     [Theory]

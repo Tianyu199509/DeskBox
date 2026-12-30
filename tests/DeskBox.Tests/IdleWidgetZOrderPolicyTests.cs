@@ -7,11 +7,10 @@ public sealed class IdleWidgetZOrderPolicyTests
     [Fact]
     public void PreferPeerKeepsOtherPeersStableAndNeverAddsANonMember()
     {
-        List<IntPtr> handles = [1, 2, 3, 4];
-        IdleWidgetZOrderPolicy.PreferPeer(handles, 3);
-        IdleWidgetZOrderPolicy.PreferPeer(handles, 0);
-        IdleWidgetZOrderPolicy.PreferPeer(handles, 9);
-        Assert.Equal(new IntPtr[] { 3, 1, 2, 4 }, handles);
+        var peers = Enumerable.Range(1, 4).Select(id => Candidate(id, 100, 0, id.ToString())).ToList();
+        Assert.Equal(new long[] { 3, 1, 2, 4 }, Handles(IdleWidgetZOrderPolicy.OrderHighestToLowest(peers, 3)));
+        foreach (int missing in new[] { 0, 9 })
+            Assert.Equal(new long[] { 1, 2, 3, 4 }, Handles(IdleWidgetZOrderPolicy.OrderHighestToLowest(peers, missing)));
     }
 
     [Fact]

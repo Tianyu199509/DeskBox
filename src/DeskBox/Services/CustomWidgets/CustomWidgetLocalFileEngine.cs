@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Enumeration;
 using System.Text;
+using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
@@ -290,8 +291,11 @@ public static class CustomWidgetLocalFileEngine
                 return false;
             }
 
-            isManagedWidgetExportPath = !string.IsNullOrWhiteSpace(managedRoot) &&
-                                        IsPathInsideRoot(fullPath, managedRoot);
+            if (IsPathInsideRoot(fullPath, managedRoot))
+            {
+                if (!CheckManagedPath(fullPath, out error)) return false;
+                isManagedWidgetExportPath = true;
+            }
             return true;
         }
 
@@ -338,8 +342,47 @@ public static class CustomWidgetLocalFileEngine
             return false;
         }
 
+        if (!CheckManagedPath(fullPath, out error)) return false;
         isManagedWidgetExportPath = true;
         return true;
+    }
+
+    private static bool CheckManagedPath(string path, out string? error)
+    {
+        try
+        {
+            ManagedOutputDirectory.Check(path);
+            error = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+                                   or NotSupportedException or System.Security.SecurityException)
+        {
+            error = "The export location is unavailable or has changed.";
+            return false;
+        }
+    }
+
+    // A permission dialog or queued operation can outlive the original
+    // export preference. Keep the captured widget root, not just a boolean:
+    // an earlier managed path must never silently become an external write.
+    private static ManagedOutputDirectory? PinOutputParent(string path, string? expectedRoot, bool create)
+    {
+        string active = ResolveEffectiveExportRootPath();
+        if (expectedRoot is null && !IsPathInsideRoot(path, active)) return null;
+        if (expectedRoot is not null && (!IsPathInsideRoot(path, expectedRoot) ||
+            !ManagedPath.Same(Path.GetDirectoryName(expectedRoot)!, active)))
+            throw new IOException("The widget export directory changed.");
+
+        ManagedOutputDirectory.Check(path);
+        return ManagedOutputDirectory.Pin(Path.GetDirectoryName(path)!, create);
+    }
+
+    internal static void CreateWidgetExportDirectory(string folder)
+    {
+        if (!ManagedPath.Same(Path.GetDirectoryName(folder)!, ResolveEffectiveExportRootPath()))
+            throw new IOException("The widget export directory changed.");
+        using var lease = ManagedOutputDirectory.Pin(folder, create: true);
     }
 
     internal static bool IsPackagedVirtualizedAppDataPath(string fullPath)
@@ -449,6 +492,13 @@ public static class CustomWidgetLocalFileEngine
 
                 if (fsi is not null && (fsi.Attributes & FileAttributes.ReparsePoint) != 0)
                 {
+                    if (IsPathInsideRoot(fullPath, ResolveEffectiveExportRootPath()) &&
+                        ManagedOutputDirectory.IsSafeCloudEntry(fsi.Attributes,
+                            ManagedPath.ReadReparseTag(StorageMigrationNativeMethods.Extended(current))))
+                    {
+                        current = Path.GetDirectoryName(current);
+                        continue;
+                    }
                     FileSystemInfo? resolved = fsi.ResolveLinkTarget(returnFinalTarget: true);
                     if (resolved is null)
                     {
@@ -599,11 +649,15 @@ public static class CustomWidgetLocalFileEngine
         }
     }
 
-    public static async Task<CustomWidgetFileWriteOutcome> WriteTextFileAsync(
+    public static Task<CustomWidgetFileWriteOutcome> WriteTextFileAsync(
         string? rawPath,
         string? content,
         bool append = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        WriteTextFileAsync(rawPath, content, append, ct, expectedRoot: null);
+
+    internal static async Task<CustomWidgetFileWriteOutcome> WriteTextFileAsync(
+        string? rawPath, string? content, bool append, CancellationToken ct, string? expectedRoot)
     {
         if (!TryResolveSafeLocalPath(rawPath, forWrite: true, out string fullPath, out string? pathErr))
         {
@@ -623,8 +677,9 @@ public static class CustomWidgetLocalFileEngine
 
         try
         {
+            using var lease = PinOutputParent(fullPath, expectedRoot, create: true);
             string? dir = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrWhiteSpace(dir))
+            if (lease is null && !string.IsNullOrWhiteSpace(dir))
             {
                 Directory.CreateDirectory(dir);
             }
@@ -924,11 +979,16 @@ public static class CustomWidgetLocalFileEngine
         }, ct);
     }
 
-    public static async Task<CustomWidgetFileManageOutcome> ManageFileAsync(
+    public static Task<CustomWidgetFileManageOutcome> ManageFileAsync(
         string? rawOperation,
         string? rawSourcePath,
         string? rawDestination = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ManageFileAsync(rawOperation, rawSourcePath, rawDestination, ct, null, null);
+
+    internal static async Task<CustomWidgetFileManageOutcome> ManageFileAsync(
+        string? rawOperation, string? rawSourcePath, string? rawDestination, CancellationToken ct,
+        string? sourceRoot, string? destinationRoot)
     {
         string op = (rawOperation ?? string.Empty).Trim().ToLowerInvariant();
         if (op is "delete" or "remove" or "unlink" or "rm")
@@ -988,6 +1048,7 @@ public static class CustomWidgetLocalFileEngine
 
             try
             {
+                using var source = PinOutputParent(srcFull, sourceRoot, create: false);
                 var fileService = new FileService();
                 bool ok = await fileService.DeleteEntryAsync(srcFull, recycle: true, ownerHandle: IntPtr.Zero).ConfigureAwait(false);
                 bool gone = !File.Exists(srcFull) && !Directory.Exists(srcFull);
@@ -1057,16 +1118,23 @@ public static class CustomWidgetLocalFileEngine
             ct.ThrowIfCancellationRequested();
             try
             {
+                using var source = PinOutputParent(srcFull, sourceRoot, create: false);
                 string finalTarget = destFull;
                 if (op is "copy" or "move" && Directory.Exists(destFull))
                 {
                     finalTarget = Path.Combine(destFull, Path.GetFileName(Path.TrimEndingDirectorySeparator(srcFull)));
                 }
-
-                if (string.Equals(
+                bool same = string.Equals(
                         Path.TrimEndingDirectorySeparator(srcFull),
                         Path.TrimEndingDirectorySeparator(finalTarget),
-                        StringComparison.OrdinalIgnoreCase))
+                        StringComparison.OrdinalIgnoreCase);
+                if (!same && srcIsDir && IsPathInsideRoot(finalTarget, srcFull))
+                {
+                    return new CustomWidgetFileManageOutcome(
+                        false, "A folder cannot be copied or moved into itself.", op, srcFull, finalTarget, string.Empty);
+                }
+                using var destination = PinOutputParent(finalTarget, destinationRoot, create: true);
+                if (same)
                 {
                     if (op == "rename" &&
                         !string.Equals(Path.GetFileName(srcFull), Path.GetFileName(finalTarget), StringComparison.Ordinal))
@@ -1102,19 +1170,8 @@ public static class CustomWidgetLocalFileEngine
                         "Source and target path are identical.");
                 }
 
-                if (srcIsDir && IsPathInsideRoot(finalTarget, srcFull))
-                {
-                    return new CustomWidgetFileManageOutcome(
-                        false,
-                        "A folder cannot be copied or moved into itself.",
-                        op,
-                        srcFull,
-                        finalTarget,
-                        string.Empty);
-                }
-
                 string? targetParent = Path.GetDirectoryName(finalTarget);
-                if (!string.IsNullOrWhiteSpace(targetParent))
+                if (destination is null && !string.IsNullOrWhiteSpace(targetParent))
                 {
                     Directory.CreateDirectory(targetParent);
                 }

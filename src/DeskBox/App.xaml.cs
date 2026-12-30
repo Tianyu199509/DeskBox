@@ -220,7 +220,7 @@ public partial class App : Application
     private ReleaseNotesWindow? _appReleaseNotesWindow;
     private DateTimeOffset _lastSettingsPersistenceNotificationAt = DateTimeOffset.MinValue;
     private string _availableUpdateVersion = string.Empty;
-    private int _externalStateRecoveryScheduled;
+    private LifecycleRecovery? _externalRecovery;
     private bool _externalActivationReady;
     private bool _externalActivationRequestedWhileBusy;
     private bool _externalActivationHandling;
@@ -535,14 +535,17 @@ public partial class App : Application
             }
         }
 
+        bool isUnattendedChannelLaunch =
+            _processStartupLaunchDetected || notificationLaunch || IsAutomatedProbeOrSmokeLaunch(commandLineArgs);
+        // Decide before the shared mutex. If both versions start at logon,
+        // the non-preferred one must not briefly displace the preferred one.
+        if (isUnattendedChannelLaunch) YieldToPreferredChannelBeforeMutex();
         _activationEvent = SingleInstanceAndActivationInterop.CreateOrOpenActivationEvent(
             DeskBoxDataPathService.Current.ActivationEventName,
             Log);
         (_singleInstanceMutex, bool createdNew) = SingleInstanceAndActivationInterop.CreateOrOpenSingleInstanceMutex(
             DeskBoxDataPathService.Current.SingleInstanceMutexName,
             Log);
-        bool isUnattendedChannelLaunch =
-            _processStartupLaunchDetected || notificationLaunch || IsAutomatedProbeOrSmokeLaunch(commandLineArgs);
         if (!createdNew &&
             TryHandleCrossChannelCollision(
                 isUnattendedChannelLaunch,
@@ -688,7 +691,7 @@ public partial class App : Application
 
         StartupService.Configure(StartupServiceFactory.Create(DistributionService, SettingsService));
         UnhandledException += OnUnhandledException;
-        Log($"Distribution channel={DistributionService.ChannelName} packaged={DistributionService.IsPackaged}");
+        Log($"Distribution channel={DistributionService.ChannelName} packaged={DistributionService.IsPackaged} {DistributionService.Installation.ProfileSummary}");
 
         string? coldStartProtocolUri = DeskBoxProtocolActivationService.TryExtractProtocolUri(
             commandLineArgs,
@@ -1234,7 +1237,9 @@ public partial class App : Application
         return normalized switch
         {
             "cancelled" or "path-mismatch" or "blocked-by-policy" or "failed" or
-            "files-in-use" or "access-denied" or "verification-failed" => normalized,
+            "files-in-use" or "access-denied" or "verification-failed" or
+            "unsafe-path" or "publisher-invalid" or "hash-invalid" or "version-invalid" or
+            "disk-full" or "storage-failed" => normalized,
             _ => null
         };
     }
@@ -1340,7 +1345,8 @@ public partial class App : Application
                     if (!DistributionService.IsPackaged &&
                         Environment.ProcessPath is { Length: > 0 } currentExePath)
                     {
-                        DeskBox.Platform.CustomWidgetStorageFileOps.TryEnsureDeskBoxProtocolRegistered(currentExePath);
+                        DeskBox.Platform.CustomWidgetStorageFileOps.TryEnsureDeskBoxProtocolRegistered(
+                            currentExePath, DeskBoxDataPathService.Current.IsDevelopmentRoot);
                     }
                 }
                 catch (Exception ex)
@@ -1466,6 +1472,7 @@ public partial class App : Application
                     }
                 });
             await settingsLoadTask;
+            _profileSession?.ValidateLoad(SettingsService, _startupChannelMigrationOutcome);
             WidgetTextShadow.SetEnabled(SettingsService.Settings.WidgetShell.WidgetTextShadowEnabled);
             // Runs only on the launch that applied a full restore, before the
             // backup options refresh below so a rebased snapshot folder is the
@@ -1762,7 +1769,7 @@ public partial class App : Application
                 PgoProfileSeedRunner.ScheduleInteractiveWarmupIfEnabled(this);
 #endif
             }
-            catch (Exception ex)
+            catch (Exception ex) when (_startupChannelMigrationOutcome.Pending == null)
             {
                 // Restoration is not the lifeline: the tray icon still gives the
                 // user a way back in, so a failure here degrades instead of
@@ -1808,6 +1815,12 @@ public partial class App : Application
             RunOptionalStartupStep("restore-result-notification", () =>
                 ShowDataRestoreResultNotification(restoreResult, postRestoreRecovery));
             RunOptionalStartupStep("settings-recovery-notification", ShowSettingsLoadRecoveryNotification);
+            if (widgetManager.StorageMoveNeedsAttention)
+            {
+                RunOptionalStartupStep("storage-move-recovery-notification", () => ShowSettingsNotification(
+                    "Settings.Dialog.SafeMigrationTitle", "Settings.Dialog.SafeMigrationError.Unknown",
+                    TrayBalloonIconKind.Warning, "ManagedStorage"));
+            }
             if (managedStorageRootUnavailable)
             {
                 RunOptionalStartupStep("storage-unavailable-notification", ShowManagedStorageUnavailableNotification);
@@ -1911,47 +1924,6 @@ public partial class App : Application
                         isInteractiveLaunch: !IsStartupMode,
                         allowDefaultAfterRecoveryFailure: recoveryOfferOutcome == RecoveryOfferOutcome.FreshStart));
             }
-            if (_managedStorageDesktopShortcutService is not null ||
-                SettingsService.Settings.FileWidget.ManagedStorageDesktopShortcutEnabled ||
-                !string.IsNullOrWhiteSpace(SettingsService.Settings.FileWidget.ManagedStorageDesktopShortcutPath))
-            {
-                await RunOptionalStartupStepAsync(
-                    "managed-storage-desktop-shortcut",
-                    () => ManagedStorageDesktopShortcutService.SyncAsync());
-            }
-
-            RunOptionalStartupStep("desktop-auto-organization-watcher", () =>
-            {
-                DesktopAutoOrganizationWatcher = new DesktopAutoOrganizationWatcher(
-                    SettingsService,
-                    OrganizerService,
-                    widgetManager);
-                DesktopAutoOrganizationWatcher.ItemOrganized += ShowDesktopAutoOrganizationNotification;
-                DesktopAutoOrganizationWatcher.ShortcutAutoUpdated += ShowDesktopShortcutAutoUpdateNotification;
-                DesktopAutoOrganizationWatcher.AutoOrganizationTargetUnavailable +=
-                    ShowDesktopAutoOrganizationTargetUnavailableNotification;
-                if (SuppressFileMutatingStartup)
-                {
-                    // Constructed now (event wiring intact) but held idle for
-                    // the suppression window: FileSystemWatcher stays off and
-                    // no organize pass can trigger while the storm lasts.
-                    var deferredStart = UiDispatcherQueue.CreateTimer();
-                    deferredStart.Interval = StartupStormPolicy.SuppressionWindow;
-                    deferredStart.Tick += (_, _) =>
-                    {
-                        deferredStart.Stop();
-                        DesktopAutoOrganizationWatcher?.Start();
-                    };
-                    deferredStart.Start();
-                    Log(
-                        "[Startup] Storm guard: desktop auto-organization watcher start deferred " +
-                        $"{StartupStormPolicy.SuppressionWindow.TotalMinutes:F0} minutes.");
-                    return;
-                }
-
-                DesktopAutoOrganizationWatcher.Start();
-            });
-
             // The availability probe can block on offline devices for the
             // network timeout, so it runs after startup on a pool thread —
             // never inside the settings load/save normalize passes.
@@ -1990,9 +1962,6 @@ public partial class App : Application
             RunOptionalStartupStep(
                 "release-notes-after-update",
                 () => ShowReleaseNotesAfterUpdateOnce());
-            RunOptionalStartupStep(
-                "post-channel-migration-notice",
-                ShowPostChannelMigrationNoticeIfNeeded);
 
             RunOptionalStartupStep("background-update-check", ScheduleBackgroundUpdateCheck);
             RunOptionalStartupStep("background-widget-catalog-sync", ScheduleBackgroundWidgetCatalogSync);
@@ -2088,6 +2057,55 @@ public partial class App : Application
             }
 
             await EnsureStartupProducedUsableSurfaceAsync();
+            if (IsShuttingDown) return;
+            if (_profileSession is { } profile)
+                await CompleteStartupProfileAsync(profile, SettingsService, _startupChannelMigrationOutcome, _startupWorkspaceDocs);
+            if (IsShuttingDown) return;
+            RunOptionalStartupStep(
+                "post-channel-migration-notice",
+                ShowPostChannelMigrationNoticeIfNeeded);
+            if (_managedStorageDesktopShortcutService is not null ||
+                SettingsService.Settings.FileWidget.ManagedStorageDesktopShortcutEnabled ||
+                !string.IsNullOrWhiteSpace(SettingsService.Settings.FileWidget.ManagedStorageDesktopShortcutPath))
+            {
+                await RunOptionalStartupStepAsync(
+                    "managed-storage-desktop-shortcut",
+                    () => ManagedStorageDesktopShortcutService.SyncAsync());
+            }
+
+            RunOptionalStartupStep("desktop-auto-organization-watcher", () =>
+            {
+                DesktopAutoOrganizationWatcher = new DesktopAutoOrganizationWatcher(
+                    SettingsService,
+                    OrganizerService,
+                    widgetManager);
+                DesktopAutoOrganizationWatcher.ItemOrganized += ShowDesktopAutoOrganizationNotification;
+                DesktopAutoOrganizationWatcher.ShortcutAutoUpdated += ShowDesktopShortcutAutoUpdateNotification;
+                DesktopAutoOrganizationWatcher.PublicReviewRequested += ShowPublicReviewNotification;
+                DesktopAutoOrganizationWatcher.AutoOrganizationTargetUnavailable +=
+                    ShowDesktopAutoOrganizationTargetUnavailableNotification;
+                if (SuppressFileMutatingStartup)
+                {
+                    // Constructed now (event wiring intact) but held idle for
+                    // the suppression window: FileSystemWatcher stays off and
+                    // no organize pass can trigger while the storm lasts.
+                    var deferredStart = UiDispatcherQueue.CreateTimer();
+                    deferredStart.Interval = StartupStormPolicy.SuppressionWindow;
+                    deferredStart.Tick += (_, _) =>
+                    {
+                        deferredStart.Stop();
+                        DesktopAutoOrganizationWatcher?.Start();
+                    };
+                    deferredStart.Start();
+                    Log(
+                        "[Startup] Storm guard: desktop auto-organization watcher start deferred " +
+                        $"{StartupStormPolicy.SuppressionWindow.TotalMinutes:F0} minutes.");
+                    return;
+                }
+
+                DesktopAutoOrganizationWatcher.Start();
+            });
+
 
             RunOptionalStartupStep("elevation-notice", ShowElevationNoticeIfNeeded);
 
@@ -2463,6 +2481,7 @@ public partial class App : Application
             return;
         }
 
+        s_memoryMaintenance.Invalidate();
         WidgetManager?.ApplyMonitorOcclusionState(occludedMonitors);
         SyncFullscreenAndUpdateTopologyGatePolling();
         ReconcileQuiescenceWorkingSetTrimSchedule();
@@ -2640,7 +2659,12 @@ public partial class App : Application
         _diagnosticsService?.RecordLifecycleEvent(reason);
         if (string.Equals(reason, "time-change", StringComparison.Ordinal))
         {
-            ScheduleExternalStateRecovery();
+            ScheduleExternalStateRecovery(RecoveryScope.Calendar | RecoveryScope.Widgets);
+            return;
+        }
+        if (reason == ShellChangeNotificationService.AssociationsChangedReason)
+        {
+            ScheduleExternalStateRecovery(RecoveryScope.Files | RecoveryScope.ShellArtwork);
             return;
         }
         // S6 instrumentation (silent freeze after explorer restart): the
@@ -2664,10 +2688,11 @@ public partial class App : Application
                 $"{reason}; if the app felt frozen here, capture a dump (S6).");
         }
 
+        bool shellChanged = DisplayRecoveryState.RequiresShellArtworkRefresh(reason);
         bool requiresExternalRecovery =
             reason.Contains("resume", StringComparison.OrdinalIgnoreCase) ||
             reason.Contains("session-", StringComparison.OrdinalIgnoreCase) ||
-            reason.Contains("explorer-restart", StringComparison.OrdinalIgnoreCase) ||
+            shellChanged ||
             reason.Contains("display-power-on", StringComparison.OrdinalIgnoreCase);
         if (requiresExternalRecovery)
         {
@@ -2684,7 +2709,7 @@ public partial class App : Application
                 Log($"[Lifecycle] Global hotkey recovery failed for {reason}: {ex.Message}");
             }
 
-            ScheduleExternalStateRecovery();
+            ScheduleExternalStateRecovery(shellChanged ? RecoveryScope.All | RecoveryScope.ShellArtwork : RecoveryScope.All);
             if (_everythingSearchService is not null &&
                 SettingsService.Settings.SearchEverythingEnabled)
             {
@@ -2695,59 +2720,43 @@ public partial class App : Application
 
     private void FlushSettingsForEndSession(string reason)
     {
-        // The OS ends the process after this flush without the shutdown
-        // sequence, so the launch breadcrumb is closed here.
+        // Only WM_ENDSESSION(TRUE) reaches here. Acknowledge the query
+        // immediately, leaving all controls and unsaved work intact on cancel.
         _startupSessionLedger?.MarkCleanExit();
+        long started = Stopwatch.GetTimestamp();
+        var writes = new List<Task>();
+        Capture(() => WidgetManager?.FlushDirtyFeatureWidgetsForEndSession());
+        Capture(() => _quickCaptureWindowCoordinator?.FlushAllForShutdown(endingSession: true));
+        Capture(() => SettingsService.HasPendingSave ? Task.Run(async () =>
+        {
+            if (!await SettingsService.FlushPendingSaveAsync(notifySubscribers: false).ConfigureAwait(false))
+                throw new IOException("Final settings flush failed.");
+        }) : null);
+
         try
         {
-            WidgetManager?.FlushDirtyFeatureWidgetsForEndSession();
-            _quickCaptureWindowCoordinator?.FlushAllForShutdown();
+            // The OS may end the process when the callback returns. All
+            // receipts here represent worker I/O, never dispatcher continuations.
+            var remaining = TimeSpan.FromSeconds(3) - Stopwatch.GetElapsedTime(started);
+            if (!Task.WhenAll(writes).Wait(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+                Log($"[Lifecycle] Pending writes timed out for {reason}.");
         }
         catch (Exception ex)
         {
-            Log($"[Lifecycle] Feature widget end-session flush failed for {reason}: {ex.Message}");
+            Log($"[Lifecycle] Final write failed for {reason} hr=0x{ex.GetBaseException().HResult:X8}.");
         }
-        // Deep review R15 (F1 audit): QUERYENDSESSION and ENDSESSION both
-        // route here, and each pass used to perform an unconditional full
-        // settings rewrite (up to 2x3s of UI-thread blocking inside
-        // wndproc). With nothing pending the write is pure cost — skip it.
-        // (The flush itself still clears the pending flag on failure, so
-        // the second phase keeps its own safety net.)
-        if (!SettingsService.HasPendingSave)
-        {
-            Log($"[Lifecycle] No pending settings to flush for {reason}.");
-            DrainLogQueue();
-            return;
-        }
-
-        Log($"[Lifecycle] Flushing settings for {reason}.");
-        try
-        {
-            Task<bool> flushTask = Task.Run(
-                () => SettingsService.FlushPendingSaveAsync(notifySubscribers: false));
-            if (!flushTask.Wait(TimeSpan.FromSeconds(3)))
-            {
-                Log($"[Lifecycle] Settings flush timed out for {reason}.");
-            }
-            else if (!flushTask.Result)
-            {
-                Log($"[Lifecycle] Settings flush failed for {reason}.");
-            }
-        }
-        catch (Exception ex)
-        {
-            Log($"[Lifecycle] Settings flush threw for {reason}: {ex}");
-        }
-
-        // The log queue is asynchronous; the OS terminates the process the
-        // moment this returns, so the tail lines (including the flush
-        // result itself) must be pushed out here or they are lost.
         DrainLogQueue();
+
+        void Capture(Func<Task?> start)
+        {
+            try { if (start() is { } write) writes.Add(write); }
+            catch (Exception ex) { Log($"[Lifecycle] Capture failed for {reason} hr=0x{ex.HResult:X8}."); }
+        }
     }
 
     private void ScheduleBackgroundUpdateCheck()
     {
-        if (DistributionService.IsMicrosoftStore || DistributionService.IsPackaged)
+        if (DistributionService.IsMicrosoftStore || DistributionService.IsPackaged || DistributionService.IsPlatformManaged)
         {
             return;
         }
@@ -3398,7 +3407,10 @@ public partial class App : Application
             OrganizationHistoryEntry? history = SettingsService.OrganizationHistory.Entries
                 .FirstOrDefault(entry =>
                     string.Equals(entry.Id, historyId, StringComparison.Ordinal));
-            await OrganizerService.UndoAsync(historyId);
+            bool restoresPublic = history?.Items.Any(item =>
+                item.SourceScope == DesktopOrganizationSourceScope.Public) == true;
+            await OrganizerService.UndoAsync(historyId, restoresPublic
+                ? (TrayHostWindowHandle != IntPtr.Zero ? TrayHostWindowHandle : new IntPtr(-1)) : IntPtr.Zero);
             if (WidgetManager is not null && history is not null)
             {
                 foreach (string widgetId in history.Items
@@ -3413,6 +3425,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log($"[DesktopAutoOrganization] Notification undo failed: {ex}");
+            ShowShortcutRetryNotice();
         }
     }
 
@@ -3844,7 +3857,7 @@ public partial class App : Application
         string? readyInstaller = AppUpdateService.LastDownloadedInstallerPath;
         if (!UpdateAutoDownloadPolicy.ShouldAutoDownload(
                 SettingsService.Settings.AutoDownloadUpdates,
-                isDirectInstallerDelivery: !DistributionService.IsMicrosoftStore,
+                isDirectInstallerDelivery: AppUpdateService.DeliveryKind == AppUpdateDeliveryKind.DirectInstaller,
                 isMeteredConnection: UpdateNetworkCostPolicy.IsMeteredConnection(),
                 isDownloadInProgress: AppUpdateService.IsDownloadInProgress,
                 hasReadyInstaller: readyInstaller is not null && File.Exists(readyInstaller)))
@@ -4838,51 +4851,50 @@ public partial class App : Application
     /// restart, or a mapped-drive reconnection. Reconcile lightweight external
     /// state without rebuilding the whole application on every activation.
     /// </summary>
-    private void ScheduleExternalStateRecovery()
+    private LifecycleRecovery ExternalRecovery => _externalRecovery ??=
+        new LifecycleRecovery(RecoverExternalStateAsync, TimeSpan.FromMilliseconds(650));
+
+    private void ScheduleExternalStateRecovery(RecoveryScope scope = RecoveryScope.All)
     {
-        if (Interlocked.Exchange(ref _externalStateRecoveryScheduled, 1) != 0)
+        if (IsShuttingDown) return;
+        if (!UiDispatcherQueue.HasThreadAccess)
         {
+            UiDispatcherQueue.TryEnqueue(() => ScheduleExternalStateRecovery(scope));
             return;
         }
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(650).ConfigureAwait(false);
-                UiDispatcherQueue?.TryEnqueue(() => _ = RecoverExternalStateAsync());
-            }
-            catch (Exception ex)
-            {
-                Log($"[Lifecycle] External state recovery scheduling failed: {ex.Message}");
-                Volatile.Write(ref _externalStateRecoveryScheduled, 0);
-            }
-        });
+        SafeFireAndForget(() => ExternalRecovery.Request(scope));
     }
 
-    private async Task RecoverExternalStateAsync()
+    private async Task RecoverExternalStateAsync(RecoveryScope scope)
     {
+        if (IsShuttingDown) return;
         try
         {
-            _quickCaptureSettings?.RefreshFromSettings();
-
-            if (WidgetManager is not null)
+            if ((scope & RecoveryScope.ShellArtwork) != 0)
             {
-                WidgetManager.RefreshTodoWidgetsForDateRollover();
-
-                string[] fileWidgetIds = SettingsService.Settings.Widgets
-                    .Where(widget => widget.WidgetKind == WidgetKind.File &&
-                                     !widget.IsDisabled &&
-                                     !SettingsService.Settings.DeletedWidgetIds.Contains(widget.Id))
-                    .Select(widget => widget.Id)
-                    .ToArray();
-
-                foreach (string widgetId in fileWidgetIds)
+                await IconHelper.InvalidateShellArtworkAsync();
+                if (IsShuttingDown) return;
+                if (_searchPopupWindow is { IsPopupVisible: true } popup)
+                    SafeFireAndForget(popup.RefreshShellArtworkAsync);
+            }
+            if ((scope & RecoveryScope.Widgets) != 0) _quickCaptureSettings?.RefreshFromSettings();
+            if (WidgetManager is { } manager)
+            {
+                if ((scope & RecoveryScope.Calendar) != 0) manager.RefreshTodoWidgetsForDateRollover();
+                if ((scope & RecoveryScope.Files) != 0)
                 {
-                    await WidgetManager.RefreshFileWidgetAsync(widgetId);
+                    var ids = SettingsService.Settings.Widgets
+                        .Where(widget => widget.WidgetKind == WidgetKind.File && !widget.IsDisabled &&
+                            !SettingsService.Settings.DeletedWidgetIds.Contains(widget.Id))
+                        .Select(widget => widget.Id).ToArray();
+                    foreach (var id in ids)
+                    {
+                        if (IsShuttingDown) return;
+                        await manager.RefreshFileWidgetAsync(id);
+                    }
                 }
-
-                await WidgetManager.RefreshCustomWidgetsAfterResumeAsync();
+                if (!IsShuttingDown && (scope & RecoveryScope.Widgets) != 0)
+                    await manager.RefreshCustomWidgetsAfterResumeAsync();
             }
 
             Log("[Lifecycle] External state recovery completed.");
@@ -4890,10 +4902,6 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log($"[Lifecycle] External state recovery failed: {ex.Message}");
-        }
-        finally
-        {
-            Volatile.Write(ref _externalStateRecoveryScheduled, 0);
         }
     }
 
@@ -4904,7 +4912,7 @@ public partial class App : Application
     /// </summary>
     public async Task ForceExternalStateRecoveryAsync()
     {
-        await RecoverExternalStateAsync();
+        await ExternalRecovery.Request(RecoveryScope.All | RecoveryScope.ShellArtwork, immediate: true);
         _displayAreaWatcher?.RefreshNow();
         if (_everythingSearchService is not null &&
             SettingsService.Settings.SearchEverythingEnabled)
@@ -5636,7 +5644,8 @@ public partial class App : Application
             }
 
             bool isVisibleIdleCandidate =
-                MemoryCleanupPolicy.IsVisibleIdleCandidate(activity);
+                MemoryCleanupPolicy.IsVisibleIdleCandidate(activity) &&
+                !s_memoryMaintenance.IsRunning && !IsMemoryMaintenanceBlocked();
             DateTimeOffset maintenanceDueAt = DateTimeOffset.UtcNow;
             if (!_visibleIdleMemoryTracker.Observe(
                     maintenanceDueAt,
@@ -5654,6 +5663,12 @@ public partial class App : Application
                 out long workingSetBefore,
                 out long privateBytesBefore);
 
+            if (WidgetManager?.HasProtectedMemoryInteraction == true)
+            {
+                nextScheduleDelay = GetVisibleIdleMaintenanceScheduleDelay(performance);
+                return;
+            }
+
             Localized.PruneDeadTargets();
             WidgetTextShadow.CompactTrackedReferences();
             LocalizationService?.TrimInactiveLocaleDictionaries();
@@ -5667,7 +5682,6 @@ public partial class App : Application
             TimeSpan? lyricsPendingDelay =
                 DeskBox.Services.Lyrics.LocalFileLyricsProvider.TrimIdleDirectoryIndex();
             WidgetManager?.ReleaseIdleWidgetDetachPlacementPreview();
-            WidgetManager?.RunLongHiddenNoRebuildMaintenance();
             if (string.Equals(
                     performance.HiddenCacheCleanupScope,
                     PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
@@ -5773,7 +5787,8 @@ public partial class App : Application
             IsInProcessDeskBoxWindow(Win32Helper.WindowFromPoint(cursor));
         return new MemoryCleanupActivitySnapshot(
             HasVisibleWidgets: visibility.HasNativeVisibleWidgets,
-            IsWidgetInteractionActive: widgetManager?.IsWidgetInteractionActive == true,
+            IsWidgetInteractionActive: widgetManager?.IsWidgetInteractionActive == true ||
+                                       (!visibility.HasNativeVisibleWidgets && visibility.LogicalVisibleCount > 0),
             IsSettingsOpen: IsSettingsHostBlockingMemoryCleanup || GetVisibleSettingsWindowHandle() != IntPtr.Zero,
             IsOnboardingOpen: _onboardingWindow is not null,
             IsSearchPopupVisible: _searchPopupWindow?.IsBlockingMemoryCleanup == true ||
@@ -5804,7 +5819,7 @@ public partial class App : Application
     {
         CancelBackgroundMemoryCleanupDelay();
         Win32Helper.TrySetCurrentProcessMemoryPriority(lowPriority: false);
-        Current._immediateHiddenWorkingSetTrimTracker.CancelPending();
+        Current._hiddenTrimTransition.CancelPending();
 
         int generation = Interlocked.Increment(
             ref s_backgroundMemoryCleanupGeneration);
@@ -5869,6 +5884,7 @@ public partial class App : Application
 
     internal static void NotifyMemoryCleanupActivity()
     {
+        s_memoryMaintenance.Invalidate();
         if (Application.Current is App app)
         {
             app._visibleIdleMemoryTracker.Reset();
@@ -6375,6 +6391,67 @@ public partial class App : Application
                 }
 
                 if (dueStages.HasFlag(
+                        BackgroundMemoryCleanupStage.LongHiddenMaintenance))
+                {
+                    if (!CanRunBackgroundMemoryCleanup())
+                    {
+                        state.ActivityRetryCount++;
+                        activityBackoffAttempt++;
+                        TimeSpan retryDelay =
+                            MemoryCleanupPolicy.GetCappedBackgroundRetryDelay(
+                                activityBackoffAttempt,
+                                BackgroundMemoryCleanupRetryDelaySeconds,
+                                BackgroundMemoryCleanupMaximumRetryDelaySeconds);
+                        await Task.Delay(retryDelay, cancellationToken);
+                        continue;
+                    }
+
+                    PerformanceLogger.Mark(
+                        "BackgroundMemoryLongHiddenMaintenanceTriggered",
+                        $"generation={generation}");
+                    // Release the disconnected resources once, even if the last
+                    // collection is still in cooldown. A retry only runs the
+                    // outstanding GC stage. Never rewalk all hosts on a retry.
+                    int hostCount;
+                    int releasedCachedContents = 0;
+                    if (string.Equals(cleanupScope,
+                            PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
+                            StringComparison.Ordinal))
+                    {
+                        var release = WidgetManager?.ReleaseLongHiddenInactiveContent() ?? default;
+                        hostCount = release.ContentHostCount;
+                        releasedCachedContents = release.CachedContentCount;
+                        state.ReleasedCachedContentCount += releasedCachedContents;
+                    }
+                    else
+                    {
+                        hostCount = WidgetManager?.RunLongHiddenNoRebuildMaintenance().ContentHostCount ?? 0;
+                    }
+                    state.MaintainedContentHostCount += hostCount;
+                    string maintenanceDetails =
+                        $"generation={generation} " +
+                        $"hosts={hostCount} " +
+                        $"releasedCachedContents={releasedCachedContents} " +
+                        $"fullViewRebuilds=0 warmViewsPreserved=true";
+                    Log(
+                        $"[Memory] Long-hidden no-rebuild maintenance completed " +
+                        maintenanceDetails);
+                    PerformanceLogger.Mark(
+                        "LongHiddenWidgetNoRebuildMaintenanceCompleted",
+                        maintenanceDetails);
+                    state.CompletedStages |=
+                        BackgroundMemoryCleanupStage.LongHiddenMaintenance;
+                    activityBackoffAttempt = 0;
+                    loggedWaitReason = null;
+                    if (releasedCachedContents > 0)
+                    {
+                        await Task.Yield();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (generation != Volatile.Read(ref s_backgroundMemoryCleanupGeneration)) return;
+                    }
+                }
+
+                if (dueStages.HasFlag(
                         BackgroundMemoryCleanupStage.DeepFinalizerCollection))
                 {
                     // Warm retention deliberately stops at cache eviction. A
@@ -6448,59 +6525,6 @@ public partial class App : Application
                             BackgroundMemoryCleanupStage.DeepFinalizerCollection;
                     }
 
-                    activityBackoffAttempt = 0;
-                    loggedWaitReason = null;
-                }
-
-                if (dueStages.HasFlag(
-                        BackgroundMemoryCleanupStage.LongHiddenMaintenance))
-                {
-                    if (!CanRunBackgroundMemoryCleanup())
-                    {
-                        state.ActivityRetryCount++;
-                        activityBackoffAttempt++;
-                        TimeSpan retryDelay =
-                            MemoryCleanupPolicy.GetCappedBackgroundRetryDelay(
-                                activityBackoffAttempt,
-                                BackgroundMemoryCleanupRetryDelaySeconds,
-                                BackgroundMemoryCleanupMaximumRetryDelaySeconds);
-                        await Task.Delay(retryDelay, cancellationToken);
-                        continue;
-                    }
-
-                    PerformanceLogger.Mark(
-                        "BackgroundMemoryLongHiddenMaintenanceTriggered",
-                        $"generation={generation}");
-                    LongHiddenWidgetMaintenanceResult maintenanceResult =
-                        WidgetManager?.RunLongHiddenNoRebuildMaintenance() ??
-                        default;
-                    state.MaintainedContentHostCount +=
-                        maintenanceResult.ContentHostCount;
-                    int releasedCachedContents = 0;
-                    if (string.Equals(
-                            cleanupScope,
-                            PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
-                            StringComparison.Ordinal))
-                    {
-                        LongHiddenWidgetResourceReleaseResult releaseResult =
-                            WidgetManager?.ReleaseLongHiddenInactiveContent() ??
-                            default;
-                        releasedCachedContents = releaseResult.CachedContentCount;
-                        state.ReleasedCachedContentCount += releasedCachedContents;
-                    }
-                    string maintenanceDetails =
-                        $"generation={generation} " +
-                        $"hosts={maintenanceResult.ContentHostCount} " +
-                        $"releasedCachedContents={releasedCachedContents} " +
-                        $"fullViewRebuilds=0 warmViewsPreserved=true";
-                    Log(
-                        $"[Memory] Long-hidden no-rebuild maintenance completed " +
-                        maintenanceDetails);
-                    PerformanceLogger.Mark(
-                        "LongHiddenWidgetNoRebuildMaintenanceCompleted",
-                        maintenanceDetails);
-                    state.CompletedStages |=
-                        BackgroundMemoryCleanupStage.LongHiddenMaintenance;
                     activityBackoffAttempt = 0;
                     loggedWaitReason = null;
                 }
@@ -6602,7 +6626,7 @@ public partial class App : Application
 
     private bool CanRunBackgroundMemoryCleanup()
     {
-        if (!CanArmBackgroundMemoryCleanup(out _))
+        if (s_memoryMaintenance.IsRunning || !CanArmBackgroundMemoryCleanup(out _))
         {
             return false;
         }
@@ -6612,7 +6636,8 @@ public partial class App : Application
         // before touching caches or running the finalizer collection.
         MemoryCleanupActivitySnapshot activity =
             CaptureMemoryCleanupActivity();
-        return MemoryCleanupPolicy.IsDeepCleanupCandidate(activity);
+        return MemoryCleanupPolicy.IsDeepCleanupCandidate(activity) &&
+            !IsMemoryMaintenanceBlocked() && WidgetManager?.HasProtectedMemoryInteraction != true;
     }
 
     private string DescribeBackgroundMemoryCleanupBlockReason()
@@ -6654,10 +6679,8 @@ public partial class App : Application
             return Task.FromResult(false);
         }
 
-        using var process = Process.GetCurrentProcess();
-        process.Refresh();
-        long workingSetBefore = process.WorkingSet64;
-        long privateBytesBefore = process.PrivateMemorySize64;
+        _ = Win32Helper.TryGetCurrentProcessMemoryBytes(
+            out long workingSetBefore, out long privateBytesBefore);
         long managedHeapBefore = GC.GetGCMemoryInfo().HeapSizeBytes;
 
         Localized.PruneDeadTargets();
@@ -6730,14 +6753,15 @@ public partial class App : Application
                 "[Memory] Background soft cleanup completed while UI activity resumed");
         }
 
-        process.Refresh();
+        _ = Win32Helper.TryGetCurrentProcessMemoryBytes(
+            out long workingSetAfter, out long privateBytesAfter);
         long managedHeapAfter = GC.GetGCMemoryInfo().HeapSizeBytes;
         Log(
             $"[Memory] Background soft cleanup completed hiddenSeconds={hiddenDelaySeconds} " +
             $"workingSetBeforeMB={workingSetBefore / (1024.0 * 1024):F1} " +
-            $"workingSetAfterMB={process.WorkingSet64 / (1024.0 * 1024):F1} " +
+            $"workingSetAfterMB={workingSetAfter / (1024.0 * 1024):F1} " +
             $"privateBeforeMB={privateBytesBefore / (1024.0 * 1024):F1} " +
-            $"privateAfterMB={process.PrivateMemorySize64 / (1024.0 * 1024):F1} " +
+            $"privateAfterMB={privateBytesAfter / (1024.0 * 1024):F1} " +
             $"managedHeapBeforeMB={managedHeapBefore / (1024.0 * 1024):F1} " +
             $"managedHeapAfterMB={managedHeapAfter / (1024.0 * 1024):F1} " +
             $"cleanupScope={cleanupScope} result={state.SoftCleanupResult} " +
@@ -6764,37 +6788,12 @@ public partial class App : Application
             return false;
         }
 
-        LongHiddenWidgetResourceReleaseResult preCollectRelease =
-            WidgetManager?.ReleaseLongHiddenInactiveContent() ?? default;
-        state.ReleasedCachedContentCount += preCollectRelease.CachedContentCount;
-        if (preCollectRelease.CachedContentCount > 0)
-        {
-            await Task.Yield();
-        }
-
-        return await RunBackgroundDeepMemoryCleanupCoreAsync(
-            generation,
-            triggerReason,
-            state);
-    }
-
-    private async Task<bool> RunBackgroundDeepMemoryCleanupCoreAsync(
-        int generation,
-        string triggerReason,
-        BackgroundMemoryCleanupOutcomeState state)
-    {
-        if (generation !=
-                Volatile.Read(ref s_backgroundMemoryCleanupGeneration) ||
-            !CanRunBackgroundMemoryCleanup())
-        {
-            return false;
-        }
-
         MemoryCleanupDiagnosticSnapshot before =
             CaptureMemoryCleanupDiagnosticSnapshot();
-        MemoryReclaimResult reclaimResult = await Task.Run(
-            () => MemoryReclaimer.TryCollect(
-                $"background:{triggerReason}"));
+        MemoryReclaimResult reclaimResult = await CollectWhenIdleAsync(
+            $"background:{triggerReason}",
+            () => generation == Volatile.Read(ref s_backgroundMemoryCleanupGeneration) &&
+                  CanArmBackgroundMemoryCleanup(out _));
         state.DeepReclaimResult = reclaimResult.Status.ToString();
         state.DeepReclaimExecuted = reclaimResult.Executed;
         state.DeepReclaimDurationMilliseconds =
@@ -6802,21 +6801,14 @@ public partial class App : Application
         state.DeepReclaimReleasedHeapBytes =
             reclaimResult.ReleasedHeapBytes;
 
-        // The pre-1.4.5 idle trim: page everything out once the user is fully
-        // away. This stage only runs after every widget is hidden and all
-        // activity gates cleared, so no visible surface can jitter from the
-        // back-faults. Advancing the epoch lets widgets re-prime warmed layout
-        // state lazily when they come back.
-        bool workingSetTrimmed = false;
-        if (reclaimResult.Executed &&
-            SettingsService.Settings.Performance.IdleWorkingSetTrimEnabled)
-        {
-            workingSetTrimmed = Win32Helper.TrimWorkingSet();
-            CompleteWorkingSetTrim(workingSetTrimmed, triggerReason);
-        }
+        // Never trim as a side effect of a collection. A reveal, settings
+        // change or a new hidden session can arrive while finalizers run.
+        if (generation != Volatile.Read(ref s_backgroundMemoryCleanupGeneration) ||
+            IsShuttingDown || !CanRunBackgroundMemoryCleanup())
+            return reclaimResult.Executed;
 
-        if (reclaimResult.Status is MemoryReclaimStatus.SkippedCooldown
-            or MemoryReclaimStatus.SkippedInProgress)
+        const bool workingSetTrimmed = false;
+        if (reclaimResult.Deferred)
         {
             LogVerbose(
                 $"[Memory] Deep finalizer cleanup deferred " +
@@ -6850,19 +6842,15 @@ public partial class App : Application
             $"releasedPrivateMB={reclaimResult.ReleasedPrivateBytes / (1024.0 * 1024):F1} " +
             $"reason={triggerReason}");
 
-        // A cooldown or in-progress veto must not consume the deep stage: the
-        // scheduler used to treat it as completed, so the finalizer collection
-        // never actually ran for that hidden session. Returning false makes
-        // the pipeline back off and retry until the cooldown window elapses.
-        return reclaimResult.Status is not (MemoryReclaimStatus.SkippedCooldown
-            or MemoryReclaimStatus.SkippedInProgress);
+        return true;
     }
 
     private bool CanRunDeepMemoryCleanup(out string blockReason)
     {
         MemoryCleanupActivitySnapshot activity =
             CaptureMemoryCleanupActivity();
-        if (!MemoryCleanupPolicy.IsDeepCleanupCandidate(activity))
+        if (!MemoryCleanupPolicy.IsDeepCleanupCandidate(activity) ||
+            IsMemoryMaintenanceBlocked() || WidgetManager?.HasProtectedMemoryInteraction == true)
         {
             if (activity.IsSettingsOpen)
             {
@@ -6935,9 +6923,13 @@ public partial class App : Application
 
         MemoryCleanupDiagnosticSnapshot before =
             CaptureMemoryCleanupDiagnosticSnapshot();
-        MemoryReclaimResult reclaimResult = await Task.Run(
-            () => MemoryReclaimer.TryCollect($"heavy-operation:{reason}"));
-        if (reclaimResult.Status is MemoryReclaimStatus.SkippedCooldown or MemoryReclaimStatus.SkippedInProgress)
+        MemoryReclaimResult reclaimResult = await CollectWhenIdleAsync(
+            $"heavy-operation:{reason}",
+            () => generation == Volatile.Read(ref s_lightMemoryCleanupGeneration) &&
+                  (requiredBackgroundGeneration is null ||
+                   requiredBackgroundGeneration == Volatile.Read(ref s_backgroundMemoryCleanupGeneration)));
+        if (generation != Volatile.Read(ref s_lightMemoryCleanupGeneration)) return;
+        if (reclaimResult.Deferred)
         {
             ScheduleHeavyOperationDeepMemoryCleanupRetry(reason, requiredBackgroundGeneration, reclaimResult.Detail, reclaimResult.Status == MemoryReclaimStatus.SkippedCooldown);
             return;
@@ -7032,9 +7024,31 @@ public partial class App : Application
     }
 
     private bool QueueInstallShutdown(Func<bool> commit) =>
-        !IsShuttingDown && UiDispatcherQueue.TryEnqueue(() =>
+        CanReleaseProfile() && UiDispatcherQueue.TryEnqueue(() =>
         {
-            if (!IsShuttingDown && commit()) SafeFireAndForget(ShutdownForUpdateAsync, "update-shutdown");
+            SafeFireAndForget(async () =>
+            {
+                string failure = "files-in-use";
+                if (CanReleaseProfile())
+                {
+                    if (!await SettingsService.FlushPendingSaveAsync(notifySubscribers: false))
+                        failure = "storage-failed";
+                    else if (CanReleaseProfile() && commit())
+                    {
+                        await ShutdownForUpdateAsync();
+                        return;
+                    }
+                }
+                // The settings host already received the scheduling receipt.
+                // If the final save or handoff fails, keep the app running
+                // and replace the pending "Installing" state with the reason.
+                if (IsShuttingDown) return;
+#if DESKBOX_NATIVE_AOT && DESKBOX_AOT_SMOKE_HARNESS
+                QueueInProcessUpdateInstallResultForSmoke(failure);
+#else
+                ShowSettingsViaHost("About", null, installResult: failure);
+#endif
+            }, "update-shutdown");
         });
 
     public async Task ShutdownForUpdateAsync()
@@ -7282,9 +7296,9 @@ public partial class App : Application
             ShutdownStep.Sync("diagnostics", () => { _diagnosticsService?.Dispose(); _diagnosticsService = null; }),
             ShutdownStep.Bounded("quick-capture", () =>
             {
-                    _quickCaptureWindowCoordinator?.CloseAll();
+                    var closing = _quickCaptureWindowCoordinator?.CloseAll() ?? Task.CompletedTask;
                     _quickCaptureMirrorService?.Dispose();
-                    return _quickCaptureSettings?.StopAsync() ?? Task.CompletedTask;
+                    return Task.WhenAll(closing, _quickCaptureSettings?.StopAsync() ?? Task.CompletedTask);
                 },
                 shutdownGrace),
             ShutdownStep.Sync("desktop-organization-watcher", () =>
@@ -7293,6 +7307,7 @@ public partial class App : Application
                 {
                     DesktopAutoOrganizationWatcher.ItemOrganized -= ShowDesktopAutoOrganizationNotification;
                     DesktopAutoOrganizationWatcher.ShortcutAutoUpdated -= ShowDesktopShortcutAutoUpdateNotification;
+                    DesktopAutoOrganizationWatcher.PublicReviewRequested -= ShowPublicReviewNotification;
                     DesktopAutoOrganizationWatcher.Dispose();
                     DesktopAutoOrganizationWatcher = null;
                 }

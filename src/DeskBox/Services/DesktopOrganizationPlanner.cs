@@ -43,12 +43,24 @@ public sealed class DesktopOrganizationPlanner
         bool enforceDesktopNonOverlap =
             !string.IsNullOrWhiteSpace(scan.DesktopPath) &&
             !FileService.PathsOverlap(normalizedRoot, scan.DesktopPath);
+        // A single tray click or drop opts in that path only. Never expand
+        // the scope of its siblings, including when the preview is refreshed.
         var selectedItems = scan.Items.Select(item =>
-            (item.SourceScope == DesktopOrganizationSourceScope.Public ? includePublicDesktop : includePersonalDesktop)
-                ? item
-                : item with { ExclusionReason = DesktopOrganizationExclusionReason.SourceNotSelected }).ToList();
+        {
+            bool sourceSelected = item.SourceScope == DesktopOrganizationSourceScope.Public
+                ? includePublicDesktop : includePersonalDesktop;
+            // Preserve real exclusions: an unchecked source must never make a
+            // system file, placeholder or reparse point look selectable.
+            if (!item.IsEligible || sourceSelected || optedInSourcePaths?.Contains(item.SourcePath) == true)
+                return item;
+            return item with { ExclusionReason = DesktopOrganizationExclusionReason.SourceNotSelected };
+        }).ToList();
 
-        if (includePersonalDesktop && includePublicDesktop)
+        bool personalSelected = includePersonalDesktop || selectedItems.Any(item =>
+            item.SourceScope == DesktopOrganizationSourceScope.Personal && item.IsEligible);
+        bool publicSelected = includePublicDesktop || selectedItems.Any(item =>
+            item.SourceScope == DesktopOrganizationSourceScope.Public && item.IsEligible);
+        if (personalSelected && publicSelected)
         {
             DesktopOrganizationScanner.ApplyQuickBatchLimit(selectedItems, optedInSourcePaths);
         }
@@ -155,8 +167,8 @@ public sealed class DesktopOrganizationPlanner
             DesktopPath = scan.DesktopPath,
             PublicDesktopPath = scan.PublicDesktopPath,
             PublicDesktopUnavailable = scan.PublicDesktopUnavailable,
-            IncludePersonalDesktop = includePersonalDesktop,
-            IncludePublicDesktop = includePublicDesktop,
+            IncludePersonalDesktop = personalSelected,
+            IncludePublicDesktop = publicSelected,
             SourceItems = scan.Items.ToList(),
             StorageRootPath = normalizedRoot,
             Targets = targets.Values

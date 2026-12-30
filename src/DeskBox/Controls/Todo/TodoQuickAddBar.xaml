@@ -3,6 +3,7 @@
     x:Class="DeskBox.Controls.Todo.TodoQuickAddBar"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:DeskBox.Controls"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     IsTabStop="False"
@@ -15,7 +16,7 @@
             Padding="8,6"
             HorizontalAlignment="Stretch"
             HorizontalContentAlignment="Stretch"
-            AutomationProperties.Name="{x:Bind PlaceholderText, Mode=OneWay}"
+            AutomationProperties.Name="{x:Bind CollapsedCardText, Mode=OneWay}"
             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
             BorderBrush="Transparent"
             BorderThickness="0"
@@ -31,15 +32,16 @@
                 <FontIcon
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
-                    FontSize="13.5"
+                    FontSize="15"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Glyph="&#xE710;" />
+                    Glyph="{x:Bind CollapsedActionGlyph, Mode=OneWay}" />
                 <TextBlock
                     Grid.Column="1"
                     Margin="2,0,0,0"
                     VerticalAlignment="Center"
                     FontSize="{x:Bind InputFontSize, Mode=OneWay}"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                    FontWeight="SemiBold"
                     MaxLines="1"
                     Text="{x:Bind CollapsedCardText, Mode=OneWay}"
                     TextTrimming="CharacterEllipsis" />
@@ -65,7 +67,7 @@
                 <TextBox
                     x:Name="InlineComposerTextBox"
                     Grid.Row="0"
-                    MinHeight="60"
+                    MinHeight="44"
                     MaxHeight="136"
                     Padding="2,2,2,4"
                     VerticalContentAlignment="Top"
@@ -105,7 +107,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Orientation="Horizontal" Spacing="2">
+                    <controls:WrapFlowPanel HorizontalSpacing="2" VerticalSpacing="2" VerticalAlignment="Center">
                         <Grid x:Name="ManualDueSlot">
                             <Border
                                 Background="{ThemeResource SubtleFillColorSecondaryBrush}"
@@ -255,45 +257,29 @@
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 Glyph="&#xE8A7;" />
                         </Button>
-                    </StackPanel>
+                    </controls:WrapFlowPanel>
 
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+                    <StackPanel Grid.Column="1" VerticalAlignment="Bottom" Orientation="Horizontal" Spacing="2">
                         <Button
                             x:Name="InlineComposerCancelButton"
-                            Width="26"
-                            Height="26"
-                            MinWidth="26"
-                            MinHeight="26"
-                            Padding="0"
+                            MinWidth="28" MinHeight="28" Padding="6,2"
                             AutomationProperties.Name="{x:Bind CancelTooltipText, Mode=OneWay}"
                             Click="InlineComposerCancelButton_Click"
-                            IsTabStop="False"
-                            Style="{StaticResource WidgetCompactIconButtonStyle}"
+                            Style="{StaticResource SubtleButtonStyle}"
                             ToolTipService.ToolTip="{x:Bind CancelTooltipText, Mode=OneWay}">
-                            <FontIcon
-                                FontSize="11"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Glyph="&#xE711;" />
+                            <TextBlock FontSize="12" MaxLines="1" TextTrimming="CharacterEllipsis"
+                                Text="{x:Bind CancelTooltipText, Mode=OneWay}" />
                         </Button>
-
                         <Button
                             x:Name="InlineComposerSaveButton"
-                            Width="26"
-                            Height="26"
-                            MinWidth="26"
-                            MinHeight="26"
-                            Padding="0"
+                            MinWidth="40" MinHeight="28" Padding="10,2" CornerRadius="5"
                             AutomationProperties.Name="{x:Bind SaveTooltipText, Mode=OneWay}"
                             Click="InlineComposerSaveButton_Click"
-                            Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                             IsEnabled="{x:Bind CanSaveDraft, Mode=OneWay}"
-                            IsTabStop="False"
-                            Opacity="{x:Bind SaveButtonOpacity, Mode=OneWay}"
-                            Style="{StaticResource WidgetCompactIconButtonStyle}"
-                            ToolTipService.ToolTip="{x:Bind SaveTooltipText, Mode=OneWay}">
-                            <FontIcon
-                                FontSize="12"
-                                Glyph="&#xE73E;" />
+                            Style="{StaticResource AccentButtonStyle}"
+                            ToolTipService.ToolTip="{x:Bind HintText, Mode=OneWay}">
+                            <TextBlock FontSize="12" FontWeight="SemiBold" MaxLines="1" TextTrimming="CharacterEllipsis"
+                                Text="{x:Bind SaveTooltipText, Mode=OneWay}" />
                         </Button>
                     </StackPanel>
                 </Grid>

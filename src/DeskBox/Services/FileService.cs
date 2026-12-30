@@ -77,10 +77,20 @@ public sealed partial class FileService
         string DestinationPath,
         bool SourceIsDirectory = false)
     {
+        internal FileTransferSources.Entry? OriginalSource { get; init; }
         internal Func<bool>? VerifyBeforeMove { get; init; }
+
+        internal void ValidateSource(bool move)
+        {
+            if (move)
+                DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(SourcePath);
+            OriginalSource?.Verify(SourcePath, move);
+            OriginalSource?.Destination?.Verify(Path.GetDirectoryName(DestinationPath)!);
+        }
 
         internal void ValidateReplay()
         {
+            ValidateSource(move: true);
             if (VerifyBeforeMove?.Invoke() == false)
                 throw new IOException("The recorded source or destination has changed.");
         }
@@ -95,7 +105,6 @@ public sealed partial class FileService
         DateTime? CreatedAt,
         DateTime? LastModified,
         int? FolderItemCount,
-        bool IsFiltered = false,
         long LastWriteTimeUtcTicks = 0,
         bool IsCloudUnhydrated = false);
 
@@ -126,6 +135,7 @@ public sealed partial class FileService
 
     public sealed record FileTransferPlan(string SourcePath, string DestinationPath)
     {
+        internal FileTransferSources.Entry? OriginalSource { get; init; }
         internal Func<bool>? VerifyBeforeMove { get; init; }
     }
 
@@ -436,188 +446,6 @@ public sealed partial class FileService
         return items;
     }
 
-    internal async Task<FolderEnumerationResult> EnumerateDirectoryForRefreshAsync(
-        string directoryPath,
-        bool hideShortcutArrowOverlay = false,
-        bool showImageFilesAsIcons = false,
-        bool showFileExtensions = false,
-        bool hideShortcutExtensionWhenShowingFileExtensions = true,
-        bool loadIcons = false,
-        bool loadFolderItemCounts = false)
-    {
-        if (!TryResolveExistingPathForTraversal(directoryPath, out string normalizedRoot))
-        {
-            return new FolderEnumerationResult(FolderSnapshotStatus.Unavailable, []);
-        }
-
-        // One directory-stream pass returns names, attributes, sizes, and
-        // timestamps together on NTFS. The previous implementation listed
-        // bare paths first and then re-stat'ed every entry five to six times,
-        // which dominated large-folder load time (measured ~226 ms for 2088
-        // items, roughly 0.1 ms per item).
-        (List<FileSystemEntrySnapshot> Entries, FolderSnapshotStatus Status) enumeration =
-            await Task.Run(() => EnumerateSnapshotsFromDirectoryStream(
-                normalizedRoot,
-                loadFolderItemCounts));
-        if (!FolderSnapshotStatusPolicy.IsSuccessful(enumeration.Status))
-        {
-            return new FolderEnumerationResult(enumeration.Status, []);
-        }
-
-        // Stability pass, same contract as before: entries that changed
-        // between the two passes mark the view partial instead of silently
-        // showing a torn snapshot. Both sets are unfiltered; hidden entries
-        // participate in the comparison and are dropped when items build.
-        FolderPathSnapshot after = await CaptureDirectChildSnapshotAsync(directoryPath);
-        bool partial =
-            !FolderSnapshotStatusPolicy.IsSuccessful(after.Status) ||
-            !enumeration.Entries.Select(entry => entry.Path)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase)
-                .SetEquals(after.Paths);
-
-        var items = new List<WidgetItem>(enumeration.Entries.Count);
-        int sortOrder = 0;
-        foreach (FileSystemEntrySnapshot entry in enumeration.Entries
-                     .Where(entry => !entry.IsFiltered)
-                     .OrderBy(entry => !entry.IsFolder)
-                     .ThenBy(entry => entry.Name, NaturalStringComparer.CurrentCultureIgnoreCase))
-        {
-            WidgetItem item = await CreateWidgetItemAsync(
-                entry,
-                hideShortcutArrowOverlay,
-                showImageFilesAsIcons,
-                showFileExtensions,
-                hideShortcutExtensionWhenShowingFileExtensions,
-                loadIcons,
-                loadShortcutTarget: false);
-            item.SortOrder = sortOrder++;
-            items.Add(item);
-        }
-
-        FolderSnapshotStatus status = partial
-            ? FolderSnapshotStatus.Partial
-            : items.Count == 0
-                ? FolderSnapshotStatus.SuccessEmpty
-                : FolderSnapshotStatus.SuccessWithItems;
-        return new FolderEnumerationResult(
-            status,
-            items);
-    }
-
-    /// <summary>
-    /// Materializes direct-child snapshots from a single NTFS directory
-    /// stream. The stream already carries attributes, sizes, and timestamps,
-    /// so no per-entry re-stat is needed for files. Folders keep the previous
-    /// per-folder stat behavior (junction-resolved timestamps and, when
-    /// requested, child counts), which is why they are re-read here — folders
-    /// are a small minority of a large directory.
-    /// </summary>
-    private static (List<FileSystemEntrySnapshot> Entries, FolderSnapshotStatus Status)
-        EnumerateSnapshotsFromDirectoryStream(
-            string normalizedRoot,
-            bool loadFolderItemCounts)
-    {
-        var entries = new List<FileSystemEntrySnapshot>();
-        try
-        {
-            var enumerable = new FileSystemEnumerable<FileSystemEntrySnapshot>(
-                normalizedRoot,
-                (ref FileSystemEntry entry) =>
-                {
-                    bool isFolder = entry.IsDirectory;
-                    string fullPath = entry.ToFullPath();
-                    string fileName = entry.FileName.ToString();
-                    // Hidden entries and desktop.ini stay in the snapshot so
-                    // the stability pass compares like-for-like path sets
-                    // (the plain re-enumeration does not filter); they are
-                    // dropped when the visible item list is built.
-                    // Stale Steam game shortcuts (.url whose game is
-                    // uninstalled) are deliberately NOT filtered: opening
-                    // them launches Steam's install flow, so they remain
-                    // useful and must stay visible in the box.
-                    bool isFiltered =
-                        entry.Attributes.HasFlag(System.IO.FileAttributes.Hidden) ||
-                        entry.FileName.Equals(
-                            "desktop.ini",
-                            StringComparison.OrdinalIgnoreCase);
-                    return new FileSystemEntrySnapshot(
-                        fullPath,
-                        isFolder
-                            ? fileName
-                            : Path.GetFileNameWithoutExtension(fileName),
-                        isFolder,
-                        ShortcutHelper.IsShortcutPath(fullPath),
-                        isFolder ? null : entry.Length,
-                        entry.CreationTimeUtc.LocalDateTime,
-                        entry.LastWriteTimeUtc.LocalDateTime,
-                        null,
-                        isFiltered,
-                        LastWriteTimeUtcTicks: isFolder ? 0 : entry.LastWriteTimeUtc.UtcTicks,
-                        IsCloudUnhydrated: !isFolder &&
-                            DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)entry.Attributes));
-                },
-                new EnumerationOptions
-                {
-                    RecurseSubdirectories = false,
-                    // An unreadable entry is tolerated; the stability pass
-                    // still reports it as reduced visibility via Partial.
-                    IgnoreInaccessible = true,
-                    AttributesToSkip = System.IO.FileAttributes.None,
-                    ReturnSpecialDirectories = false,
-                });
-
-            foreach (FileSystemEntrySnapshot entry in enumerable)
-            {
-                entries.Add(entry);
-            }
-
-            for (int index = 0; index < entries.Count; index++)
-            {
-                FileSystemEntrySnapshot entry = entries[index];
-                if (!entry.IsFolder || entry.IsFiltered)
-                {
-                    continue;
-                }
-
-                string folderAccessPath = entry.Path;
-                _ = TryResolveExistingPathForTraversal(entry.Path, out folderAccessPath);
-                try
-                {
-                    int? folderItemCount = loadFolderItemCounts
-                        ? CountVisibleChildren(folderAccessPath)
-                        : null;
-                    entries[index] = entry with
-                    {
-                        FolderItemCount = folderItemCount,
-                        CreatedAt = Directory.GetCreationTime(folderAccessPath),
-                        LastModified = Directory.GetLastWriteTime(folderAccessPath),
-                    };
-                }
-                catch
-                {
-                    entries[index] = entry with
-                    {
-                        FolderItemCount = loadFolderItemCounts ? 0 : null,
-                    };
-                }
-            }
-
-            return (entries, FolderSnapshotStatus.SuccessWithItems);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return (entries, FolderSnapshotStatus.AccessDenied);
-        }
-        catch (System.Security.SecurityException)
-        {
-            return (entries, FolderSnapshotStatus.AccessDenied);
-        }
-        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
-        {
-            return (entries, FolderSnapshotStatus.Unavailable);
-        }
-    }
-
     internal static Task<FolderPathSnapshot> CaptureDirectChildSnapshotAsync(string directoryPath)
     {
         return Task.Run(() =>
@@ -818,17 +646,10 @@ public sealed partial class FileService
             loadShortcutTarget);
     }
 
-    private async Task<WidgetItem> CreateWidgetItemAsync(
-        FileSystemEntrySnapshot entry,
-        bool hideShortcutArrowOverlay = false,
-        bool showImageFilesAsIcons = false,
-        bool showFileExtensions = false,
-        bool hideShortcutExtensionWhenShowingFileExtensions = true,
-        bool loadIcon = true,
-        bool loadShortcutTarget = true)
+    private static WidgetItem CreateSnapshotItem(
+        FileSystemEntrySnapshot entry, bool showFileExtensions, bool hideShortcutExtensionWhenShowingFileExtensions)
     {
-        using var perfScope = PerformanceLogger.Measure("FileService.CreateWidgetItem", $"path={entry.Path}");
-        var item = new WidgetItem
+        return new WidgetItem
         {
             Path = entry.Path,
             Name = GetDisplayName(
@@ -847,29 +668,43 @@ public sealed partial class FileService
             IsFolderItemCountLoaded = !entry.IsFolder || entry.FolderItemCount.HasValue,
             TargetPath = entry.IsShortcut ? string.Empty : entry.Path
         };
+    }
 
-        if (item.IsShortcut && loadShortcutTarget)
+    private async Task<WidgetItem> CreateWidgetItemAsync(
+        FileSystemEntrySnapshot entry,
+        bool hideShortcutArrowOverlay = false,
+        bool showImageFilesAsIcons = false,
+        bool showFileExtensions = false,
+        bool hideShortcutExtensionWhenShowingFileExtensions = true,
+        bool loadIcon = true,
+        bool loadShortcutTarget = true)
+    {
+        using var perfScope = PerformanceLogger.Measure("FileService.CreateWidgetItem", $"path={entry.Path}");
+        var item = CreateSnapshotItem(entry, showFileExtensions, hideShortcutExtensionWhenShowingFileExtensions);
+
+        if (item.IsShortcut && loadShortcutTarget && !item.IsCloudUnhydrated)
         {
-            item.TargetPath = await GetStoredShortcutTargetAsync(entry.Path);
+            item.TargetPath = await GetStoredShortcutTargetAsync(entry.Path, forPreview: true);
         }
 
         if (loadIcon)
-        {
-            IconHelper.ResolvedWidgetIconResult resolvedIcon = await GetIconDetailedAsync(
-                entry.Path,
-                hideShortcutArrowOverlay,
-                showImageFilesAsIcons);
-            item.Icon = resolvedIcon.Icon;
-            item.IsSharedTypeIcon = resolvedIcon.IsSharedTypeIcon;
-            item.IsProvisionalIcon = resolvedIcon.Retryable;
-            if (item.Icon is not null && !resolvedIcon.Retryable)
-            {
-                item.HydratedIconFileSize = item.FileSize;
-                item.HydratedIconStamp = item.LastModified;
-            }
-        }
+            await LoadSnapshotIconAsync(item, hideShortcutArrowOverlay, showImageFilesAsIcons);
 
         return item;
+    }
+
+    private async Task LoadSnapshotIconAsync(WidgetItem item, bool hideArrow, bool showAsIcons)
+    {
+        var resolved = await GetIconDetailedAsync(item.Path, hideArrow, showAsIcons);
+        item.Icon = resolved.Icon;
+        item.IconResourcePath = resolved.ResourcePath;
+        item.IsSharedTypeIcon = resolved.IsSharedTypeIcon;
+        item.IsProvisionalIcon = resolved.Retryable;
+        if (item.Icon is not null && !resolved.Retryable)
+        {
+            item.HydratedIconFileSize = item.FileSize;
+            item.HydratedIconStamp = item.LastModified;
+        }
     }
 
     public async Task<WidgetItem?> TryCreateWidgetItemAsync(
@@ -901,6 +736,12 @@ public sealed partial class FileService
             loadShortcutTarget);
     }
 
+    // Folder badges and the directory snapshot use the very same visibility
+    // rule. Directory enumeration already supplies both inputs.
+    private static bool IsVisibleEntry(ReadOnlySpan<char> name, System.IO.FileAttributes attributes) =>
+        (attributes & System.IO.FileAttributes.Hidden) == 0 &&
+        !name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase);
+
     public static bool ShouldDisplayEntry(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -915,14 +756,7 @@ public sealed partial class FileService
                 return false;
             }
 
-            var name = Path.GetFileName(path);
-            if (name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            var attr = File.GetAttributes(path);
-            return (attr & System.IO.FileAttributes.Hidden) == 0;
+            return IsVisibleEntry(Path.GetFileName(path), File.GetAttributes(path));
         }
         catch
         {
@@ -1066,12 +900,15 @@ public sealed partial class FileService
         IconHelper.ResetTransientFailures();
     }
 
-    public async Task<string> GetStoredShortcutTargetAsync(string shortcutPath)
+    public Task<string> GetStoredShortcutTargetAsync(string shortcutPath) =>
+        GetStoredShortcutTargetAsync(shortcutPath, forPreview: false);
+
+    internal async Task<string> GetStoredShortcutTargetAsync(string shortcutPath, bool forPreview)
     {
         BoundedBackgroundWorkResult<string> result =
             await BoundedBackgroundWorkScheduler.SharedShell.RunAsync(
-                () => ShortcutHelper.ReadStoredMetadata(shortcutPath)?.TargetPath ??
-                    string.Empty,
+                () => (forPreview ? ShortcutHelper.ReadStoredMetadataForPreview(shortcutPath, out _)
+                    : ShortcutHelper.ReadStoredMetadata(shortcutPath))?.TargetPath ?? string.Empty,
                 ShortcutMetadataTimeout);
         if (result.Status == BoundedBackgroundWorkStatus.Completed)
         {
@@ -1097,55 +934,50 @@ public sealed partial class FileService
 
     private static readonly string[] s_systemKindPropertyNames = ["System.Kind"];
 
-    public async Task<string> GetShellKindAsync(WidgetItem item)
+    private static readonly SemaphoreSlim KindReaders = new(2, 2);
+
+    // Only the exception path uses StorageFile. Callers supply immutable
+    // values and never carry a WinUI object into WinRT property retrieval.
+    internal static async Task<string> ReadInstanceKindAsync(string path, bool shortcutTarget,
+        string fallback, CancellationToken token)
     {
-        string path = item.IsShortcut && !string.IsNullOrWhiteSpace(item.TargetPath)
-            ? item.TargetPath
-            : item.Path;
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return string.Empty;
-        }
-
-        if (!item.IsShortcut &&
-            TryResolveExistingPathForTraversal(path, out string resolvedPath))
-        {
-            path = resolvedPath;
-        }
-
-        if (await Task.Run(() => Directory.Exists(path)))
-        {
-            return "folder";
-        }
-
-        if (s_shellKindCache.TryGetValue(path, out string? cached))
-        {
-            return cached;
-        }
-
-        string kind = string.Empty;
+        await KindReaders.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            StorageFile file = await StorageFile.GetFileFromPathAsync(path);
-            var properties = await file.Properties.RetrievePropertiesAsync(s_systemKindPropertyNames);
-            if (properties.TryGetValue("System.Kind", out object? value))
+            token.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+                path.StartsWith(@"\\", StringComparison.Ordinal)) return fallback;
+            if (!shortcutTarget && TryResolveExistingPathForTraversal(path, out var resolved)) path = resolved;
+            var info = new FileInfo(path);
+            var attributes = info.Attributes;
+            if (DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)attributes)) return fallback;
+            if ((attributes & System.IO.FileAttributes.Directory) != 0) return "folder";
+            if (shortcutTarget)
             {
-                kind = value switch
-                {
-                    string text => text,
-                    IEnumerable<string> values => values.FirstOrDefault() ?? string.Empty,
-                    _ => string.Empty
-                };
+                var decision = FileKindCatalog.Read().Resolve(path);
+                if (!decision.RequiresInstance && decision.Kind.Length != 0) return decision.Kind;
             }
+            string key = $"{path}|{FileArtworkVersion.Read(info).CacheKey}";
+            if (s_shellKindCache.TryGetValue(key, out var cached)) return cached;
+            var file = await StorageFile.GetFileFromPathAsync(path).AsTask(token).ConfigureAwait(false);
+            var properties = await file.Properties.RetrievePropertiesAsync(s_systemKindPropertyNames)
+                .AsTask(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (!properties.TryGetValue("System.Kind", out object? value)) return fallback;
+            string kind = value switch
+            {
+                string text => text,
+                IEnumerable<string> values => values.FirstOrDefault() ?? string.Empty,
+                _ => string.Empty
+            };
+            kind = kind.Trim().ToLowerInvariant();
+            if (kind.Length == 0) return fallback;
+            CacheShellKind(key, kind);
+            return kind;
         }
-        catch
-        {
-            // Some shell namespaces and protected paths do not expose WinRT properties.
-        }
-
-        kind = kind.Trim().ToLowerInvariant();
-        CacheShellKind(path, kind);
-        return kind;
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception) { return fallback; }
+        finally { KindReaders.Release(); }
     }
 
     internal static int ShellKindCacheEntryCount => s_shellKindCache.Count;
@@ -1187,13 +1019,15 @@ public sealed partial class FileService
         }
     }
 
-    public Task<int> CountVisibleChildrenAsync(string folderPath)
-    {
-        return Task.Run(() => CountVisibleChildren(folderPath));
-    }
+    public Task<int> CountVisibleChildrenAsync(string folderPath) =>
+        CountVisibleChildrenAsync(folderPath, CancellationToken.None);
 
-    private static int CountVisibleChildren(string folderPath)
+    internal Task<int> CountVisibleChildrenAsync(string folderPath, CancellationToken token) =>
+        Task.Run(() => CountVisibleChildren(folderPath, token), token);
+
+    private static int CountVisibleChildren(string folderPath, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (!TryResolveExistingPathForTraversal(
                 folderPath,
                 out string resolvedFolderPath))
@@ -1201,8 +1035,26 @@ public sealed partial class FileService
             throw new DirectoryNotFoundException(folderPath);
         }
 
-        return Directory.EnumerateFileSystemEntries(resolvedFolderPath)
-            .Count(ShouldDisplayEntry);
+        // Stream direct children without constructing full paths, opening
+        // individual children or following directory links below the target.
+        // Surface access failures so a transient outage isn't cached as zero.
+        var entries = new FileSystemEnumerable<bool>(
+            resolvedFolderPath,
+            static (ref FileSystemEntry entry) => IsVisibleEntry(entry.FileName, entry.Attributes),
+            new EnumerationOptions
+            {
+                IgnoreInaccessible = false,
+                AttributesToSkip = System.IO.FileAttributes.None,
+                RecurseSubdirectories = false,
+                ReturnSpecialDirectories = false
+            });
+        int count = 0;
+        foreach (bool visible in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (visible) count++;
+        }
+        return count;
     }
 
     public async Task<IReadOnlyList<IStorageItem>> GetStorageItemsAsync(
@@ -1422,7 +1274,8 @@ public sealed partial class FileService
         bool useShellProgress = false,
         IntPtr ownerWindowHandle = default,
         Func<FileTransferItemError, Task<FileTransferItemAction>>? onItemError = null,
-        ICollection<FileTransferSkippedItem>? skippedItems = null)
+        ICollection<FileTransferSkippedItem>? skippedItems = null,
+        FileTransferSources? capturedSources = null)
     {
         // Directory.Exists/File.Exists can block for a disconnected UNC or
         // network provider. Keep all planning and probing off the UI thread.
@@ -1437,10 +1290,12 @@ public sealed partial class FileService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            capturedSources?.ValidateDestination(normalizedDestinationFolder);
+            var sources = capturedSources ?? FileTransferSources.Capture(normalizedSourcePaths, cancellationToken);
+            if (capturedSources is not null)
+                sources.Verify(normalizedSourcePaths, move, cancellationToken);
             List<string> transferableSourcePaths = normalizedSourcePaths
-                .Where(path =>
-                    (File.Exists(path) || Directory.Exists(path)) &&
-                    !IsEntryDirectlyInDirectoryResolved(
+                .Where(path => !IsEntryDirectlyInDirectoryResolved(
                         path,
                         normalizedDestinationFolder))
                 .ToList();
@@ -1468,7 +1323,8 @@ public sealed partial class FileService
                         reservedFilePaths,
                         useShellProgress && onItemError is null
                             ? FileTransferConflictPolicy.AskUser
-                            : FileTransferConflictPolicy.KeepBoth)))
+                            : FileTransferConflictPolicy.KeepBoth))
+                    { OriginalSource = sources.Get(path) })
                 .ToList();
         }, cancellationToken);
 
@@ -1506,20 +1362,25 @@ public sealed partial class FileService
                 .Select(plan =>
                 {
                     string sourcePath = Path.GetFullPath(plan.SourcePath);
-                    if (plan.VerifyBeforeMove is not null && !File.Exists(sourcePath) && !Directory.Exists(sourcePath))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!File.Exists(sourcePath) && !Directory.Exists(sourcePath))
                         throw new FileNotFoundException("A recorded move source no longer exists.", sourcePath);
                     return new TransferOperation(
                         sourcePath,
                         Path.GetFullPath(plan.DestinationPath),
-                        Directory.Exists(sourcePath)) { VerifyBeforeMove = plan.VerifyBeforeMove };
+                        plan.OriginalSource?.IsDirectory ?? Directory.Exists(sourcePath))
+                    {
+                        OriginalSource = plan.OriginalSource,
+                        VerifyBeforeMove = plan.VerifyBeforeMove
+                    };
                 })
-                .Where(operation =>
-                    (File.Exists(operation.SourcePath) || Directory.Exists(operation.SourcePath)) &&
-                    !string.Equals(operation.SourcePath, operation.DestinationPath, StringComparison.OrdinalIgnoreCase))
+                .Where(operation => !string.Equals(operation.SourcePath, operation.DestinationPath, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             foreach (TransferOperation operation in plannedOperations)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                operation.ValidateSource(move);
                 DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(
                     Path.GetDirectoryName(operation.DestinationPath));
             }
@@ -1540,6 +1401,10 @@ public sealed partial class FileService
         bool leaseOwnedByShellWorker = false;
         try
         {
+            // FromDrop already rejects mixed reservations. All planned
+            // entries here belong to the same validated batch.
+            var pinned = operations.Count == 0 ? null : operations[0].OriginalSource?.Destination;
+            if (pinned != null) transferSession.RetainDestination(pinned);
             if (allowShellElevation)
             {
                 if (ownerWindowHandle == IntPtr.Zero)
@@ -1576,7 +1441,7 @@ public sealed partial class FileService
                 App.Log($"[FileTransfer] Interactive fast-path routed to managed engine count={operations.Count} move={move}");
             }
 
-            if (useShellProgress || progress is not null ||
+            if (pinned != null || useShellProgress || progress is not null ||
                 cancellationToken.CanBeCanceled || onItemError is not null)
             {
                 // Keep synchronous filesystem probes, partial-file cleanup and
@@ -1646,6 +1511,7 @@ public sealed partial class FileService
                     {
                         var copy = await Task.Run(async () =>
                         {
+                        operation.ValidateSource(move: false);
                             await CopyEntryAsync(operation.SourcePath, operation.DestinationPath);
                             return new FileTransferResult(operation.SourcePath, operation.DestinationPath)
                                 .WithCopyReceipt();
@@ -1828,17 +1694,8 @@ public sealed partial class FileService
         bool recycle,
         IntPtr ownerHandle)
     {
-        string[] pathList = paths as string[] ?? paths.ToArray();
-        foreach (string p in pathList)
-        {
-            if (!string.IsNullOrWhiteSpace(p))
-            {
-                DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(Path.GetFullPath(p));
-            }
-        }
-
         return await DeleteEntriesWithShellCoreAsync(
-            pathList,
+            paths,
             recycle,
             ownerHandle,
             onOutcome: null);
@@ -1856,13 +1713,30 @@ public sealed partial class FileService
             paths, recycle, ownerHandle, onOutcome, requireAllSources, verifyBeforeRecycle);
     }
 
+    // Both recycle targets submit the original batch once. The Shell can
+    // pause for a confirmation, so a preflight check alone is insufficient.
+    internal async Task<ShellDeleteOutcome> RecycleDroppedEntriesAsync(
+        RecycleDropSnapshot batch, IntPtr ownerHandle)
+    {
+        if (batch.Paths.Count == 0 || !Win32Helper.IsWindowInCurrentProcess(ownerHandle))
+            throw new OperationCanceledException();
+
+        ShellDeleteOutcome? receipt = null;
+        await DeleteEntriesWithShellCoreAsync(
+            batch.Paths, recycle: true, ownerHandle, outcome => receipt = outcome,
+            requireAllSources: true, verifyBeforeRecycle: batch.Matches,
+            recycleSessions: TransferSessions).ConfigureAwait(false);
+        return receipt ?? throw new OperationCanceledException();
+    }
+
     private async Task<IReadOnlySet<string>> DeleteEntriesWithShellCoreAsync(
         IEnumerable<string> paths,
         bool recycle,
         IntPtr ownerHandle,
         Action<ShellDeleteOutcome>? onOutcome,
         bool requireAllSources = false,
-        Func<string, bool>? verifyBeforeRecycle = null)
+        Func<string, bool>? verifyBeforeRecycle = null,
+        FileTransferSessionRegistry? recycleSessions = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
         if (ownerHandle == IntPtr.Zero)
@@ -1882,12 +1756,16 @@ public sealed partial class FileService
             return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
 
+        foreach (string path in normalizedPaths)
+            DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(path);
+
         return await Task.Run(() =>
             DeleteEntriesWithShell(
                 normalizedPaths,
                 ownerHandle,
                 allowUndo: recycle,
-                onOutcome, requireAllSources, verifyBeforeRecycle: verifyBeforeRecycle));
+                onOutcome, requireAllSources, verifyBeforeRecycle: verifyBeforeRecycle,
+                recycleSessions: recycleSessions));
     }
 
     private static bool DeleteEntryWithShell(
@@ -1925,7 +1803,8 @@ public sealed partial class FileService
         Action<ShellDeleteOutcome>? onOutcome = null,
         bool requireAllSources = false,
         ManagedFolderCloseTarget? managedFolder = null,
-        Func<string, bool>? verifyBeforeRecycle = null)
+        Func<string, bool>? verifyBeforeRecycle = null,
+        FileTransferSessionRegistry? recycleSessions = null)
     {
         var completedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string[] existingPaths = SelectShellDeletePaths(paths, requireAllSources, completedPaths);
@@ -1963,7 +1842,7 @@ public sealed partial class FileService
             ownerHandle,
             flags,
             allowUndo,
-            managedFolder, verifyBeforeRecycle);
+            managedFolder, verifyBeforeRecycle, recycleSessions);
         foreach (string deleted in outcome.DeletedPaths)
         {
             completedPaths.Add(deleted);
@@ -3230,8 +3109,12 @@ public sealed partial class FileService
     // The BY_HANDLE view and the kernel32 handle-identity entry points live
     // in DeskBox.Platform.FileTransferNativeMethods.
 
-    internal static FileTransferSourceIdentity? TryCaptureSourceIdentity(string path)
+    internal static FileTransferSourceIdentity? TryCaptureSourceIdentity(string path) =>
+        TryCaptureSourceInfo(path, out _);
+
+    internal static FileTransferSourceIdentity? TryCaptureSourceInfo(string path, out System.IO.FileAttributes attributes)
     {
+        attributes = default;
         try
         {
             // Native open (not FileStream): FILE_FLAG_BACKUP_SEMANTICS makes
@@ -3251,7 +3134,7 @@ public sealed partial class FileService
                 return null;
             }
 
-            return IdentityFromHandle(handle);
+            return ReadSourceInfo(handle, out attributes);
         }
         catch
         {
@@ -3534,13 +3417,18 @@ public sealed partial class FileService
     /// failure means an exotic provider, and identity authority is denied
     /// rather than degraded to the non-unique 64-bit index.
     /// </summary>
-    internal static FileTransferSourceIdentity? IdentityFromHandle(SafeFileHandle handle)
+    internal static FileTransferSourceIdentity? IdentityFromHandle(SafeFileHandle handle) =>
+        ReadSourceInfo(handle, out _);
+
+    private static FileTransferSourceIdentity? ReadSourceInfo(SafeFileHandle handle, out System.IO.FileAttributes attributes)
     {
         if (!FileTransferNativeMethods.GetFileInformationByHandle(handle, out FileTransferNativeMethods.ByHandleFileInformation information))
         {
+            attributes = default;
             return null;
         }
 
+        attributes = (System.IO.FileAttributes)information.FileAttributes;
         long length = ((long)information.FileSizeHigh << 32) | information.FileSizeLow;
         long lastWrite =
             ((long)information.LastWriteTimeHigh << 32) | information.LastWriteTimeLow;

@@ -63,13 +63,39 @@ internal static class LayoutParticipation
         return first;
     }
 
-    internal static bool Compact(WidgetShellSettingsSlice shell, WidgetConfig config, WidgetGroupConfig? group)
+    // The planner runs before the HWNDs change state. Predict exactly the
+    // same transition the manager will commit, including the return home.
+    internal static (bool Collapsed, string? Marker)? DisconnectChange(AppSettings settings,
+        WidgetConfig config, WidgetGroupConfig? group, IEnumerable<string> screens, bool crowded = false)
+    {
+        if (ScreenPresence.RestrictedHome(settings, config) is not null) return null;
+        bool Online(string id) => ScreenPresence.Reliable(id) &&
+            screens.Any(current => string.Equals(current.Trim(), id.Trim(), StringComparison.OrdinalIgnoreCase));
+        string? marker = group?.DisconnectCollapsedForScreenId ?? config.DisconnectCollapsedForScreenId;
+        if (marker is not null) return Online(marker) ? (false, null) : null;
+
+        string? home = group?.BoundScreenId ?? config.BoundScreenId;
+        if ((group?.IsCollapsed ?? config.IsCollapsed) || !(group?.IsVisible ?? config.IsVisible) ||
+            !ScreenPresence.Reliable(home) || Online(home!)) return null;
+        return crowded || SettingsService.NormalizeWidgetDisplayDisconnectBehavior(settings.WidgetLayout.WidgetDisplayDisconnectBehavior)
+            == SettingsService.WidgetDisplayDisconnectCollapseToCapsule ? (true, home) : null;
+    }
+
+    internal static bool CompactAfterActivation(AppSettings settings, WidgetConfig config,
+        WidgetGroupConfig? group, IReadOnlyList<WidgetTopologyMonitorProfile> monitors)
+    {
+        var change = DisconnectChange(settings, config, group, monitors.Select(m => m.StableId));
+        return Compact(settings.WidgetShell, config, group, change?.Collapsed);
+    }
+
+    internal static bool Compact(WidgetShellSettingsSlice shell, WidgetConfig config, WidgetGroupConfig? group,
+        bool? collapsed = null)
     {
         var behavior = group is null ? WidgetCollapseBehaviorNames.Resolve(config, shell.WidgetCollapseBehavior)
             : WidgetCollapseBehaviorNames.Normalize(group.CollapseBehavior, WidgetCollapseBehavior.System, allowSystem: true);
         if (behavior == WidgetCollapseBehavior.System)
             behavior = WidgetCollapseBehaviorNames.Normalize(shell.WidgetCollapseBehavior);
         return behavior == WidgetCollapseBehavior.Smart ||
-            (behavior == WidgetCollapseBehavior.Click && (group?.IsCollapsed ?? config.IsCollapsed));
+            (behavior == WidgetCollapseBehavior.Click && (collapsed ?? group?.IsCollapsed ?? config.IsCollapsed));
     }
 }

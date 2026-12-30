@@ -158,6 +158,15 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                 return QuiescenceTrimDecision.Skip(tier, DescribeBlocker(activity));
             }
 
+            if (activity.IsDeskBoxForeground || activity.IsPointerOverDeskBox)
+            {
+                // Presence vetoes trim, including under occlusion. A passive
+                // hover must not rearm an already settled episode.
+                _quietSince = null;
+                _lastObservedBelowEpisodeFloor = false;
+                return QuiescenceTrimDecision.Skip(tier, "blocked:presence");
+            }
+
             if (_quietTier is null)
             {
                 _quietTier = tier;
@@ -168,7 +177,6 @@ internal sealed class QuiescenceWorkingSetTrimTracker
             }
             else if (_quietTier != tier)
             {
-                bool wasEpisodeAvailable = _episodeTrimAvailable;
                 QuiescenceTrimTier previousTier = _quietTier.Value;
                 bool crossesHiddenBoundary =
                     previousTier == QuiescenceTrimTier.Hidden ||
@@ -180,11 +188,6 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                         tier != QuiescenceTrimTier.Hidden && _lastTrimAt is not null;
                     _settledWorkingSetBaseline = null;
                     _lastObservedBelowEpisodeFloor = false;
-                }
-
-                if ((!wasEpisodeAvailable && crossesHiddenBoundary) ||
-                    (wasEpisodeAvailable && (tier == QuiescenceTrimTier.VisibleForeground || crossesHiddenBoundary)))
-                {
                     _quietSince = now;
                 }
 
@@ -328,6 +331,9 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                 return BlockedRetryInterval;
             }
 
+            if (activity.IsDeskBoxForeground || activity.IsPointerOverDeskBox)
+                return VisibleForegroundMonitorInterval;
+
             QuiescenceTrimTier tier = ResolveTier(activity);
             if (_episodeTrimAvailable)
             {
@@ -338,9 +344,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                         return StaticBackgroundMinimumTrimInterval;
                     }
 
-                    return tier == QuiescenceTrimTier.VisibleForeground
-                        ? VisibleForegroundMonitorInterval
-                        : BelowEpisodeFloorRetryInterval;
+                    return BelowEpisodeFloorRetryInterval;
                 }
 
                 TimeSpan requiredQuiet = GetEffectiveRequiredQuietDuration(tier, activity);
@@ -358,21 +362,9 @@ internal sealed class QuiescenceWorkingSetTrimTracker
                 TimeSpan delay = remainingQuiet > remainingCooldown
                     ? remainingQuiet
                     : remainingCooldown;
-                if (tier == QuiescenceTrimTier.VisibleForeground &&
-                    remainingCooldown < delay &&
-                    delay > VisibleBackgroundQuietDuration)
-                {
-                    delay = VisibleBackgroundQuietDuration;
-                }
-
                 return delay > TimeSpan.FromMilliseconds(250)
                     ? delay
                     : TimeSpan.FromMilliseconds(250);
-            }
-
-            if (tier == QuiescenceTrimTier.VisibleForeground)
-            {
-                return VisibleForegroundMonitorInterval;
             }
 
             if (_settledWorkingSetBaseline is null &&
@@ -393,8 +385,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
     }
 
     /// <summary>
-    /// Records a completed trim from any path (quiescence, immediate hidden,
-    /// or deep cleanup) so cooldown and growth accounting stay unified.
+    /// Record the committed trim before the shared execution gate is released.
     /// </summary>
     internal void CommitTrim(DateTimeOffset now)
     {
@@ -413,8 +404,7 @@ internal sealed class QuiescenceWorkingSetTrimTracker
     }
 
     /// <summary>
-    /// Whether any trim path committed within <paramref name="interval"/>.
-    /// Other trim callers use this to skip redundant back-to-back trims.
+    /// Whether the last successful trim is still within the requested window.
     /// </summary>
     internal bool LastTrimWithin(DateTimeOffset now, TimeSpan interval)
     {

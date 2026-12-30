@@ -63,14 +63,13 @@ public sealed class StackPopoverMenuBandContractTests
     public void ImmediateHiddenTrim_KeepsAwayFromCasualRevealRhythms()
     {
         string source = Read("src/DeskBox/App.ImmediateHiddenWorkingSetTrim.cs");
-        Assert.Contains(
-            "await Task.Delay(GetIdleWorkingSetTrimDelay());",
-            source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "ImmediateHiddenWorkingSetFloorBytes",
-            source,
-            StringComparison.Ordinal);
+        Assert.Contains("await manager.WaitForTrayAnimationsIdleAsync();", source, StringComparison.Ordinal);
+        Assert.Contains("NoteQuiescenceWorkingSetTrimActivity();", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("TrimWorkingSet(", source, StringComparison.Ordinal);
+        string timer = Read("src/DeskBox/App.QuiescenceWorkingSetTrim.cs");
+        Assert.Contains("_hiddenTrimTransition.IsWaitingForTray", timer, StringComparison.Ordinal);
+        Assert.Contains("ConfigureQuietDuration(GetIdleWorkingSetTrimDelay())", timer, StringComparison.Ordinal);
+        Assert.Contains("MemoryCleanupPolicy.CanTrim(", timer, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -161,8 +161,8 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     private bool _timelineRowHidden;
     private DateTimeOffset? _timelineUnavailableSince;
     private string _displayMode = SettingsService.MusicDisplayModeAuto;
-    private string _spectrumStyle = SettingsService.MusicSpectrumStyleAuto;
-    private bool _spectrumLiveAudioCapture;
+    private string _spectrumStyle = MusicSettingsSlice.DefaultSpectrumStyle;
+    private bool _spectrumLiveAudioCapture = MusicSettingsSlice.DefaultSpectrumLiveAudioCapture;
     private Color _artworkColor = AccentColorHelper.DefaultAccentColor;
     private Color _backdropColor = AccentColorHelper.DefaultAccentColor;
     private bool _hasArtworkColor;
@@ -322,7 +322,14 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<LrcLine> LyricLines { get; } = [];
 
-    public bool IsFollowingSystemSession => string.IsNullOrWhiteSpace(_preferredSessionId);
+    public bool IsFollowingSystemSession => _sourceMode == Contracts.MusicSourceModes.System;
+    internal bool IsSmartSource => _sourceMode == Contracts.MusicSourceModes.Smart;
+    internal string PinnedApp => _pinnedApp;
+    internal string Text(string key) => _localizationService.T(key);
+    private string _sourceMode = Contracts.MusicSourceModes.Smart;
+    private string _pinnedApp = "";
+    private int _sourceGeneration;
+    private bool WaitingForPin => _sourceMode == Contracts.MusicSourceModes.Pinned && _preferredSessionId is null;
 
     public string? PreferredSessionId => _preferredSessionId;
 
@@ -332,7 +339,8 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
     public string Title
     {
-        get => string.IsNullOrWhiteSpace(_title) ? _localizationService.T("Music.EmptyTitle") : _title;
+        get => WaitingForPin ? Text("Music.WaitingSource") + " · " + MusicSessionService.GetSourceDisplayName(_pinnedApp) :
+            string.IsNullOrWhiteSpace(_title) ? _localizationService.T("Music.EmptyTitle") : _title;
         private set
         {
             if (SetProperty(ref _title, value))
@@ -454,6 +462,13 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     {
         get => _displayMode;
         private set => SetProperty(ref _displayMode, SettingsService.NormalizeMusicDisplayMode(value));
+    }
+
+    private string _spectrumIntensity = "Standard";
+    public string SpectrumIntensity
+    {
+        get => _spectrumIntensity;
+        private set => SetProperty(ref _spectrumIntensity, value);
     }
 
     public string SpectrumStyle
@@ -593,6 +608,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     public double SubtitleOpacity => _cachedSubtitleOpacity;
 
     public string InlineLyricText => _cachedInlineLyricText;
+    internal bool IsLyricRest => _isLyricIntroPreview || _currentLyricLine == "·  ·  ·";
 
     public Visibility InlineLyricVisibility => _cachedInlineLyricVisibility;
 
@@ -618,9 +634,10 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     public Visibility LyricsPlaceholderVisibility =>
         _currentLyrics.HasSyncedLines ? Visibility.Collapsed : Visibility.Visible;
 
-    public string LyricsPlaceholderText => _currentLyrics.IsInstrumental
-        ? _localizationService.T("Music.Lyrics.Instrumental")
-        : _localizationService.T("Music.Lyrics.Empty");
+    public string LyricsPlaceholderText => _isLoadingLyrics
+        ? (_showLyricsLoading ? Text("Music.Lyrics.Loading") : "")
+        : _currentLyrics.IsInstrumental ? Text("Music.Lyrics.Instrumental")
+        : _lyricsNetworkError ? Text("Music.Lyrics.Offline") : Text("Music.Lyrics.Empty");
 
     public string LyricsToggleTooltip => _localizationService.T("Music.Lyrics.Toggle");
 
@@ -766,6 +783,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
     public double CaptionTextSize => Math.Max(SettingsService.MinTextSize - 1, TextSize - 2);
 
     public bool IsPlaying => PlaybackState == MusicPlaybackState.Playing;
+    internal string? TrackIdentity => _lastTrackIdentitySignature;
 
     internal bool HasPlayableMedia => _hasCurrentMediaInfo && _timelineExtrapolator.HasPlaybackEvidence;
 
@@ -1212,7 +1230,13 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         else
         {
             nextInlineVis = Visibility.Visible;
-            if (!string.IsNullOrWhiteSpace(_currentLyricLine))
+            if (PlaybackState == MusicPlaybackState.Stopped)
+            {
+                nextInlineText = "";
+                nextInlineOpacity = 0.5;
+                nextAccentVis = Visibility.Collapsed;
+            }
+            else if (!string.IsNullOrWhiteSpace(_currentLyricLine))
             {
                 nextInlineText = _currentLyricLine;
                 nextInlineOpacity = _isLyricIntroPreview ? 0.76 : 0.96;
@@ -1226,13 +1250,14 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             }
             else if (_isLoadingLyrics)
             {
-                nextInlineText = string.Empty;
+                nextInlineText = _showLyricsLoading ? Text("Music.Lyrics.Loading") : "";
                 nextInlineOpacity = 0.56;
                 nextAccentVis = Visibility.Collapsed;
             }
             else
             {
-                nextInlineText = _localizationService.T("Music.Lyrics.Empty");
+                nextInlineText = string.IsNullOrWhiteSpace(_album) ? _artist : _album;
+                if (string.IsNullOrWhiteSpace(nextInlineText)) nextInlineVis = Visibility.Collapsed;
                 nextInlineOpacity = 0.56;
                 nextAccentVis = Visibility.Collapsed;
             }
@@ -1251,7 +1276,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         else
         {
             nextSubtitleText = nextInlineText;
-            nextSubtitleVis = Visibility.Visible;
+            nextSubtitleVis = nextInlineVis;
             nextSubtitleOpacity = !string.IsNullOrWhiteSpace(_currentLyricLine)
                 ? (_isLyricIntroPreview ? 0.45 : 0.50)
                 : (_currentLyrics.IsInstrumental ? 0.45 : 0.40);
@@ -1313,9 +1338,13 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         }
     }
 
-    private IReadOnlyList<MusicSessionOption> RefreshSessionList()
+    private IReadOnlyList<MusicSessionOption> RefreshSessionList(IReadOnlyList<MusicSessionOption> rawOptions, bool resolve)
     {
-        IReadOnlyList<MusicSessionOption> rawOptions = _musicSessionService.GetSessionOptions();
+        if (resolve)
+        {
+            string? target = MusicSourceSelection.Resolve(_sourceMode, _pinnedApp, _preferredSessionId, rawOptions);
+            SetSessionTarget(target);
+        }
         string unknownSource = _localizationService.T("Music.SourceUnknown");
         string[] baseDisplayNames = rawOptions
             .Select(option => string.IsNullOrWhiteSpace(option.SourceDisplayName)
@@ -1341,14 +1370,6 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         {
             SessionIds.Add(option.SessionId);
             SessionDisplayNames.Add(option.SourceDisplayName);
-        }
-
-        if (!string.IsNullOrWhiteSpace(_preferredSessionId) &&
-            !SessionIds.Contains(_preferredSessionId))
-        {
-            _preferredSessionId = null;
-            OnPropertyChanged(nameof(IsFollowingSystemSession));
-            OnPropertyChanged(nameof(PreferredSessionId));
         }
 
         OnPropertyChanged(nameof(SessionPickerVisibility));
@@ -1611,7 +1632,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            if (gen != _timelineRefreshGeneration || info is null)
+            if (gen != _timelineRefreshGeneration || info is null || RejectOtherSession(info.SessionId))
             {
                 return;
             }
@@ -1695,7 +1716,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            if (gen != _playbackRefreshGeneration || info is null)
+            if (gen != _playbackRefreshGeneration || info is null || RejectOtherSession(info.SessionId))
             {
                 return;
             }
@@ -1949,6 +1970,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
         try
         {
+            if (WaitingForPin) return;
             MusicTimelineSnapshot? liveTimeline =
                 await _musicSessionService.GetCurrentTimelineAsync(_preferredSessionId);
             if (_isDisposed)
@@ -1963,6 +1985,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
             }
 
             DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+            if (RejectOtherSession(liveTimeline?.SessionId)) return;
             bool hasLiveTimeline = liveTimeline is not null && (liveTimeline.Duration > TimeSpan.Zero || liveTimeline.Position > TimeSpan.Zero);
             if (HasPlayableMedia || hasLiveTimeline)
             {
@@ -2033,6 +2056,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
 
         try
         {
+            if (WaitingForPin) return;
             MusicSessionInfo? liveInfo =
                 await _musicSessionService.GetCurrentSessionInfoAsync(_preferredSessionId, _lastCoverFingerprint);
             if (_isDisposed)
@@ -2137,7 +2161,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         !_isDisposed && _isWindowVisible && _isWindowRevealCompleted;
 
     private bool CanRunMediaRefresh(bool isUserInitiated) =>
-        !_isDisposed && (isUserInitiated || (_isWindowVisible && _isWindowRevealCompleted));
+        !_isDisposed && !WaitingForPin && (isUserInitiated || (_isWindowVisible && _isWindowRevealCompleted));
 
     private MusicPlaybackState ResolvePlaybackStateWithPendingIntent(
         MusicPlaybackState reportedState,
@@ -2295,7 +2319,7 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(LyricsOffsetLaterTooltip));
         OnPropertyChanged(nameof(LyricsOffsetResetTooltip));
         RefreshSubtitleState();
-        RefreshSessionList();
+        RefreshSessionList(_musicSessionService.GetSessionOptions(), resolve: false);
     }
 
     private void OnSettingsChanged()
@@ -2319,6 +2343,8 @@ public sealed partial class MusicWidgetViewModel : ObservableObject, IDisposable
         UseArtworkBackdrop = settings.MusicUseArtworkBackdrop;
         EnableCoverHoverMotion = settings.MusicEnableCoverHoverMotion;
         DisplayMode = settings.MusicDisplayMode;
+        ApplySourcePreference(settings.Music.MusicSourceMode, settings.Music.MusicPinnedSourceAppId);
+        SpectrumIntensity = settings.Music.MusicSpectrumIntensity;
         SpectrumStyle = settings.Music.MusicSpectrumStyle;
         SpectrumLiveAudioCapture = settings.Music.MusicSpectrumLiveAudioCapture;
         _hideTimelineWhenUnavailable = settings.Music.MusicHideTimelineWhenUnavailable;

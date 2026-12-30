@@ -208,6 +208,167 @@ public sealed class DirectStartupServiceTests
     }
 
     [Fact]
+    public void FastTaskDeniedAfterAutomaticFallback_DoesNotHideFailureOrRemoveWorkingRun()
+    {
+        var backend = new FakeTaskBackend { RegisterResult = false, LastDenial = StartupTaskDenial.Register };
+        var run = new FakeRunEntryStore();
+        var service = CreateService(backend, run, preference: null);
+        Assert.True(service.Enable().UsedFallback);
+        var previous = run.Value;
+
+        var change = service.ChangePreference(StartupPreference.Fast);
+        var actual = service.GetStatus();
+        Assert.Equal(StartupRegistrationState.BlockedOrFailed, change.State);
+        Assert.Equal(StartupTaskDenial.Register, change.TaskDenial);
+        Assert.Equal(previous, run.Value);
+        Assert.Equal(1, run.WriteCount);
+        Assert.Equal(StartupPreference.Automatic, actual.Preference);
+        Assert.Equal(StartupMode.Standard, actual.EffectiveMode);
+        Assert.True(actual.UsedFallback);
+        Assert.Equal("Settings.AutoStart.TaskRegisterDenied", DeskBox.ViewModels.SettingsViewModel
+            .ResolveAutoStartStatusKey(actual.State, actual.UsedFallback, true, true, change.TaskDenial));
+        Assert.Equal("Settings.AutoStart.Fallback", DeskBox.ViewModels.SettingsViewModel
+            .ResolveAutoStartStatusKey(actual.State, actual.UsedFallback, false, true));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompatibleTaskDeletionDenied_RollsBackOnlyTheEntryWrittenByThisOperation(bool replaced)
+    {
+        const string other = "another installation";
+        var run = new FakeRunEntryStore();
+        var existing = CreatePreferredRegistration(ExecutablePath);
+        var backend = new FakeTaskBackend
+        {
+            Registration = existing,
+            DeleteResult = false,
+            LastDenial = StartupTaskDenial.Remove,
+            BeforeDelete = () => { if (replaced) run.Value = other; }
+        };
+        var service = CreateService(backend, run);
+        var change = service.ChangePreference(StartupPreference.Compatible);
+        Assert.Equal(StartupRegistrationState.BlockedOrFailed, change.State);
+        Assert.Equal(StartupTaskDenial.Remove, change.TaskDenial);
+        Assert.Same(existing, backend.Registration);
+        Assert.Equal(replaced ? other : null, run.Value);
+        Assert.Equal(replaced ? 0 : 1, run.DeleteCount);
+        Assert.Equal(StartupPreference.Automatic, service.GetStatus().Preference);
+        Assert.Equal("Settings.AutoStart.TaskRemoveDenied", DeskBox.ViewModels.SettingsViewModel
+            .ResolveAutoStartStatusKey(StartupRegistrationState.Enabled, false, true, true, change.TaskDenial));
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("legacy")]
+    [InlineData("changed")]
+    [InlineData("replaced")]
+    [InlineData("unavailable")]
+    public void CompatibleSwitch_RevalidatesBothTaskDefinitionsAfterRunWrite(string action)
+    {
+        var previous = CreatePreferredRegistration(ExecutablePath) with { Xml = "saved" };
+        var backend = new FakeTaskBackend { Registration = previous };
+        var run = new FakeRunEntryStore
+        {
+            AfterWrite = () =>
+            {
+                if (action == "legacy") backend.Legacy = previous with
+                    { Enabled = false, TaskName = DirectStartupTaskBackend.LegacyTaskName };
+                if (action == "disabled") backend.Registration = previous with { Enabled = false };
+                if (action == "changed") backend.Registration = previous with { Xml = "changed" };
+                if (action == "replaced") backend.Registration = previous with { TaskName = "replacement" };
+                if (action == "unavailable") backend.ReadFailed = true;
+            }
+        };
+        var result = CreateService(backend, run).ChangePreference(StartupPreference.Compatible);
+        Assert.Equal(StartupRegistrationState.BlockedOrFailed, result.State);
+        Assert.Equal(0, backend.DeleteCount);
+        Assert.Null(run.Value);
+        Assert.NotNull(backend.Registration);
+        if (action == "disabled") Assert.False(backend.Registration.Enabled);
+        if (action == "legacy") Assert.False(backend.Legacy!.Enabled);
+    }
+
+    [Fact]
+    public void CompatibleSwitch_FailedReinspectionPreservesTheOnlyLegacyStartupLink()
+    {
+        var directory = Directory.CreateTempSubdirectory("DeskBox-legacy-run-");
+        try
+        {
+            string link = Path.Combine(directory.FullName, "DeskBox.lnk");
+            File.WriteAllText(link, "existing startup link");
+            var backend = new FakeTaskBackend();
+            var run = new FakeRunEntryStore { AfterWrite = () => backend.ReadFailed = true };
+            var service = new DirectStartupService(backend, run, () => ExecutablePath,
+                legacyShortcutPath: link, shortcutTargetReader: path => path == link ? ExecutablePath : null,
+                logger: _ => { }, runEntryApprovedProvider: () => true, shortcutApprovedProvider: () => true);
+            Assert.Equal(StartupRegistrationState.BlockedOrFailed,
+                service.ChangePreference(StartupPreference.Compatible).State);
+            Assert.Equal(1, run.WriteCount);
+            Assert.Null(run.Value);
+            Assert.Equal("existing startup link", File.ReadAllText(link));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CompatibleSwitch_AHistoryUpdateIsNotAnEditToTheTask()
+    {
+        var previous = CreatePreferredRegistration(ExecutablePath);
+        var backend = new FakeTaskBackend { Registration = previous };
+        var run = new FakeRunEntryStore
+        {
+            AfterWrite = () => backend.Registration = previous with { LastResult = 0, LastRunLocal = DateTime.Now }
+        };
+        Assert.True(CreateService(backend, run).ChangePreference(StartupPreference.Compatible).IsEnabled);
+        Assert.Equal(1, backend.DeleteCount);
+        Assert.NotNull(run.Value);
+    }
+
+    [Fact]
+    public void AccessDeniedClassification_UsesHresultNotTheLanguageOfTheDiagnostic()
+    {
+        Assert.True(DirectStartupTaskBackend.IsAccessDenied(
+            new System.Runtime.InteropServices.COMException("arbitrary", unchecked((int)0x80070005))));
+        Assert.True(DirectStartupTaskBackend.IsAccessDenied(new UnauthorizedAccessException()));
+        Assert.False(DirectStartupTaskBackend.IsAccessDenied(new IOException("0x80070005")));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("another startup entry")]
+    public void FastSwitch_ConcurrentRunChangeIsNeverUndone(string? changed)
+    {
+        var run = new FakeRunEntryStore { Value = $"\"{ExecutablePath}\" --startup" };
+        var backend = new FakeTaskBackend { AfterRegister = () => run.Value = changed };
+        var result = CreateService(backend, run).ChangePreference(StartupPreference.Fast);
+        Assert.Equal(StartupRegistrationState.BlockedOrFailed, result.State);
+        Assert.Equal(changed, run.Value);
+        Assert.Equal(0, run.WriteCount);
+        Assert.Equal(0, run.DeleteCount);
+        Assert.Null(backend.Registration);
+    }
+
+    [Fact]
+    public void FastSwitch_AnExternalTaskChangeCannotBeDeletedDuringRollback()
+    {
+        var backend = new FakeTaskBackend();
+        var run = new FakeRunEntryStore
+        {
+            Value = $"\"{ExecutablePath}\" --startup",
+            BeforeDelete = () => backend.Registration = backend.Registration! with { Enabled = false },
+            FailDelete = true
+        };
+        var result = CreateService(backend, run).ChangePreference(StartupPreference.Fast);
+        Assert.Equal(StartupRegistrationState.BlockedOrFailed, result.State);
+        Assert.False(backend.Registration!.Enabled);
+        Assert.Equal(0, backend.DeleteCount);
+        Assert.False(DirectStartupTaskBackend.MatchesReceipt(null, null));
+        Assert.False(DirectStartupTaskBackend.MatchesReceipt("<old/>", "<new/>"));
+        Assert.True(DirectStartupTaskBackend.MatchesReceipt("<same/>", "<same/>"));
+    }
+
+    [Fact]
     public void Compatible_FailedSwitchLeavesPreferredTaskAndPreference()
     {
         var backend = new FakeTaskBackend { Registration = CreatePreferredRegistration(ExecutablePath), DeleteResult = false };
@@ -335,6 +496,69 @@ public sealed class DirectStartupServiceTests
         Assert.True(CreateService(backend, run).ChangePreference(StartupPreference.Fast).IsEnabled);
         Assert.Null(run.Value);
         Assert.Equal(0, backend.DeleteCount);
+    }
+
+    [Theory]
+    [InlineData("disabled-run")]
+    [InlineData("disabled-link")]
+    [InlineData("new-run")]
+    public void FastSwitch_HonorsAConcurrentOptOutOrNewRegistrationBeforeRemovingLegacyEntries(string change)
+    {
+        var dir = Directory.CreateTempSubdirectory("DeskBox-fast-switch-");
+        try
+        {
+            string link = Path.Combine(dir.FullName, "DeskBox.lnk");
+            string? originalRun = change == "disabled-run" ? $"\"{ExecutablePath}\" --startup" : null;
+            if (originalRun is null) File.WriteAllText(link, "legacy startup");
+            bool approved = true;
+            var run = new FakeRunEntryStore { Value = originalRun };
+            var backend = new FakeTaskBackend
+            {
+                AfterRegister = () =>
+                {
+                    if (change == "new-run") run.Value = "another installation";
+                    else approved = false;
+                }
+            };
+            var service = new DirectStartupService(backend, run, () => ExecutablePath,
+                legacyShortcutPath: link, shortcutTargetReader: path => path == link ? ExecutablePath : null,
+                shortcutDelete: File.Delete, logger: _ => { },
+                runEntryApprovedProvider: () => change != "disabled-run" || approved,
+                shortcutApprovedProvider: () => change != "disabled-link" || approved);
+            var result = service.ChangePreference(StartupPreference.Fast);
+            Assert.Equal(1, backend.RegisterCount);
+            Assert.False(result.IsEnabled);
+            Assert.Null(backend.Registration);
+            Assert.Equal(change == "new-run" ? "another installation" : originalRun, run.Value);
+            if (originalRun is null) Assert.Equal("legacy startup", File.ReadAllText(link));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("replaced")]
+    [InlineData("removed")]
+    public void FastSwitch_RechecksTheLegacyTwinBeforeRegisteringTheScopedTask(string change)
+    {
+        var scoped = CreatePreferredRegistration(ExecutablePath) with { TaskName = "per-user" };
+        var twin = scoped with { TaskName = DirectStartupTaskBackend.LegacyTaskName, Xml = "original" };
+        var backend = new FakeTaskBackend { Registration = scoped, Legacy = twin };
+        backend.AfterLegacyRead = () =>
+        {
+            backend.Legacy = change switch
+            {
+                "disabled" => twin with { Enabled = false, Xml = "disabled" },
+                "replaced" => twin with { Xml = "updated" },
+                _ => null
+            };
+        };
+        var result = CreateService(backend, new FakeRunEntryStore()).ChangePreference(StartupPreference.Fast);
+        Assert.False(result.IsEnabled);
+        Assert.Equal(0, backend.RegisterCount);
+        Assert.Equal(0, backend.DeleteCount);
+        Assert.Same(scoped, backend.Registration);
+        if (change == "disabled") Assert.False(backend.Legacy!.Enabled);
     }
 
     [Fact]
@@ -838,6 +1062,9 @@ public sealed class DirectStartupServiceTests
     private sealed class FakeTaskBackend : IDirectStartupTaskBackend
     {
         public string Error { get; set; } = "registration failed";
+        public StartupTaskDenial LastDenial { get; set; }
+        public Action? BeforeDelete { get; set; }
+        public Action? AfterRegister { get; set; }
 
         public string LastError => Error;
 
@@ -858,9 +1085,15 @@ public sealed class DirectStartupServiceTests
         public bool HasCurrentUserLegacyTask(string executablePath) => LegacyTwinPresent;
 
         public DirectStartupTaskRegistration? Legacy { get; set; }
-        public DirectStartupTaskRegistration? ReadLegacy() => Legacy ?? (LegacyTwinPresent
-            ? CreatePreferredRegistration(ExecutablePath) with { TaskName = DirectStartupTaskBackend.LegacyTaskName }
-            : null);
+        public Action? AfterLegacyRead { get; set; }
+        public DirectStartupTaskRegistration? ReadLegacy()
+        {
+            var observed = Legacy ?? (LegacyTwinPresent
+                ? CreatePreferredRegistration(ExecutablePath) with { TaskName = DirectStartupTaskBackend.LegacyTaskName }
+                : null);
+            AfterLegacyRead?.Invoke();
+            return observed;
+        }
 
         public bool TryDeleteEnabledTwin(DirectStartupTaskRegistration active, DirectStartupTaskRegistration disabled)
         {
@@ -886,6 +1119,7 @@ public sealed class DirectStartupServiceTests
             {
                 Registration = CreatePreferredRegistration(executablePath);
                 LegacyTwinPresent = false;
+                AfterRegister?.Invoke();
             }
 
             return RegisterResult;
@@ -894,6 +1128,7 @@ public sealed class DirectStartupServiceTests
         public bool TryDelete(string? ownedExecutablePath = null)
         {
             DeleteCount++;
+            BeforeDelete?.Invoke();
             if (!DeleteResult) return false;
             Registration = null;
             LegacyTwinPresent = false;
@@ -914,6 +1149,7 @@ public sealed class DirectStartupServiceTests
         public bool IgnoreDelete { get; set; }
         public bool FailWrite { get; set; }
         public bool IgnoreWrite { get; set; }
+        public Action? AfterWrite { get; set; }
         public Action? BeforeDelete { get; set; }
 
         public int WriteCount { get; private set; }
@@ -928,6 +1164,7 @@ public sealed class DirectStartupServiceTests
             if (FailWrite) throw new IOException("Run entry is locked");
             if (IgnoreWrite) return;
             Value = commandLine;
+            AfterWrite?.Invoke();
         }
 
         public void Delete()

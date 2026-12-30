@@ -2,7 +2,11 @@
   "schemaVersion": 1,
   "id": "deskbox.pomodoro",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.3",
+  "requiredFeatures": [
+    "design"
+  ],
   "author": "DeskBox",
   "origin": "official",
   "description": "${$i18n.widgetDescription}",
@@ -12,8 +16,8 @@
     "height": 320
   },
   "defaultSize": {
-    "width": 332,
-    "height": 360
+    "width": 344,
+    "height": 368
   },
   "script": {
     "entry": "logic.js"
@@ -261,7 +265,9 @@
   "state": {
     "currentTask": "",
     "linkedTodoId": "",
-    "soundVolume": 35
+    "soundVolume": 35,
+    "taskDraft": "",
+    "taskCleared": false
   },
   "collections": {
     "sessions": {
@@ -297,16 +303,16 @@
     }
   ],
   "capsule": {
-    "title": "${$computed.capsuleTitle}",
-    "summary": "${$computed.capsuleSummary}",
+    "title": "${$pomodoro.capsuleTitle}",
+    "summary": "${$pomodoro.capsuleSummary}",
     "glyph": "🍅",
-    "badge": "${$computed.capsuleBadge}",
+    "badge": "${$pomodoro.capsuleBadge}",
     "badgeIsWarning": "${$pomodoro.isDue || $pomodoro.sedentaryIsDue == 'true'}",
     "progress": "${$pomodoro.progressPercent}",
     "enableBounceOnUpdate": false,
     "primaryAction": {
-      "icon": "${$pomodoro.isRunning ? 'pause' : 'play'}",
-      "tooltip": "${$pomodoro.primaryActionText}",
+      "icon": "${$pomodoro.isDue ? 'check' : ($pomodoro.isRunning ? 'pause' : 'play')}",
+      "tooltip": "${$pomodoro.isDue ? $pomodoro.confirmActionText : ($pomodoro.isPaused ? $i18n.resume : $pomodoro.primaryActionText)}",
       "onClick": [
         {
           "type": "pomodoro.toggle"
@@ -329,14 +335,24 @@
       "title": "${$i18n.taskPopoverTitle}",
       "width": 284,
       "root": "pop_task_picker_body"
+    },
+    "endPop": {
+      "title": "${$i18n.endOptions}",
+      "width": 256,
+      "root": "end_session_body"
+    },
+    "reportPop": {
+      "title": "${$i18n.weekReport}",
+      "width": 300,
+      "root": "daily_report_body"
     }
   },
   "elements": {
     "main": {
       "type": "ModuleStack",
       "bind": "settings.modules",
-      "spacing": 8,
-      "padding": "12",
+      "spacing": 7,
+      "padding": "10",
       "children": [
         "timer",
         "task",
@@ -349,7 +365,7 @@
       "type": "Card",
       "tone": "subtle",
       "padding": "12,10",
-      "spacing": 10,
+      "spacing": 8,
       "children": [
         "timer_mode_bar_grid",
         "sedentary_alert_banner_card",
@@ -367,10 +383,10 @@
       ]
     },
     "rhythm_mode_tabs_row": {
-      "type": "Stack",
+      "type": "Grid",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 4,
+      "columns": "*,*",
+      "columnSpacing": 4,
       "children": [
         "btn_mode_pomodoro",
         "btn_mode_sedentary"
@@ -381,7 +397,7 @@
       "text": "${$i18n.modeTabPomo}",
       "variant": "${$settings.rhythmMode != 'sedentary' ? 'standard' : 'subtle'}",
       "fontWeight": "${$settings.rhythmMode != 'sedentary' ? 'semiBold' : 'normal'}",
-      "padding": "10,3",
+      "padding": "6,4",
       "onClick": [
         {
           "type": "settings.set",
@@ -392,14 +408,16 @@
           "type": "script.run",
           "fn": "refreshView"
         }
-      ]
+      ],
+      "column": 0,
+      "horizontalAlignment": "stretch"
     },
     "btn_mode_sedentary": {
       "type": "Button",
       "text": "${$i18n.modeTabSed}",
       "variant": "${$settings.rhythmMode == 'sedentary' ? 'standard' : 'subtle'}",
       "fontWeight": "${$settings.rhythmMode == 'sedentary' ? 'semiBold' : 'normal'}",
-      "padding": "10,3",
+      "padding": "6,4",
       "onClick": [
         {
           "type": "settings.set",
@@ -410,16 +428,18 @@
           "type": "script.run",
           "fn": "refreshView"
         }
-      ]
+      ],
+      "column": 1,
+      "horizontalAlignment": "stretch"
     },
     "btn_soundscape_popover": {
       "type": "IconButton",
       "column": 1,
-      "icon": "${$settings.focusSoundscape == 'off' ? 'mute' : 'soundscape'}",
-      "size": 26,
+      "icon": "${$settings.focusSoundscape == 'off' ? 'mute' : 'volume'}",
+      "size": 28,
       "variant": "subtle",
       "popover": "soundPop",
-      "tooltip": "${$computed.soundChipLabel}"
+      "tooltip": "${$i18n.soundPopoverTitle} · ${$computed.soundChipLabel}"
     },
     "sedentary_alert_banner_card": {
       "type": "Card",
@@ -432,14 +452,16 @@
     },
     "sedentary_alert_banner_grid": {
       "type": "Grid",
-      "columns": "*,Auto,Auto",
+      "columns": "*,*",
       "columnSpacing": 6,
       "verticalAlignment": "center",
       "children": [
         "txt_sedentary_alert_message",
         "btn_sedentary_banner_confirm",
         "btn_sedentary_banner_snooze"
-      ]
+      ],
+      "rows": "Auto,Auto",
+      "rowSpacing": 4
     },
     "txt_sedentary_alert_message": {
       "type": "Text",
@@ -448,11 +470,12 @@
       "style": "caption",
       "color": "warning",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 2,
+      "columnSpan": 2
     },
     "btn_sedentary_banner_confirm": {
       "type": "Button",
-      "column": 1,
+      "column": 0,
       "text": "${$pomodoro.confirmActionText}",
       "variant": "standard",
       "padding": "8,3",
@@ -464,11 +487,13 @@
           "type": "script.run",
           "fn": "refreshView"
         }
-      ]
+      ],
+      "row": 1,
+      "horizontalAlignment": "stretch"
     },
     "btn_sedentary_banner_snooze": {
       "type": "Button",
-      "column": 2,
+      "column": 1,
       "text": "${$pomodoro.snoozeActionText}",
       "variant": "subtle",
       "padding": "6,3",
@@ -481,7 +506,9 @@
           "type": "script.run",
           "fn": "refreshView"
         }
-      ]
+      ],
+      "row": 1,
+      "horizontalAlignment": "stretch"
     },
     "timer_mode_switcher_stack": {
       "type": "ZStack",
@@ -493,10 +520,11 @@
     "pomodoro_timer_panel": {
       "type": "Stack",
       "when": "${$pomodoro.mode == 'pomodoro'}",
-      "spacing": 8,
+      "spacing": 7,
       "children": [
         "pomodoro_phase_header_grid",
-        "pomodoro_controls_grid"
+        "pomodoro_controls_grid",
+        "phase_time_track"
       ]
     },
     "pomodoro_phase_header_grid": {
@@ -506,14 +534,14 @@
       "verticalAlignment": "center",
       "children": [
         "pomodoro_phase_status_row",
-        "focus_duration_stepper_row"
+        "phase_trailing_controls"
       ]
     },
     "pomodoro_phase_status_row": {
-      "type": "Stack",
+      "type": "Grid",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 6,
+      "columns": "Auto,*",
+      "columnSpacing": 8,
       "verticalAlignment": "center",
       "children": [
         "badge_pomodoro_phase",
@@ -522,8 +550,10 @@
     },
     "badge_pomodoro_phase": {
       "type": "Badge",
-      "text": "${$computed.phaseTagText}",
-      "tone": "${$computed.phaseTone}"
+      "text": "${$pomodoro.isPaused || $pomodoro.isRunning || $pomodoro.phase != 'focus' ? $pomodoro.headerPill : $i18n.phaseFocusReady}",
+      "tone": "${$computed.phaseTone}",
+      "column": 0,
+      "textColor": "default"
     },
     "txt_pomodoro_round_hint": {
       "type": "Text",
@@ -531,12 +561,12 @@
       "style": "caption",
       "color": "secondary",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "column": 1
     },
     "focus_duration_stepper_row": {
       "type": "Stack",
-      "column": 1,
-      "when": "${!$pomodoro.isRunning && !$pomodoro.isPaused}",
+      "when": "${$pomodoro.phase == 'focus' && !$pomodoro.isRunning && !$pomodoro.isPaused}",
       "orientation": "horizontal",
       "spacing": 2,
       "verticalAlignment": "center",
@@ -549,7 +579,7 @@
     "btn_decrease_focus_minutes": {
       "type": "IconButton",
       "icon": "minus",
-      "size": 24,
+      "size": 26,
       "variant": "subtle",
       "tooltip": "${$i18n.tipMinusFocus}",
       "onClick": [
@@ -557,19 +587,15 @@
           "type": "script.run",
           "fn": "stepFocusDuration",
           "args": {
-            "dir": "-1",
-            "cur": "${$settings.focusMinutes}",
-            "brk": "${$settings.breakPreset}",
-            "goal": "${$settings.dailyGoal}",
-            "flow": "${$settings.flowMode}",
-            "notify": "${$settings.notifyMode}"
+            "dir": "-1"
           }
         }
-      ]
+      ],
+      "enabledWhen": "${$settings.focusMinutes > 15}"
     },
     "txt_focus_duration_value": {
       "type": "Text",
-      "text": "${$settings.focusMinutes}${$i18n.minShortUnit}",
+      "text": "${t('minutesShortFmt', $settings.focusMinutes)}",
       "style": "caption",
       "color": "secondary",
       "verticalAlignment": "center"
@@ -577,7 +603,7 @@
     "btn_increase_focus_minutes": {
       "type": "IconButton",
       "icon": "add",
-      "size": 24,
+      "size": 26,
       "variant": "subtle",
       "tooltip": "${$i18n.tipPlusFocus}",
       "onClick": [
@@ -585,16 +611,16 @@
           "type": "script.run",
           "fn": "stepFocusDuration",
           "args": {
-            "dir": "1",
-            "cur": "${$settings.focusMinutes}"
+            "dir": "1"
           }
         }
-      ]
+      ],
+      "enabledWhen": "${$settings.focusMinutes < 60}"
     },
     "pomodoro_controls_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
-      "columnSpacing": 10,
+      "columns": "10*,11*",
+      "columnSpacing": 6,
       "verticalAlignment": "center",
       "children": [
         "pomodoro_clock_stack",
@@ -616,37 +642,40 @@
       "dir": "ltr",
       "text": "${$pomodoro.timeText}",
       "fontFamily": "mono",
-      "fontSize": 34,
+      "fontSize": "${$pomodoro.totalSeconds > 5940 ? 28 : 35}",
       "fontWeight": "semiBold",
       "maxLines": 1
     },
     "txt_pomodoro_subtitle": {
       "type": "Text",
-      "text": "${$computed.timerSubtitle}",
+      "text": "${$pomodoro.isRunning ? $pomodoro.dialSubtext : $computed.timerSubtitle}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 1
+      "maxLines": 1,
+      "tooltip": "${$computed.timerSubtitle}"
     },
     "pomodoro_action_buttons_row": {
-      "type": "Stack",
+      "type": "Grid",
       "column": 1,
-      "orientation": "horizontal",
-      "spacing": 6,
+      "columns": "*,Auto",
+      "columnSpacing": 2,
       "verticalAlignment": "center",
       "children": [
-        "btn_reset_pomodoro",
         "btn_toggle_pomodoro",
-        "btn_skip_pomodoro"
+        "phase_options_stack"
       ]
     },
     "btn_reset_pomodoro": {
-      "type": "IconButton",
-      "when": "${$pomodoro.isRunning || $pomodoro.isPaused}",
-      "icon": "refresh",
-      "size": 30,
-      "variant": "subtle",
-      "tooltip": "${$i18n.resetTooltip}",
+      "type": "Button",
+      "text": "${$i18n.resetTooltip}",
+      "icon": "reset",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
       "onClick": [
+        {
+          "type": "popover.close",
+          "popoverId": "endPop"
+        },
         {
           "type": "pomodoro.reset"
         },
@@ -658,11 +687,11 @@
     },
     "btn_toggle_pomodoro": {
       "type": "Button",
-      "icon": "${$pomodoro.isRunning ? 'pause' : 'play'}",
-      "text": "${$pomodoro.primaryActionText}",
-      "variant": "standard",
+      "icon": "${$pomodoro.isRunning ? 'pause' : ($pomodoro.isPaused || ($pomodoro.primaryActionText).length <= 14 ? 'play' : '')}",
+      "text": "${$pomodoro.isPaused ? $i18n.resume : $pomodoro.primaryActionText}",
+      "variant": "accent",
       "fontWeight": "semiBold",
-      "padding": "12,6",
+      "padding": "3,8",
       "onClick": [
         {
           "type": "pomodoro.toggle"
@@ -671,12 +700,16 @@
           "type": "script.run",
           "fn": "refreshView"
         }
-      ]
+      ],
+      "column": 0,
+      "fontSize": 12,
+      "horizontalAlignment": "stretch",
+      "tooltip": "${$pomodoro.isPaused ? $i18n.resume : $pomodoro.primaryActionText}"
     },
     "btn_skip_pomodoro": {
       "type": "IconButton",
       "icon": "next",
-      "size": 30,
+      "size": 28,
       "variant": "subtle",
       "tooltip": "${$i18n.skipTooltip}",
       "onClick": [
@@ -687,15 +720,18 @@
           "type": "script.run",
           "fn": "refreshView"
         }
-      ]
+      ],
+      "when": "${!$pomodoro.isRunning && !$pomodoro.isPaused}"
     },
     "sedentary_timer_panel": {
       "type": "Stack",
       "when": "${$pomodoro.mode == 'sedentary'}",
-      "spacing": 8,
+      "spacing": 6,
       "children": [
         "sedentary_state_switcher_stack",
-        "txt_sedentary_rule_summary"
+        "sedentary_time_track",
+        "txt_sedentary_rule_summary",
+        "sedentary_health_preview"
       ]
     },
     "sedentary_state_switcher_stack": {
@@ -727,7 +763,7 @@
     },
     "txt_sedentary_title": {
       "type": "Text",
-      "text": "${$i18n.sedCardTitle}",
+      "text": "${$pomodoro.isRunning || $pomodoro.isPaused ? $pomodoro.headerPill : $i18n.sedCardTitle}",
       "style": "caption",
       "color": "secondary",
       "maxLines": 1
@@ -737,7 +773,7 @@
       "dir": "ltr",
       "text": "${$pomodoro.timeText}",
       "fontFamily": "mono",
-      "fontSize": 32,
+      "fontSize": 37,
       "fontWeight": "semiBold",
       "maxLines": 1
     },
@@ -745,23 +781,21 @@
       "type": "Button",
       "column": 1,
       "icon": "${$pomodoro.isRunning ? 'pause' : 'play'}",
-      "text": "${$pomodoro.primaryActionText}",
-      "variant": "standard",
+      "text": "${$pomodoro.isPaused ? $i18n.resume : $pomodoro.primaryActionText}",
+      "variant": "accent",
       "fontWeight": "semiBold",
-      "padding": "12,6",
+      "padding": "8,8",
       "onClick": [
         {
           "type": "pomodoro.toggle"
         },
         {
           "type": "script.run",
-          "fn": "refreshView",
-          "args": {
-            "sed": "${$settings.sedentaryIntervalMin}",
-            "idle": "${$settings.idleAutoResetMin}"
-          }
+          "fn": "refreshView"
         }
-      ]
+      ],
+      "fontSize": 13,
+      "maxWidth": 116
     },
     "sedentary_due_prompt_stack": {
       "type": "Stack",
@@ -793,7 +827,7 @@
       "column": 0,
       "icon": "check",
       "text": "${$pomodoro.confirmActionText}",
-      "variant": "standard",
+      "variant": "accent",
       "fontWeight": "semiBold",
       "horizontalAlignment": "stretch",
       "onClick": [
@@ -824,10 +858,10 @@
     },
     "txt_sedentary_rule_summary": {
       "type": "Text",
-      "text": "${$computed.sedRuleText}",
+      "text": "${$pomodoro.isRunning && !$pomodoro.isDue ? $pomodoro.dialSubtext : $computed.sedRuleText}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 1
+      "maxLines": 2
     },
     "task": {
       "type": "Card",
@@ -857,9 +891,13 @@
       "onChange": [
         {
           "type": "script.run",
-          "fn": "completeActiveTask"
+          "fn": "completeActiveTask",
+          "args": {
+            "id": "${$computed.effectiveTodoId}"
+          }
         }
-      ]
+      ],
+      "when": "${$computed.hasCustomTask == 'true' || $computed.hasLinkedTodo == 'true'}"
     },
     "active_task_info_stack": {
       "type": "Stack",
@@ -869,34 +907,49 @@
       "children": [
         "txt_active_task_heading",
         "txt_active_task_title"
+      ],
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "taskDraft",
+          "value": "${state.currentTask}"
+        }
       ]
     },
     "txt_active_task_heading": {
       "type": "Text",
-      "text": "${$i18n.modTask}",
+      "text": "${$computed.taskHeading}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "maxLines": 1
     },
     "txt_active_task_title": {
       "type": "Text",
       "text": "${$computed.activeTaskLabel}",
       "style": "bodyStrong",
-      "maxLines": 1
+      "maxLines": 1,
+      "tooltip": "${$computed.activeTaskLabel}"
     },
     "btn_open_task_picker": {
       "type": "Button",
       "column": 2,
-      "text": "${$i18n.btnSwitchTask}",
+      "text": "${$computed.hasActiveTask == 'true' ? $i18n.btnSwitchTask : $i18n.btnSelectTask}",
       "variant": "subtle",
       "padding": "6,3",
-      "popover": "taskPop"
+      "popover": "taskPop",
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "taskDraft",
+          "value": "${state.currentTask}"
+        }
+      ]
     },
     "goal": {
       "type": "Card",
       "tone": "subtle",
       "when": "${$pomodoro.mode == 'pomodoro'}",
-      "padding": "12,8",
+      "padding": "12,7,12,10",
       "spacing": 5,
       "children": [
         "daily_goal_header_grid",
@@ -910,20 +963,19 @@
       "verticalAlignment": "center",
       "children": [
         "txt_daily_goal_summary",
-        "txt_eye_care_hint"
+        "btn_open_daily_report"
       ]
     },
     "txt_daily_goal_summary": {
       "type": "Text",
       "column": 0,
       "text": "${$computed.dailyGoalSummary}",
-      "style": "caption",
-      "color": "secondary",
+      "style": "bodyStrong",
+      "color": "${$computed.goalReached == 'true' ? 'emerald' : 'default'}",
       "maxLines": 1
     },
     "txt_eye_care_hint": {
       "type": "Text",
-      "column": 1,
       "when": "${$settings.backgroundSedentary == 'true'}",
       "text": "${$computed.eyeCareHint}",
       "style": "caption",
@@ -934,7 +986,10 @@
       "type": "ProgressBar",
       "value": "${$computed.dailyGoalPct}",
       "max": 100,
-      "color": "emerald"
+      "color": "emerald",
+      "variant": "segmented",
+      "items": "$computed.goalSegments",
+      "height": 8
     },
     "history": {
       "type": "Card",
@@ -990,7 +1045,8 @@
       "hoverActions": [
         "btn_delete_session_item"
       ],
-      "itemTemplate": "row_focus_session_item"
+      "itemTemplate": "row_focus_session_item",
+      "maxHeight": 180
     },
     "btn_delete_session_item": {
       "type": "IconButton",
@@ -1002,6 +1058,10 @@
           "type": "collection.remove",
           "collection": "sessions",
           "targetId": "${$item.id}"
+        },
+        {
+          "type": "script.run",
+          "fn": "refreshView"
         }
       ]
     },
@@ -1029,7 +1089,8 @@
       "text": "${$item.task}",
       "style": "body",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$item.task}"
     },
     "badge_session_item_duration": {
       "type": "Badge",
@@ -1162,15 +1223,18 @@
       "children": [
         "custom_task_input_grid",
         "txt_todo_picker_header",
-        "list_pickable_todos"
+        "list_pickable_todos",
+        "txt_recent_heading",
+        "list_recent_tasks"
       ]
     },
     "custom_task_input_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
-      "columnSpacing": 6,
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 4,
       "children": [
         "inp_current_task",
+        "btn_save_custom_task",
         "btn_clear_custom_task"
       ]
     },
@@ -1178,7 +1242,7 @@
       "type": "Input",
       "column": 0,
       "placeholder": "${$i18n.taskPlaceholder}",
-      "bind": "state.currentTask",
+      "bind": "state.taskDraft",
       "onSubmit": [
         {
           "type": "script.run",
@@ -1192,16 +1256,20 @@
     },
     "btn_clear_custom_task": {
       "type": "IconButton",
-      "column": 1,
-      "when": "${$computed.hasCustomTask == 'true'}",
+      "column": 2,
+      "when": "${$computed.hasActiveTask == 'true'}",
       "icon": "close",
       "size": 28,
       "variant": "subtle",
-      "tooltip": "${$i18n.clearTaskTooltip}",
+      "tooltip": "${$i18n.clearCurrent}",
       "onClick": [
         {
           "type": "script.run",
           "fn": "clearCustomTask"
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "taskPop"
         }
       ]
     },
@@ -1233,8 +1301,7 @@
           "type": "script.run",
           "fn": "pickTodoTask",
           "args": {
-            "id": "${$item.id}",
-            "title": "${$item.title}"
+            "id": "${$item.id}"
           }
         },
         {
@@ -1258,10 +1325,306 @@
     "txt_pickable_todo_select": {
       "type": "Text",
       "column": 1,
-      "text": "${$i18n.btnSelectTask}",
+      "text": "${$item.id == $computed.effectiveTodoId ? '✓' : $i18n.btnSelectTask}",
       "style": "caption",
       "color": "emerald",
       "verticalAlignment": "center"
+    },
+    "phase_trailing_controls": {
+      "type": "ZStack",
+      "column": 1,
+      "verticalAlignment": "center",
+      "children": [
+        "focus_duration_stepper_row",
+        "btn_extend_timer"
+      ]
+    },
+    "btn_extend_timer": {
+      "type": "Button",
+      "when": "${$pomodoro.isRunning || $pomodoro.isPaused}",
+      "text": "+${t('minutesShortFmt', '5')}",
+      "enabledWhen": "${$pomodoro.totalSeconds <= 10500}",
+      "variant": "standard",
+      "tooltip": "${$i18n.extendTooltip}",
+      "padding": "10,4",
+      "onClick": [
+        {
+          "type": "pomodoro.extend",
+          "value": "300"
+        },
+        {
+          "type": "script.run",
+          "fn": "refreshView"
+        }
+      ]
+    },
+    "phase_options_stack": {
+      "type": "ZStack",
+      "column": 1,
+      "verticalAlignment": "center",
+      "children": [
+        "btn_skip_pomodoro",
+        "btn_active_options"
+      ]
+    },
+    "btn_active_options": {
+      "type": "IconButton",
+      "icon": "more",
+      "when": "${$pomodoro.isRunning || $pomodoro.isPaused}",
+      "size": 28,
+      "variant": "subtle",
+      "popover": "endPop",
+      "tooltip": "${$i18n.endOptions}"
+    },
+    "phase_time_track": {
+      "type": "ProgressBar",
+      "value": "${$pomodoro.progressPercent}",
+      "max": 100,
+      "height": 6,
+      "variant": "segmented",
+      "tickStep": 32,
+      "color": "${$computed.phaseTone}"
+    },
+    "end_session_body": {
+      "type": "Stack",
+      "padding": "12",
+      "spacing": 8,
+      "children": [
+        "txt_end_session_hint",
+        "btn_reset_pomodoro",
+        "btn_confirm_skip_active"
+      ]
+    },
+    "txt_end_session_hint": {
+      "type": "Text",
+      "text": "${$i18n.discardHint}",
+      "when": "${$pomodoro.phase == 'focus'}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 3
+    },
+    "btn_confirm_skip_active": {
+      "type": "Button",
+      "text": "${$i18n.skipTooltip}",
+      "icon": "next",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "onClick": [
+        {
+          "type": "popover.close",
+          "popoverId": "endPop"
+        },
+        {
+          "type": "pomodoro.skip"
+        },
+        {
+          "type": "script.run",
+          "fn": "refreshView"
+        }
+      ]
+    },
+    "sedentary_time_track": {
+      "type": "ProgressBar",
+      "value": "${$pomodoro.progressPercent}",
+      "max": 100,
+      "height": 6,
+      "variant": "segmented",
+      "tickStep": 32,
+      "color": "teal",
+      "when": "${!$pomodoro.isDue}"
+    },
+    "sedentary_health_preview": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "when": "${$computed.showHealthPreview == 'true' || ($pomodoro.isRunning && !$pomodoro.isDue && !$pomodoro.isAway)}",
+      "children": [
+        "txt_sedentary_health_summary",
+        "btn_record_early_break"
+      ]
+    },
+    "txt_sedentary_health_summary": {
+      "type": "Text",
+      "text": "${$pomodoro.healthSummary}",
+      "style": "caption",
+      "maxLines": 2,
+      "column": 0,
+      "verticalAlignment": "center",
+      "when": "${$computed.showHealthPreview == 'true'}"
+    },
+    "btn_record_early_break": {
+      "type": "Button",
+      "icon": "check",
+      "text": "${$pomodoro.confirmActionText}",
+      "when": "${$pomodoro.isRunning && !$pomodoro.isDue && !$pomodoro.isAway}",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "onClick": [
+        {
+          "type": "pomodoro.sedentaryConfirm"
+        },
+        {
+          "type": "script.run",
+          "fn": "refreshView"
+        }
+      ],
+      "column": 1,
+      "padding": "6,4"
+    },
+    "btn_open_daily_report": {
+      "type": "IconButton",
+      "column": 1,
+      "size": 26,
+      "icon": "activity",
+      "variant": "subtle",
+      "popover": "reportPop",
+      "tooltip": "${$i18n.weekReport}"
+    },
+    "daily_report_body": {
+      "type": "Stack",
+      "padding": "12",
+      "spacing": 8,
+      "children": [
+        "txt_daily_target",
+        "pick_daily_target",
+        "txt_focus_plan",
+        "report_week_head",
+        "report_week_chart",
+        "txt_report_empty",
+        "txt_eye_care_hint"
+      ]
+    },
+    "txt_daily_target": {
+      "type": "Text",
+      "text": "${$i18n.setDailyGoal}",
+      "style": "bodyStrong",
+      "maxLines": 2
+    },
+    "pick_daily_target": {
+      "type": "Segmented",
+      "bind": "settings.dailyGoal",
+      "options": [
+        {
+          "value": "4",
+          "label": "4"
+        },
+        {
+          "value": "6",
+          "label": "6"
+        },
+        {
+          "value": "8",
+          "label": "8"
+        },
+        {
+          "value": "10",
+          "label": "10"
+        },
+        {
+          "value": "12",
+          "label": "12"
+        }
+      ],
+      "onChange": [
+        {
+          "type": "script.run",
+          "fn": "refreshView"
+        }
+      ]
+    },
+    "txt_focus_plan": {
+      "type": "Text",
+      "text": "${$computed.goalReached == 'true' ? $i18n.goalAchieved : t('focusLeftFmt', $computed.futureFocusMinutes + ($pomodoro.phase == 'focus' ? (($pomodoro.remainingSeconds + 59 - (($pomodoro.remainingSeconds + 59) % 60)) / 60) : 0))}",
+      "color": "${$computed.goalReached == 'true' ? 'emerald' : 'secondary'}",
+      "style": "caption",
+      "maxLines": 2
+    },
+    "report_week_head": {
+      "type": "Text",
+      "text": "${t('weekTotalFmt', $computed.weekMinutes)}",
+      "style": "bodyStrong",
+      "maxLines": 2
+    },
+    "report_week_chart": {
+      "type": "Chart",
+      "chartKind": "bar",
+      "items": "$computed.weekDays",
+      "xField": "label",
+      "valueField": "value",
+      "showGrid": true,
+      "showLegend": false,
+      "height": 104,
+      "color": "coral",
+      "when": "${$computed.weekMinutes > 0}"
+    },
+    "txt_report_empty": {
+      "type": "Text",
+      "text": "${$i18n.emptySessionsSub}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 2,
+      "when": "${$computed.weekMinutes == 0}"
+    },
+    "btn_save_custom_task": {
+      "type": "IconButton",
+      "column": 1,
+      "icon": "check",
+      "size": 28,
+      "variant": "accent",
+      "enabledWhen": "${state.taskDraft.trim() != ''}",
+      "tooltip": "${$i18n.saveTask}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "commitTask"
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "taskPop"
+        }
+      ]
+    },
+    "txt_recent_heading": {
+      "type": "Text",
+      "text": "${$i18n.recentTasks}",
+      "when": "${$computed.hasRecentTasks == 'true'}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 1
+    },
+    "list_recent_tasks": {
+      "type": "List",
+      "items": "$computed.recentTasks",
+      "when": "${$computed.hasRecentTasks == 'true'}",
+      "maxHeight": 100,
+      "itemTemplate": "btn_reuse_task"
+    },
+    "btn_reuse_task": {
+      "type": "Button",
+      "icon": "history",
+      "text": "${$item.title}",
+      "horizontalAlignment": "stretch",
+      "textAlignment": "left",
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "reuseSessionTask",
+          "args": {
+            "title": "${$item.title}"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "taskPop"
+        }
+      ]
     }
+  },
+  "design": {
+    "accent": "coral",
+    "corners": "soft",
+    "typography": "numeric",
+    "motion": "system"
   }
 }

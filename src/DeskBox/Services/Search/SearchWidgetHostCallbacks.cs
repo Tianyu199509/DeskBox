@@ -22,7 +22,7 @@ public sealed record SearchWidgetHostCallbacks(
     Action<bool>? SetPrivacyMaskPreference = null,
     Action<Action>? UiDispatch = null,
     Func<string, CancellationToken, Task<SearchResponse>>? SearchInline = null,
-    Func<SearchResultItem, Task>? OpenResult = null,
+    Func<SearchResultItem, Task<bool>>? OpenResult = null,
     Func<IReadOnlyList<SearchResultItem>, CancellationToken, Task>? LoadResultIcons = null)
 {
     internal Func<Helpers.TodoSchedule, bool, Task>? SaveScheduledTodo { get; init; }

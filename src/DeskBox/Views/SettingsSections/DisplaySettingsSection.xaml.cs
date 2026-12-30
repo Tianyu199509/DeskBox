@@ -172,7 +172,7 @@ public sealed partial class DisplaySettingsSection : UserControl
                 DisplaySettings.WidgetLayout.WidgetDisplayDisconnectBehavior == SettingsService.WidgetDisplayDisconnectCollapseToCapsule;
             NewWidgetsCard.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
             NewPlacementCombo.IsEnabled = _widgetActions.IsHostAvailable && !_displayBusy;
-            WidgetListPanel.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
+            WidgetListPanel.Visibility = _selectedScreen is not null ? Visibility.Visible : Visibility.Collapsed;
 
             _previewSurfaces = surfaces.Where(r => !Blocked(r)).ToList();
             RenderDisplays();

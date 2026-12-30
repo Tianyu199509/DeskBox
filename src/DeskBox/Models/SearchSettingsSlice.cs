@@ -508,6 +508,22 @@ public sealed class SearchSettingsSlice
     /// <summary>Offer a temporary resume bubble and Tab shortcut on an empty search opening.</summary>
     public bool SearchShowResumeBubble { get; set; } = true;
 
+    /// <summary>Hide search on focus loss or after completing an action.</summary>
+    public bool SearchPopupAutoHide { get; set; } = true;
+
+    public bool SearchOpenOnSingleClick { get; set; }
+    public bool SearchPopupFollowPointer { get; set; }
+    public bool SearchSolidFollowOpacity { get; set; }
+
+    public string SearchResultDensity { get; set; } = "standard";
+
+    internal static string NormalizeResultDensity(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "compact" => "compact",
+        "large" => "large",
+        _ => "standard"
+    };
+
     /// <summary>
     /// Whether the search popup records and shows search history (recent queries
     /// and pinned favorites). When false, searches are not saved and the empty
@@ -697,6 +713,13 @@ public sealed class SearchSettingsSlice
         if (!string.Equals(SearchCustomWebUrl, customWebUrl, StringComparison.Ordinal))
         {
             SearchCustomWebUrl = customWebUrl;
+            changed = true;
+        }
+
+        string density = NormalizeResultDensity(SearchResultDensity);
+        if (SearchResultDensity != density)
+        {
+            SearchResultDensity = density;
             changed = true;
         }
 

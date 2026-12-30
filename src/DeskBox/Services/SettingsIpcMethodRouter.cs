@@ -108,6 +108,11 @@ public sealed class SettingsIpcMethodRouter
 
     public long LastAppliedHostCommitId => CurrentDispatchHostCommitId.Value;
 
+    // A host write can also be the only save of a pending widget click.
+    // Clear just this dispatch's echo tag before LocalPersistCompleted so
+    // the host reloads the merged choices after its own draft has settled.
+    internal static void MarkResidentMerge() => CurrentDispatchHostCommitId.Value = 0;
+
     public async Task<(bool Ok, string? Payload, string? Error)> DispatchAsync(
         string method,
         string? payload,
@@ -542,7 +547,7 @@ public sealed class SettingsIpcMethodRouter
 
             case SettingsIpcMethods.SettingsSnapshot:
                 if (_settings is null) return unavailable(method);
-                return (true, _settings.SerializeCurrentSettings(), null);
+                return SettingsIpcDispatch.SettingsSnapshot(_settings, payload, OnHostBootReady is not null);
 
             case SettingsIpcMethods.WidgetLayoutRead:
                 if (_settings is null) return unavailable(method);
@@ -937,6 +942,11 @@ public sealed class SettingsIpcMethodRouter
                     return Task.CompletedTask;
                 });
                 return (true, null, null);
+
+            case SettingsIpcMethods.AppRequestWidgetCreation:
+                if (_appActions is null) return unavailable(method);
+                if (payload is not ("file" or "folder")) return (false, null, "Unknown creation kind.");
+                return (await _appActions.RequestWidgetCreationAsync(payload == "folder"), null, null);
 
             case SettingsIpcMethods.AppOpenReleaseNotes:
                 if (_appActions is null) return unavailable(method);

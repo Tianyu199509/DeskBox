@@ -43,14 +43,19 @@ internal readonly record struct FileWidgetIconLayout(
         double nameWidth = NormalizeSpacing(profile?.NameWidth ?? settings.FileNameWidthScale);
         int lines = SettingsService.NormalizeFileNameLineCount(profile?.Lines ?? settings.FileNameLineCount);
         double labelWidth = Math.Max(iconSize, Lerp(iconSize, textSize * 10.5, nameWidth));
+        bool showLabel = lines != SettingsService.HiddenFileNameLineCount;
+        // Keep the filename measure for hover and for re-enabling labels.
+        // Only a visible label can impose its width on the resting grid.
+        double tileWidth = iconSize + Lerp(6, 28, horizontal) * spacingFactor;
+        if (showLabel)
+            tileWidth = Math.Max(tileWidth, labelWidth + Lerp(4, 16, horizontal) * spacingFactor);
         return new FileWidgetIconLayout(
             iconSize,
             textSize,
             labelWidth,
             Math.Max(SettingsService.MinFileNameLineCount, lines),
-            lines != SettingsService.HiddenFileNameLineCount,
-            Math.Max(iconSize + Lerp(6, 28, horizontal) * spacingFactor,
-                labelWidth + Lerp(4, 16, horizontal) * spacingFactor),
+            showLabel,
+            tileWidth,
             ResolveTileHeight(iconSize, textSize, lines, vertical, systemTextScaleFactor, spacingFactor),
             new Thickness(marginX, marginY, marginX, marginY),
             new Thickness(paddingX, paddingY, paddingX, paddingY),

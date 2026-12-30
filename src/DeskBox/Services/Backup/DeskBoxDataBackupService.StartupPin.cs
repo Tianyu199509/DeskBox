@@ -205,6 +205,8 @@ public sealed partial class DeskBoxDataBackupService
                         sourcePath,
                         Path.Combine(snapshotDataDirectory, relativePath),
                         cancellationToken);
+                    if (relativePath == "settings.json")
+                        SettingsFileCompatibility.CompleteStagedCopy(DataDirectory, snapshotDataDirectory);
                 }
             }
             finally

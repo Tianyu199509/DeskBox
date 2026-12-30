@@ -539,7 +539,7 @@ public sealed partial class WidgetGroupTitleSwitcher
         {
             row.Tab.HorizontalAlignment = HorizontalAlignment.Left;
             row.Tab.Margin = new Thickness(0, TabsModeOuterInset, 0, 0);
-            row.Tab.MinWidth = 56;
+            row.Tab.MinWidth = TitleActionLayout.MinimumTabWidth;
             row.Tab.MaxWidth = 160;
             row.Tab.Padding = new Thickness(10, 0, 10, 0);
             row.Header.HorizontalAlignment = HorizontalAlignment.Center;

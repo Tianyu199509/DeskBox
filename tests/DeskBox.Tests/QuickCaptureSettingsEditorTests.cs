@@ -40,6 +40,44 @@ public sealed class QuickCaptureSettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void NoteMaintenanceAndImagePermissionsFollowRealState()
+    {
+        var (_, coordinator, editor) = CreateEditor(_root);
+        editor.UpdateNoteCount(0, 0);
+        Assert.False(editor.HasNotesToClear);
+        editor.UpdateNoteCount(1, 0);
+        Assert.True(editor.HasNotesToClear);
+        editor.UpdateNoteCount(0, 1);
+        Assert.True(editor.HasNotesToClear);
+        editor.UpdateNoteCount(0, 0);
+        Assert.False(editor.HasNotesToClear);
+
+        editor.AllowRemoteImages = true;
+        editor.EditorFormat = QuickCaptureOptionKinds.FormatPlainText;
+        Assert.True(editor.ShowRemoteImages);
+        editor.AllowRemoteImages = false;
+        Assert.False(editor.ShowRemoteImages);
+        editor.EditorFormat = QuickCaptureOptionKinds.FormatMarkdown;
+        Assert.True(editor.ShowRemoteImages);
+        Assert.False(editor.AllowRemoteImages);
+    }
+
+    [Fact]
+    public void CardSummaryReflectsTimeAndTheInheritedSizeCanBeRestored()
+    {
+        var (_, _, editor) = CreateEditor(_root);
+        Assert.Contains("Settings.Content.InheritedSize", editor.TextSizeSummaryText);
+        editor.ListTextSize = 15.5;
+        Assert.Contains("Settings.Content.TextSizes", editor.TextSizeSummaryText);
+        editor.ShowCreatedTime = false;
+        Assert.DoesNotContain("Settings.QuickCapture.ShowCreatedTime.Title", editor.ListSummaryText);
+        editor.ShowCreatedTime = true;
+        Assert.Contains("Settings.QuickCapture.ShowCreatedTime.Title", editor.ListSummaryText);
+        editor.ResetTextSizesToGlobal();
+        Assert.Contains("Settings.Content.InheritedSize", editor.TextSizeSummaryText);
+    }
+
+    [Fact]
     public void Constructor_ProjectsPersistedStateFromTheReadSnapshot()
     {
         (_, _, QuickCaptureSettingsViewModel editor) = CreateEditor(
@@ -157,7 +195,7 @@ public sealed class QuickCaptureSettingsEditorTests : IDisposable
     }
 
     [Fact]
-    public void TabFlyout_GuardsTheLastSelectedTabAndDrivesDerivedSurfaces()
+    public void TabCheckboxes_GuardTheLastSelectedTabAndDriveDerivedSurfaces()
     {
         (_, _, QuickCaptureSettingsViewModel editor) = CreateEditor(_root);
 
@@ -173,7 +211,7 @@ public sealed class QuickCaptureSettingsEditorTests : IDisposable
 
         // Deselecting the last remaining tab is refused.
         editor.ShowPinnedTab = false;
-        editor.ToggleTab(QuickCaptureOptionKinds.DefaultViewRecords);
+        editor.ShowRecordsTab = false;
         Assert.True(editor.ShowRecordsTab);
 
         editor.ShowTabBar = false;
@@ -265,7 +303,7 @@ public sealed class QuickCaptureSettingsEditorTests : IDisposable
         Assert.Equal(2, editor.AvailableFormatOptions.Count);
         Assert.Equal(2, editor.AvailableEnterBehaviorOptions.Count);
         Assert.Equal(10, editor.AvailablePreviewLineOptions.Count);
-        Assert.Equal(2, editor.AvailableDefaultViews.Length);
+        Assert.Equal(2, editor.AvailableDefaultViewOptions.Count);
     }
 
     [Fact]

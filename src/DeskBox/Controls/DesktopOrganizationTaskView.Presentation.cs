@@ -68,14 +68,12 @@ public sealed partial class DesktopOrganizationTaskView
 
     private bool HasAnyActiveScopeItems(DesktopOrganizationPlan? plan)
     {
-        if (plan is null || (!plan.IncludePersonalDesktop && !plan.IncludePublicDesktop))
+        if (plan is null)
         {
             return false;
         }
 
-        return plan.SourceItems.Any(item => DesktopOrganizationPreviewSummary.IncludesSource(plan, item)) ||
-               plan.Targets.Any(t => t.Items.Any(item => DesktopOrganizationPreviewSummary.IncludesSource(plan, item))) ||
-               plan.Targets.Count > 0;
+        return plan.SourceItems.Count > 0 || plan.Targets.Count > 0 || plan.ExcludedItems.Count > 0;
     }
 
     private void OnPointerDragStarted(object? sender, DesktopOrganizationDragStartedEventArgs e)
@@ -252,6 +250,7 @@ public sealed partial class DesktopOrganizationTaskView
             return;
         }
 
+        if (Session.HasActiveUserCustomizations) PublicReviewInfo.IsOpen = false;
         double offset = PreviewScrollViewer.VerticalOffset;
         ReleasePreviewCards();
         UpdateStorageLocationDisplay(plan.StorageRootPath);
@@ -566,6 +565,9 @@ public sealed partial class DesktopOrganizationTaskView
 
         DesktopOrganizationPreviewSummary summary = Session.CalculateSummary();
 
+        PublicImpactText.Visibility = !_hasCompletedExecution && plan.Targets.Any(target =>
+            target.Items.Any(item => item.SourceScope == DesktopOrganizationSourceScope.Public))
+            ? Visibility.Visible : Visibility.Collapsed;
         if (_hasCompletedExecution)
         {
             FooterSummaryText.Text = T("DesktopOrganization.Preview.Completed");
@@ -574,6 +576,11 @@ public sealed partial class DesktopOrganizationTaskView
         else if (!plan.IncludePersonalDesktop && !plan.IncludePublicDesktop)
         {
             FooterSummaryText.Text = T("DesktopOrganization.Layout.NoSource");
+            FooterSafetyHintText.Visibility = Visibility.Collapsed;
+        }
+        else if (summary.SelectedCount == 0 && plan.ExcludedItems.Any(CanIncludeRetainedItem))
+        {
+            FooterSummaryText.Text = T("DesktopOrganization.Layout.NoSelection");
             FooterSafetyHintText.Visibility = Visibility.Collapsed;
         }
         else if (plan.EligibleItemCount == 0 && summary.SelectedCount == 0)

@@ -18,10 +18,13 @@ internal static partial class StoreProfileUpgrade
     // During a replacement there is a crash window between two same-volume
     // renames. Only accept a locally named prior directory, never an absolute
     // path from the journal. Run before deciding which channel owns the data.
-    internal static void RecoverInterruptedSwap(string root, string? legacyStore = null)
+    internal static void RecoverInterruptedSwap(string root, string? legacyStore = null) =>
+        InspectSwap(root, legacyStore, apply: true);
+
+    internal static string? InspectSwap(string root, string? legacyStore, bool apply = false)
     {
         string journal = Path.Combine(root, Swap);
-        if (!Exists(journal)) return;
+        if (!Exists(journal)) return null;
         CheckAncestors(root);
         string live = Path.Combine(root, "data");
         if (!Guid.TryParseExact(ReadRequired(journal), "N", out var token))
@@ -39,16 +42,19 @@ internal static partial class StoreProfileUpgrade
             }
             if (!canContinue)
                 throw new InvalidDataException("Unknown Store migration journal.") { Data = { ["StoreEntry"] = Swap } };
-            File.Move(journal, journal + ".invalid-" + Guid.NewGuid().ToString("N"));
-            return;
+            if (apply) File.Move(journal, journal + ".invalid-" + Guid.NewGuid().ToString("N"));
+            return null;
         }
         string previous = Path.Combine(root, ".store-previous-" + token.ToString("N"));
         if (!Exists(live))
         {
-            if (!Exists(previous)) throw new IOException("Missing previous profile.");
+            if (!Exists(previous) || !Attributes(previous).HasFlag(FileAttributes.Directory))
+                throw new IOException("Missing previous profile.");
+            if (!apply) return previous;
             Directory.Move(previous, live);
         }
-        StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(journal);
+        if (apply) StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(journal);
+        return null;
     }
 
     // settings.json and widget-layout.json have been independent stores
@@ -57,6 +63,8 @@ internal static partial class StoreProfileUpgrade
         Exists(Path.Combine(data, "settings.json")) ||
         Exists(Path.Combine(data, "settings.json.bak")) ||
         HasIndependentData(data);
+
+    internal static bool HasSelectionReceipt(string root) => Exists(Path.Combine(root, SelectedProfile));
 
     internal static bool HasSelectedProfile(string root) =>
         Exists(Path.Combine(root, SelectedProfile)) || HasProfileFiles(Path.Combine(root, "data"));
@@ -76,7 +84,14 @@ internal static partial class StoreProfileUpgrade
 
     internal enum PendingSource { None, Store, Cache, Direct }
 
-    internal static PendingSource ResolvePendingSource(string root, string? legacy, string? cache, string direct)
+    internal static bool IsPendingDirect(string root, string direct)
+    {
+        string pending = Path.Combine(root, CacheReceipt + ".pending");
+        return !HasSelectedProfile(root) && Exists(pending) && Same(ReadRequired(pending), Normalize(direct));
+    }
+
+    internal static PendingSource ResolvePendingSource(string root, string? legacy, string? cache, string direct,
+        string? cacheAlias = null)
     {
         if (HasSelectedProfile(root)) return PendingSource.None;
         string split = Path.Combine(root, SplitReceipt + ".pending");
@@ -89,22 +104,27 @@ internal static partial class StoreProfileUpgrade
         }
         if (!Exists(other)) return PendingSource.None;
         string owner = ReadRequired(other);
-        if (cache != null && Same(owner, Normalize(cache))) return PendingSource.Cache;
+        if (cache != null && (Same(owner, Normalize(cache)) || (cacheAlias != null && Same(owner, Normalize(cacheAlias))))) return PendingSource.Cache;
         if (Same(owner, Normalize(direct))) return PendingSource.Direct;
         throw MissingSource();
     }
 
-    private static IOException MissingSource() =>
-        new("The previous profile is unavailable.") { Data = { ["MissingSource"] = true } };
+    internal static IOException MissingSource(bool offline = false) =>
+        new("The previous profile is unavailable.")
+            { Data = { ["MissingSource"] = true, ["VolumeUnavailable"] = offline } };
 
     internal static string DescribeFailure(Exception ex, string culture)
     {
         string T(string key) => LocalizationService.TranslateForCulture(culture, key);
+        if (ex is Services.Distribution.ProfileVersionException) return T("Channel.Incompatible");
+        if (ex.Data.Contains("ProfileBusy")) return T("Channel.PendingWork");
         string reason = ex switch
         {
             InvalidDataException => "Store.Upgrade.Invalid",
             UnauthorizedAccessException => "Settings.Dialog.MigrateReasonAccessDenied",
             PathTooLongException => "Settings.Dialog.MigrateReasonPathTooLong",
+            IOException when ex.Data["StoreEntry"] as string == "LocalCache" => "Store.Upgrade.CacheUnavailable",
+            IOException when ex.Data["VolumeUnavailable"] is true => "Settings.Dialog.SafeMigrationError.VolumeUnavailable",
             IOException when ex.Data.Contains("StoreRedirect") => "DesktopOrganization.Exclusion.ReparsePoint",
             IOException when (ex.HResult & 0xffff) is 32 or 33 => "DesktopOrganization.Layout.RetentionHelp.InUse",
             IOException when (ex.HResult & 0xffff) is 39 or 112 => "Settings.Dialog.MigrateReasonDiskFull",
@@ -114,7 +134,7 @@ internal static partial class StoreProfileUpgrade
         };
         // Never put exception messages, usernames, paths or user text in
         // the copyable diagnostics. The local log keeps the full exception.
-        return $"{T("Store.Upgrade.Paused")}\n\n{T(reason)}\n{ex.Data["StoreEntry"] ?? "data"} · " +
+        return $"{T("Channel.Paused")}\n\n{T(reason)}\n{ex.Data["StoreEntry"] ?? "data"} · " +
             $"0x{ex.HResult:X8}\n\n{T("Store.Upgrade.Actions")}";
     }
 
@@ -122,9 +142,10 @@ internal static partial class StoreProfileUpgrade
     // optional archives. It stays in place until a usable profile is live.
     internal static bool Import(string source, string? recovery, string target, string? targetRecovery,
         bool split, bool replace = false, string? logicalData = null,
-        Func<StoreRecoveryOffer, bool>? approveRecovery = null)
+        Func<StoreRecoveryOffer, bool>? approveRecovery = null, string? sourceAlias = null, bool archiveOnly = false)
     {
         source = Normalize(source);
+        string journalSource = sourceAlias == null ? source : Normalize(sourceAlias);
         target = Normalize(target);
         if (Same(source, target)) return false;
         CheckDistinct(source, target);
@@ -147,21 +168,21 @@ internal static partial class StoreProfileUpgrade
         _ = Exists(to);
         bool established = Exists(selected);
         if (established && !HasProfileFiles(to) && !replace) return false;
-        bool resume = !established && Exists(oldPending);
+        bool resume = !archiveOnly && !established && Exists(oldPending);
         bool interrupted = Exists(pending);
-        if (!replace && !resume && !interrupted && HasProfileFiles(to) && ReceiptMatches(receipt, source))
+        if (!replace && !resume && !interrupted && HasProfileFiles(to) && ReceiptMatches(receipt, source, journalSource))
             return false;
 
         bool hasProfile = established || HasIndependentData(to) || HasUsableSettings(to);
         bool adopted = false;
-        if (!hasProfile || replace || resume)
+        if (!archiveOnly && (!hasProfile || replace || resume))
         {
-            if (interrupted && !Same(ReadRequired(pending), source))
+            if (interrupted && !MatchesSource(ReadRequired(pending), source, journalSource))
                 throw MissingSource();
             CheckAncestors(source);
             bool hasData = Exists(from);
             bool hasSettings = hasData && HasSettingsFiles(from);
-            bool independent = hasData && (split || logicalData is not null) && HasIndependentData(from);
+            bool independent = hasData && HasIndependentData(from);
             if (interrupted && !hasSettings && !independent)
                 throw MissingSource();
             if (replace && !hasSettings) throw new InvalidDataException("No usable source settings.");
@@ -169,21 +190,21 @@ internal static partial class StoreProfileUpgrade
             if (hasSettings || independent || (resume && hasData))
             {
                 Directory.CreateDirectory(target);
-                if (!interrupted) WriteMarker(pending, source);
+                if (!interrupted) WriteMarker(pending, journalSource);
                 string inventory = pending + ".required";
                 if (!interrupted || !Exists(inventory))
                     WriteMarker(inventory, string.Join('\n', RequiredEntries(from)));
                 adopted = replace || !hasProfile;
                 StageAndPublish(from, to, target, logicalData, recovery, adopted, independent && !replace,
-                    inventory, approveRecovery);
-                if (adopted) WriteMarker(selected, source);
+                    inventory, approveRecovery, sourceAlias);
+                if (adopted) WriteMarker(selected, journalSource);
             }
         }
 
         // A committed profile must never become unbootable just because
         // probing an obsolete tree (including its ancestors) fails.
-        bool activeSource = adopted || (established && ReceiptMatches(selected, source));
-        if (adopted || hasProfile)
+        bool activeSource = adopted || (established && ReceiptMatches(selected, source, journalSource));
+        if (!archiveOnly && (adopted || hasProfile))
         {
             StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(oldPending);
             if (interrupted || adopted || resume)
@@ -197,7 +218,7 @@ internal static partial class StoreProfileUpgrade
             logicalData is not null, activeSource || resume, out bool found);
         if (adopted || found || resume)
         {
-            if (archived) TryOptional(() => WriteMarker(receipt, source));
+            if (archived) TryOptional(() => WriteMarker(receipt, journalSource));
             string sentinel = Path.Combine(target, split ? StoreUserAssetMigrationFileOps.RootSplitMigrationSentinelFileName
                 : StoreUserAssetMigrationFileOps.MigrationSentinelFileName);
             TryOptional(() => WriteMarker(sentinel, split ? "v2\n" : "v1\n"));
@@ -229,7 +250,7 @@ internal static partial class StoreProfileUpgrade
     }
 
     private static void StageAndPublish(string from, string to, string target, string? logicalData,
-        string? recovery, bool adopt, bool independent, string inventory, Func<StoreRecoveryOffer, bool>? approve)
+        string? recovery, bool adopt, bool independent, string inventory, Func<StoreRecoveryOffer, bool>? approve, string? sourceAlias)
     {
         string stage = Path.Combine(target, ".store-stage-" + Guid.NewGuid().ToString("N"));
         try
@@ -240,7 +261,9 @@ internal static partial class StoreProfileUpgrade
             ValidateDocuments(from, stage, recovery, independent, approve);
             bool hadSettings = IsSettings(Path.Combine(stage, "settings.json"));
             bool hadLayout = IsLayout(Path.Combine(stage, "widget-layout.json"));
-            StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(from, stage, to, logicalData);
+            if (hadSettings) SettingsFileCompatibility.CompleteStagedCopy(from, stage);
+            StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(from, stage, to, logicalData,
+                sourceAlias == null ? null : Path.Combine(sourceAlias, "data"));
             if ((hadSettings && !IsSettings(Path.Combine(stage, "settings.json"))) ||
                 (hadLayout && !IsLayout(Path.Combine(stage, "widget-layout.json"))))
                 throw new InvalidDataException("Rebased Store profile did not pass validation.");

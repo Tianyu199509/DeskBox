@@ -2,7 +2,12 @@
   "schemaVersion": 1,
   "id": "deskbox.dev-toolbox",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
+  "requiredFeatures": [
+    "design",
+    "text.securePassword"
+  ],
   "author": "DeskBox",
   "origin": "official",
   "description": "${$i18n.widgetDescription}",
@@ -81,7 +86,8 @@
     "errorMsg": "",
     "errorOffset": "-1",
     "errorSeq": "0",
-    "autoCopyOverride": ""
+    "autoCopyOverride": "",
+    "redoJson": "[]"
   },
   "sources": [
     {
@@ -118,6 +124,12 @@
       "width": 440,
       "placement": "bottom",
       "root": "pop_expand_body"
+    },
+    "morePop": {
+      "title": "${$i18n.moreTools}",
+      "width": 336,
+      "placement": "bottom",
+      "root": "pop_more_body"
     }
   },
   "elements": {
@@ -141,7 +153,7 @@
       "type": "Card",
       "when": "${$computed.showClipBanner == 'true'}",
       "tone": "subtle",
-      "padding": "8,4,6,4",
+      "padding": "7,4",
       "children": [
         "clip_banner_grid"
       ]
@@ -161,16 +173,16 @@
       "type": "Badge",
       "column": 0,
       "text": "${$computed.clipKindLabel}",
-      "tone": "cyan",
+      "tone": "accent",
       "style": "compact",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "variant": "pill"
     },
     "clip_preview_text": {
       "type": "Text",
       "column": 1,
       "text": "${$computed.clipPreview}",
       "style": "caption",
-      "fontFamily": "mono",
       "color": "secondary",
       "maxLines": 1,
       "textTrimming": "characterEllipsis",
@@ -180,7 +192,7 @@
       "type": "Button",
       "column": 2,
       "text": "${$computed.clipLoadLabel}",
-      "variant": "standard",
+      "variant": "accent",
       "padding": "8,2,8,2",
       "onClick": [
         {
@@ -206,8 +218,8 @@
     "workspace_card": {
       "id": "workspace-card",
       "type": "Card",
-      "tone": "subtle",
-      "padding": "10,7,10,8",
+      "tone": "default",
+      "padding": "8,6",
       "spacing": 5,
       "children": [
         "workspace_header_grid",
@@ -223,22 +235,23 @@
       "children": [
         "workspace_status_row",
         "workspace_toolbar_row"
-      ]
+      ],
+      "columnSpacing": 6,
+      "when": "${$computed.showClipBanner != 'true'}"
     },
     "workspace_status_row": {
       "type": "Stack",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 4,
+      "spacing": 0,
       "verticalAlignment": "center",
       "children": [
-        "breadcrumb_trail_row",
+        "btn_workspace_primary",
         "jwt_status_row"
       ]
     },
     "breadcrumb_trail_row": {
       "type": "Stack",
-      "when": "${$computed.isJwtMode != 'true'}",
+      "when": "${$computed.canUndo == 'true'}",
       "orientation": "horizontal",
       "spacing": 2,
       "verticalAlignment": "center",
@@ -264,7 +277,9 @@
             "index": "0"
           }
         }
-      ]
+      ],
+      "maxWidth": 108,
+      "tooltip": "${$computed.trailLabel0}"
     },
     "trail_sep_older": {
       "type": "Text",
@@ -288,7 +303,9 @@
             "index": "1"
           }
         }
-      ]
+      ],
+      "maxWidth": 108,
+      "tooltip": "${$computed.trailLabel1}"
     },
     "trail_sep_latest": {
       "type": "Text",
@@ -303,14 +320,15 @@
       "text": "${$computed.currentStepLabel}",
       "style": "bodyStrong",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "maxWidth": 110,
+      "textTrimming": "characterEllipsis"
     },
     "jwt_status_row": {
-      "type": "Stack",
+      "type": "Grid",
       "when": "${$computed.isJwtMode == 'true'}",
-      "orientation": "horizontal",
-      "spacing": 4,
-      "verticalAlignment": "center",
+      "columns": "Auto,*",
+      "columnSpacing": 4,
       "children": [
         "jwt_status_dot",
         "jwt_status_text"
@@ -329,7 +347,10 @@
       "style": "caption",
       "color": "${$computed.jwtStatusColor}",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "textTrimming": "characterEllipsis",
+      "animateChange": true,
+      "column": 1
     },
     "workspace_toolbar_row": {
       "type": "Stack",
@@ -340,6 +361,7 @@
       "children": [
         "btn_paste_clipboard",
         "btn_undo_step",
+        "btn_redo_step",
         "btn_clear_workspace",
         "btn_expand_workspace"
       ]
@@ -347,15 +369,16 @@
     "btn_paste_clipboard": {
       "type": "Button",
       "icon": "paste",
-      "text": "${$i18n.btnPaste}",
-      "variant": "subtle",
-      "padding": "6,2,6,2",
+      "text": "${$computed.hasDraft == 'true' ? '' : $i18n.btnPaste}",
+      "variant": "${$computed.hasDraft == 'true' ? 'subtle' : 'accent'}",
+      "padding": "7,3",
       "onClick": [
         {
           "type": "script.run",
           "fn": "pasteClipboard"
         }
-      ]
+      ],
+      "tooltip": "${$i18n.btnPaste}"
     },
     "btn_undo_step": {
       "type": "IconButton",
@@ -395,21 +418,22 @@
       "tooltip": "${$i18n.expandTip}"
     },
     "jwt_view_tabs_row": {
-      "type": "Stack",
+      "type": "Grid",
       "when": "${$computed.isJwtMode == 'true'}",
-      "orientation": "horizontal",
-      "spacing": 4,
+      "columns": "*,*,*,*",
+      "columnSpacing": 3,
       "children": [
         "btn_jwt_payload",
         "btn_jwt_header",
-        "btn_jwt_raw"
+        "btn_jwt_raw",
+        "jwt_signature_hint"
       ]
     },
     "btn_jwt_payload": {
       "type": "Button",
       "text": "${$i18n.jwtSegPayload}",
       "variant": "${$computed.jwtView == 'payload' ? 'standard' : 'subtle'}",
-      "padding": "8,2,8,2",
+      "padding": "3,2",
       "onClick": [
         {
           "type": "script.run",
@@ -418,13 +442,15 @@
             "view": "payload"
           }
         }
-      ]
+      ],
+      "horizontalAlignment": "stretch",
+      "column": 0
     },
     "btn_jwt_header": {
       "type": "Button",
       "text": "${$i18n.jwtSegHeader}",
       "variant": "${$computed.jwtView == 'header' ? 'standard' : 'subtle'}",
-      "padding": "8,2,8,2",
+      "padding": "3,2",
       "onClick": [
         {
           "type": "script.run",
@@ -433,13 +459,15 @@
             "view": "header"
           }
         }
-      ]
+      ],
+      "horizontalAlignment": "stretch",
+      "column": 1
     },
     "btn_jwt_raw": {
       "type": "Button",
       "text": "${$i18n.jwtSegRaw}",
       "variant": "${$computed.jwtView == 'raw' ? 'standard' : 'subtle'}",
-      "padding": "8,2,8,2",
+      "padding": "3,2",
       "onClick": [
         {
           "type": "script.run",
@@ -448,14 +476,16 @@
             "view": "raw"
           }
         }
-      ]
+      ],
+      "horizontalAlignment": "stretch",
+      "column": 2
     },
     "workspace_draft_input": {
       "type": "TextArea",
       "bind": "state.draft",
       "placeholder": "${$i18n.editorPlaceholder}",
-      "minHeight": 72,
-      "maxHeight": 82,
+      "minHeight": 70,
+      "maxHeight": 78,
       "onChange": [
         {
           "type": "script.run",
@@ -467,13 +497,16 @@
           "type": "script.run",
           "fn": "runPrimary"
         }
-      ]
+      ],
+      "id": "workspace-editor",
+      "fontFamily": "mono",
+      "fontSize": 12
     },
     "error_banner_card": {
       "type": "Card",
       "when": "${$computed.hasError == 'true'}",
       "tone": "danger",
-      "padding": "8,3,8,3",
+      "padding": "6,2",
       "children": [
         "error_banner_grid"
       ]
@@ -494,7 +527,8 @@
       "style": "caption",
       "color": "danger",
       "maxLines": 2,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "animateChange": true
     },
     "btn_locate_error": {
       "type": "Button",
@@ -514,20 +548,21 @@
       "id": "neutral-tab-tray",
       "type": "Card",
       "tone": "subtle",
-      "padding": "3",
+      "padding": "2",
       "children": [
         "tool_tabs_grid"
       ]
     },
     "tool_tabs_grid": {
       "type": "Grid",
-      "columns": "*,*,*,*",
-      "columnSpacing": 3,
+      "columns": "*,*,*,*,28",
+      "columnSpacing": 2,
       "children": [
         "btn_tab_daily",
         "btn_tab_encode",
         "btn_tab_json",
-        "btn_tab_gen"
+        "btn_tab_gen",
+        "btn_more_tools"
       ]
     },
     "btn_tab_daily": {
@@ -536,7 +571,7 @@
       "text": "${$i18n.tabDaily}",
       "variant": "${state.activeTab == 'daily' ? 'standard' : 'subtle'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "3,2",
       "onClick": [
         {
           "type": "script.run",
@@ -545,7 +580,9 @@
             "tab": "daily"
           }
         }
-      ]
+      ],
+      "tooltip": "${$i18n.tabDaily}",
+      "fontSize": 11
     },
     "btn_tab_encode": {
       "type": "Button",
@@ -553,7 +590,7 @@
       "text": "${$i18n.tabEncode}",
       "variant": "${state.activeTab == 'encode' ? 'standard' : 'subtle'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "3,2",
       "onClick": [
         {
           "type": "script.run",
@@ -562,7 +599,9 @@
             "tab": "encode"
           }
         }
-      ]
+      ],
+      "tooltip": "${$i18n.tabEncode}",
+      "fontSize": 11
     },
     "btn_tab_json": {
       "type": "Button",
@@ -570,7 +609,7 @@
       "text": "${$i18n.tabJson}",
       "variant": "${state.activeTab == 'json' ? 'standard' : 'subtle'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "3,2",
       "onClick": [
         {
           "type": "script.run",
@@ -579,7 +618,9 @@
             "tab": "json"
           }
         }
-      ]
+      ],
+      "tooltip": "${$i18n.tabJson}",
+      "fontSize": 11
     },
     "btn_tab_gen": {
       "type": "Button",
@@ -587,7 +628,7 @@
       "text": "${$i18n.tabGen}",
       "variant": "${state.activeTab == 'gen' ? 'standard' : 'subtle'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "3,2",
       "onClick": [
         {
           "type": "script.run",
@@ -596,7 +637,9 @@
             "tab": "gen"
           }
         }
-      ]
+      ],
+      "tooltip": "${$i18n.tabGen}",
+      "fontSize": 11
     },
     "daily_actions_grid": {
       "type": "Grid",
@@ -608,7 +651,10 @@
         "btn_op_clean_whitespace",
         "btn_op_toggle_case",
         "btn_op_dedupe_lines"
-      ]
+      ],
+      "rows": "Auto,Auto",
+      "columnSpacing": 6,
+      "rowSpacing": 6
     },
     "btn_op_word_stats": {
       "type": "Button",
@@ -618,7 +664,7 @@
       "text": "${$i18n.actWordStats}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -627,7 +673,10 @@
             "op": "wordStats"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actWordStats}"
     },
     "btn_op_clean_whitespace": {
       "type": "Button",
@@ -637,7 +686,7 @@
       "text": "${$i18n.actCleanSpace}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -646,7 +695,10 @@
             "op": "cleanWhitespace"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actCleanSpace}"
     },
     "btn_op_toggle_case": {
       "type": "Button",
@@ -656,7 +708,7 @@
       "text": "${$i18n.actCaseToggle}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -665,7 +717,10 @@
             "op": "toggleCase"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actCaseToggle}"
     },
     "btn_op_dedupe_lines": {
       "type": "Button",
@@ -675,7 +730,7 @@
       "text": "${$i18n.actDedupeLines}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -684,7 +739,10 @@
             "op": "dedupeLines"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actDedupeLines}"
     },
     "encode_actions_grid": {
       "type": "Grid",
@@ -696,7 +754,10 @@
         "btn_op_url_encode",
         "btn_op_b64_decode",
         "btn_op_b64_encode"
-      ]
+      ],
+      "rows": "Auto,Auto",
+      "columnSpacing": 6,
+      "rowSpacing": 6
     },
     "btn_op_url_decode": {
       "type": "Button",
@@ -706,7 +767,7 @@
       "text": "${$i18n.actUrlDecode}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -715,7 +776,10 @@
             "op": "urlDecode"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actUrlDecode}"
     },
     "btn_op_url_encode": {
       "type": "Button",
@@ -725,7 +789,7 @@
       "text": "${$i18n.actUrlEncode}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -734,17 +798,20 @@
             "op": "urlEncode"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actUrlEncode}"
     },
     "btn_op_b64_decode": {
       "type": "Button",
       "row": 1,
       "column": 0,
-      "icon": "paste",
+      "icon": "arrow-down",
       "text": "${$i18n.actB64Decode}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -753,17 +820,20 @@
             "op": "base64Decode"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actB64Decode}"
     },
     "btn_op_b64_encode": {
       "type": "Button",
       "row": 1,
       "column": 1,
-      "icon": "code",
+      "icon": "arrow-up",
       "text": "${$i18n.actB64Encode}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -772,7 +842,10 @@
             "op": "base64Encode"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actB64Encode}"
     },
     "json_actions_grid": {
       "type": "Grid",
@@ -784,17 +857,20 @@
         "btn_op_json_minify",
         "btn_op_unicode_decode",
         "btn_op_jwt_decode"
-      ]
+      ],
+      "rows": "Auto,Auto",
+      "columnSpacing": 6,
+      "rowSpacing": 6
     },
     "btn_op_json_pretty": {
       "type": "Button",
       "row": 0,
       "column": 0,
-      "icon": "library",
+      "icon": "code",
       "text": "${$i18n.actJsonPretty}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -803,17 +879,20 @@
             "op": "jsonPretty"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actJsonPretty}"
     },
     "btn_op_json_minify": {
       "type": "Button",
       "row": 0,
       "column": 1,
-      "icon": "dictionary",
+      "icon": "collapse",
       "text": "${$i18n.actJsonMinify}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -822,7 +901,10 @@
             "op": "jsonMinify"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actJsonMinify}"
     },
     "btn_op_unicode_decode": {
       "type": "Button",
@@ -832,7 +914,7 @@
       "text": "${$i18n.actUnicodeDecode}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -841,7 +923,10 @@
             "op": "unicodeUnescape"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actUnicodeDecode}"
     },
     "btn_op_jwt_decode": {
       "type": "Button",
@@ -851,7 +936,7 @@
       "text": "${$i18n.actJwtDecode}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -860,7 +945,10 @@
             "op": "jwtDecode"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actJwtDecode}"
     },
     "gen_actions_grid": {
       "type": "Grid",
@@ -872,7 +960,10 @@
         "btn_op_gen_password",
         "btn_op_uuid_v7",
         "btn_op_sha256"
-      ]
+      ],
+      "rows": "Auto,Auto",
+      "columnSpacing": 6,
+      "rowSpacing": 6
     },
     "btn_op_smart_time": {
       "type": "Button",
@@ -882,7 +973,7 @@
       "text": "${$i18n.actSmartTime}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -891,7 +982,10 @@
             "op": "smartTime"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actSmartTime}"
     },
     "btn_op_gen_password": {
       "type": "Button",
@@ -901,16 +995,17 @@
       "text": "${$i18n.actGenPassword}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
-          "type": "script.run",
-          "fn": "runTransform",
-          "args": {
-            "op": "genPassword"
-          }
+          "type": "text.transform",
+          "format": "securePassword",
+          "mode": "copy"
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.passwordTip}"
     },
     "btn_op_uuid_v7": {
       "type": "Button",
@@ -920,7 +1015,7 @@
       "text": "${$i18n.actUuidV7}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -929,7 +1024,10 @@
             "op": "uuidv7"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actUuidV7}"
     },
     "btn_op_sha256": {
       "type": "Button",
@@ -939,7 +1037,7 @@
       "text": "${$i18n.actSha256}",
       "variant": "standard",
       "horizontalAlignment": "stretch",
-      "padding": "8,4,8,4",
+      "padding": "11,5",
       "onClick": [
         {
           "type": "script.run",
@@ -948,57 +1046,57 @@
             "op": "sha256"
           }
         }
-      ]
+      ],
+      "textAlignment": "left",
+      "fontSize": 11.5,
+      "tooltip": "${$i18n.actSha256}"
     },
     "result_status_card": {
       "id": "result-status-card",
       "type": "Card",
       "tone": "subtle",
-      "padding": "10,6,10,6",
+      "padding": "6,3",
       "children": [
         "result_status_grid"
       ]
     },
     "result_status_grid": {
       "type": "Grid",
+      "tooltip": "${$computed.summaryTip}",
       "columns": "Auto,*,Auto,Auto",
-      "columnSpacing": 6,
+      "columnSpacing": 4,
       "children": [
-        "copied_status_badge",
+        "result_kind_badge",
         "result_summary_text",
         "btn_toggle_auto_copy",
         "btn_copy_current"
       ]
-    },
-    "copied_status_badge": {
-      "type": "Badge",
-      "column": 0,
-      "when": "${$computed.showCopiedBadge == 'true'}",
-      "text": "${$i18n.copiedBtn}",
-      "tone": "emerald",
-      "verticalAlignment": "center"
     },
     "result_summary_text": {
       "type": "Text",
       "column": 1,
       "text": "${$computed.resultSummaryText}",
       "style": "caption",
-      "color": "${$computed.hasError == 'true' ? 'danger' : 'secondary'}",
+      "color": "secondary",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "textTrimming": "characterEllipsis"
     },
     "btn_toggle_auto_copy": {
       "type": "Button",
       "column": 2,
-      "text": "${$computed.autoCopyLabel}",
+      "text": "${$i18n.settingAutoCopyShort}",
       "variant": "subtle",
-      "padding": "5,1,5,1",
+      "padding": "4,2",
       "onClick": [
         {
           "type": "script.run",
           "fn": "toggleAutoCopy"
         }
-      ]
+      ],
+      "icon": "${$computed.autoCopyEnabled == 'true' ? 'check' : 'minus'}",
+      "tooltip": "${$computed.autoCopyLabel}",
+      "color": "${$computed.autoCopyEnabled == 'true' ? 'accent' : 'secondary'}"
     },
     "btn_copy_current": {
       "type": "Button",
@@ -1007,13 +1105,16 @@
       "icon": "copy",
       "text": "${$i18n.copyBtn}",
       "variant": "standard",
-      "padding": "7,2,7,2",
+      "padding": "6,2",
       "onClick": [
         {
           "type": "script.run",
           "fn": "copyCurrent"
         }
-      ]
+      ],
+      "id": "btn-copy",
+      "minWidth": 66,
+      "tooltip": "${$computed.copyTip}"
     },
     "pop_expand_body": {
       "type": "Stack",
@@ -1021,16 +1122,19 @@
       "spacing": 8,
       "children": [
         "expand_header_grid",
+        "breadcrumb_trail_row",
+        "detail_fields",
         "expand_code_block",
         "expand_metrics_text"
       ]
     },
     "expand_header_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
+      "columns": "*,Auto,Auto",
       "spacing": 8,
       "children": [
         "expand_step_title",
+        "detail_swatch",
         "btn_expand_copy"
       ]
     },
@@ -1039,19 +1143,21 @@
       "column": 0,
       "text": "${$computed.currentStepLabel}",
       "style": "subtitle",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "textTrimming": "characterEllipsis"
     },
     "btn_expand_copy": {
       "type": "Button",
-      "column": 1,
+      "column": 2,
       "icon": "copy",
       "text": "${$i18n.copyBtn}",
       "variant": "standard",
       "padding": "10,4,10,4",
       "onClick": [
         {
-          "type": "script.run",
-          "fn": "copyCurrent"
+          "type": "clipboard.copy",
+          "text": "${state.draft}"
         }
       ]
     },
@@ -1059,11 +1165,11 @@
       "type": "CodeBlock",
       "variant": "lined",
       "language": "${$computed.displayLanguage}",
-      "text": "${$computed.displayCode}",
+      "text": "${state.draft != '' ? state.draft : $i18n.workspacePlaceholder}",
       "color": "${$computed.displayCodeColor}",
       "wrapText": true,
-      "showCopyButton": true,
-      "maxHeight": 320
+      "showCopyButton": false,
+      "maxHeight": 238
     },
     "expand_metrics_text": {
       "type": "Text",
@@ -1071,6 +1177,438 @@
       "style": "caption",
       "color": "muted",
       "fontFamily": "mono"
+    },
+    "btn_workspace_primary": {
+      "type": "Button",
+      "when": "${$computed.isJwtMode != 'true'}",
+      "icon": "${$computed.primaryIcon}",
+      "text": "${$computed.primaryLabel}",
+      "tooltip": "${$computed.primaryTip}",
+      "variant": "${$computed.hasDraft == 'true' ? 'accent' : 'subtle'}",
+      "padding": "8,3",
+      "horizontalAlignment": "left",
+      "onClick": {
+        "type": "script.run",
+        "fn": "runPrimary"
+      }
+    },
+    "btn_redo_step": {
+      "type": "IconButton",
+      "when": "${$computed.canRedo == 'true'}",
+      "icon": "redo",
+      "size": 24,
+      "tooltip": "${$i18n.redoTip}",
+      "onClick": {
+        "type": "script.run",
+        "fn": "redoStep"
+      }
+    },
+    "jwt_signature_hint": {
+      "type": "Text",
+      "column": 3,
+      "text": "${$i18n.jwtUnverified}",
+      "style": "caption",
+      "color": "warning",
+      "verticalAlignment": "center",
+      "textAlignment": "center",
+      "maxLines": 2
+    },
+    "btn_more_tools": {
+      "type": "IconButton",
+      "column": 4,
+      "icon": "more",
+      "size": 28,
+      "tooltip": "${$i18n.moreTools}",
+      "popover": "morePop"
+    },
+    "result_kind_badge": {
+      "type": "Badge",
+      "column": 0,
+      "when": "${$computed.hasDraft == 'true'}",
+      "text": "${$computed.kindLabel}",
+      "tone": "accent",
+      "padding": "5,2",
+      "verticalAlignment": "center",
+      "textColor": "default"
+    },
+    "detail_swatch": {
+      "type": "Text",
+      "column": 1,
+      "when": "${$computed.hasSwatch == 'true'}",
+      "text": "●",
+      "color": "${$computed.swatch}",
+      "fontSize": 20,
+      "verticalAlignment": "center"
+    },
+    "detail_fields": {
+      "type": "List",
+      "when": "${$computed.hasDetails == 'true'}",
+      "items": "$computed.detailRows",
+      "itemTemplate": "detail_line",
+      "spacing": 3,
+      "maxItems": 4
+    },
+    "detail_line": {
+      "type": "Grid",
+      "columns": "92,*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "detail_label",
+        "detail_value",
+        "btn_copy_detail"
+      ]
+    },
+    "detail_label": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$item.label}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "maxLines": 2
+    },
+    "detail_value": {
+      "type": "Text",
+      "column": 1,
+      "text": "${$item.value}",
+      "style": "mono",
+      "fontFamily": "mono",
+      "verticalAlignment": "center",
+      "maxLines": 2
+    },
+    "btn_copy_detail": {
+      "type": "IconButton",
+      "column": 2,
+      "icon": "copy",
+      "tooltip": "${$i18n.copyBtn} · ${$item.label}",
+      "size": 26,
+      "onClick": [
+        {
+          "type": "clipboard.copy",
+          "text": "${$item.value}"
+        }
+      ]
+    },
+    "pop_more_body": {
+      "type": "Grid",
+      "columns": "*,*",
+      "padding": "10",
+      "columnSpacing": 6,
+      "rowSpacing": 6,
+      "rows": "Auto,Auto,Auto,Auto,Auto,Auto",
+      "children": [
+        "btn_more_sortAsc",
+        "btn_more_sortDesc",
+        "btn_more_htmlEncode",
+        "btn_more_htmlDecode",
+        "btn_more_jsonEscape",
+        "btn_more_jsonUnescape",
+        "btn_more_unicodeEscape",
+        "btn_more_hexInspect",
+        "btn_more_nowSec",
+        "btn_more_nowMs",
+        "btn_more_uuidv4",
+        "btn_more_uuidNodash"
+      ]
+    },
+    "btn_more_sortAsc": {
+      "type": "Button",
+      "row": 0,
+      "column": 0,
+      "icon": "arrow-up",
+      "text": "${$i18n.actSortAsc}",
+      "tooltip": "${$i18n.actSortAsc}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "sortAsc"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_sortDesc": {
+      "type": "Button",
+      "row": 0,
+      "column": 1,
+      "icon": "arrow-down",
+      "text": "${$i18n.actSortDesc}",
+      "tooltip": "${$i18n.actSortDesc}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "sortDesc"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_htmlEncode": {
+      "type": "Button",
+      "row": 1,
+      "column": 0,
+      "icon": "code",
+      "text": "${$i18n.actHtmlEncode}",
+      "tooltip": "${$i18n.actHtmlEncode}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "htmlEncode"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_htmlDecode": {
+      "type": "Button",
+      "row": 1,
+      "column": 1,
+      "icon": "code",
+      "text": "${$i18n.actHtmlDecode}",
+      "tooltip": "${$i18n.actHtmlDecode}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "htmlDecode"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_jsonEscape": {
+      "type": "Button",
+      "row": 2,
+      "column": 0,
+      "icon": "code",
+      "text": "${$i18n.actJsonEscape}",
+      "tooltip": "${$i18n.actJsonEscape}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "jsonEscape"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_jsonUnescape": {
+      "type": "Button",
+      "row": 2,
+      "column": 1,
+      "icon": "code",
+      "text": "${$i18n.actJsonUnescape}",
+      "tooltip": "${$i18n.actJsonUnescape}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "jsonUnescape"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_unicodeEscape": {
+      "type": "Button",
+      "row": 3,
+      "column": 0,
+      "icon": "font-size",
+      "text": "${$i18n.actUnicodeEncode}",
+      "tooltip": "${$i18n.actUnicodeEncode}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "unicodeEscape"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_hexInspect": {
+      "type": "Button",
+      "row": 3,
+      "column": 1,
+      "icon": "edit",
+      "text": "${$i18n.actHexInspect}",
+      "tooltip": "${$i18n.actHexInspect}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "hexInspect"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        },
+        {
+          "type": "popover.open",
+          "popoverId": "expandPop",
+          "guard": "${$computed.hasSwatch == 'true'}"
+        }
+      ]
+    },
+    "btn_more_nowSec": {
+      "type": "Button",
+      "row": 4,
+      "column": 0,
+      "icon": "clock",
+      "text": "${$i18n.actNowSec}",
+      "tooltip": "${$i18n.actNowSec}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "nowSec"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_nowMs": {
+      "type": "Button",
+      "row": 4,
+      "column": 1,
+      "icon": "clock",
+      "text": "${$i18n.actNowMs}",
+      "tooltip": "${$i18n.actNowMs}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "nowMs"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_uuidv4": {
+      "type": "Button",
+      "row": 5,
+      "column": 0,
+      "icon": "key",
+      "text": "${$i18n.actUuidV4}",
+      "tooltip": "${$i18n.actUuidV4}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "uuidv4"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
+    },
+    "btn_more_uuidNodash": {
+      "type": "Button",
+      "row": 5,
+      "column": 1,
+      "icon": "key",
+      "text": "${$i18n.actUuidCompact}",
+      "tooltip": "${$i18n.actUuidCompact}",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4",
+      "textAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "uuidNodash"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "morePop"
+        }
+      ]
     }
+  },
+  "design": {
+    "accent": "violet",
+    "material": "outline",
+    "motion": "system",
+    "icons": "compact"
   }
 }

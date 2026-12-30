@@ -69,14 +69,27 @@ internal static class WidgetCompactInteractionPolicy
         };
     }
 
+    // A press retains ownership of the real drag target and group menu. Only
+    // passive hover is reclassified, without changing the hit-test geometry.
+    internal static WidgetCompactInteractionSnapshot ForHover(
+        WidgetCompactInteractionSnapshot snapshot, bool positionLocked, bool pressed)
+    {
+        if (pressed) return snapshot with { SuppressHoverExpansion = true };
+        if (!snapshot.IsPointerOverMoveHandle) return snapshot;
+        return snapshot with
+        {
+            IsPointerOverMoveHandle = false,
+            IsExpansionZoneActive = positionLocked,
+            IsPointerOverActions = !positionLocked
+        };
+    }
+
     public static bool CanHoverExpand(
         WidgetCollapseBehavior behavior,
         WidgetCompactInteractionSnapshot snapshot,
         bool allowInteractionRegionDwell = false)
     {
-        // The left identity strip is a move/drag affordance. Keep it excluded
-        // even when the caller allows the longer interaction-region dwell used
-        // by trailing actions; only the middle body may trigger expansion.
+        // A raw handle hit (without an explicit passive-hover check) is drag-only.
         bool hasEligibleHoverIntent = snapshot.IsPointerInside &&
             !snapshot.IsPointerOverMoveHandle &&
             (allowInteractionRegionDwell ||

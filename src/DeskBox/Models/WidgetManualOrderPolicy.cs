@@ -22,60 +22,37 @@ internal static class WidgetManualOrderPolicy
         ArgumentNullException.ThrowIfNull(persistedItems);
         ArgumentNullException.ThrowIfNull(pathSelector);
 
-        var refreshedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (T refreshedItem in refreshedItems)
+        // Assign each surviving path exactly once. Sorting the complete
+        // snapshot by rank used to allocate several per-file buffers even
+        // when every item was already in the desired manual order.
+        var remaining = new Dictionary<string, T>(refreshedItems.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in refreshedItems)
         {
-            string? path = pathSelector(refreshedItem);
-            if (!string.IsNullOrWhiteSpace(path))
-            {
-                refreshedPaths.Add(path);
-            }
-        }
-
-        List<string> liveBaseline = liveOrderPaths
-            .Where(refreshedPaths.Contains)
-            .ToList();
-
-        IReadOnlyList<string> baseline = liveBaseline.Count > 0
-            ? liveBaseline
-            : persistedItems
-                .Where(item => !string.IsNullOrWhiteSpace(item.Path))
-                .OrderBy(item => item.SortOrder)
-                .Select(item => item.Path)
-                .ToList();
-
-        var rankByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        for (int index = 0; index < baseline.Count; index++)
-        {
-            string path = baseline[index];
-            if (!string.IsNullOrWhiteSpace(path))
-            {
-                rankByPath.TryAdd(path, index);
-            }
-        }
-
-        var uniqueItems = new List<(T Item, int SnapshotIndex, int? Rank)>();
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (int index = 0; index < refreshedItems.Count; index++)
-        {
-            T item = refreshedItems[index];
             string path = pathSelector(item);
-            if (string.IsNullOrWhiteSpace(path) || !seenPaths.Add(path))
-            {
-                continue;
-            }
-
-            uniqueItems.Add((
-                item,
-                index,
-                rankByPath.TryGetValue(path, out int rank) ? rank : null));
+            if (!string.IsNullOrWhiteSpace(path)) remaining.TryAdd(path, item);
         }
 
-        return uniqueItems
-            .OrderBy(entry => entry.Rank.HasValue ? 0 : 1)
-            .ThenBy(entry => entry.Rank ?? int.MaxValue)
-            .ThenBy(entry => entry.SnapshotIndex)
-            .Select(entry => entry.Item)
-            .ToList();
+        var ordered = new List<T>(remaining.Count);
+        void Append(string? path)
+        {
+            if (!string.IsNullOrWhiteSpace(path) && remaining.Remove(path, out var item))
+                ordered.Add(item);
+        }
+
+        foreach (var path in liveOrderPaths) Append(path);
+        if (ordered.Count == 0)
+        {
+            IEnumerable<WidgetItemConfig> persisted = persistedItems;
+            for (int i = 1; i < persistedItems.Count; i++)
+            {
+                if (persistedItems[i - 1].SortOrder <= persistedItems[i].SortOrder) continue;
+                persisted = persistedItems.OrderBy(static item => item.SortOrder);
+                break;
+            }
+            foreach (var item in persisted) Append(item.Path);
+        }
+        if (remaining.Count != 0)
+            foreach (var item in refreshedItems) Append(pathSelector(item));
+        return ordered;
     }
 }

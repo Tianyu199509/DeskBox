@@ -39,7 +39,7 @@ public sealed class SearchPopupMaterialContractTests
     }
 
     [Fact]
-    public void PopupSolidMaterial_NoLongerAppliesSurfaceOpacity()
+    public void PopupSolidMaterial_DefaultRetainsOpaqueBaseAndDoesNotUseFrostedFallback()
     {
         string source = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/SearchPopupWindow.xaml.cs"));

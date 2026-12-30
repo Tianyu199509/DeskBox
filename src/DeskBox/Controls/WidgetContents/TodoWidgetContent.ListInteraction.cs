@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Numerics;
 using DeskBox.Platform;
 using DeskBox.Services;
 using DeskBox.Helpers;
@@ -9,7 +8,6 @@ using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
@@ -68,10 +66,7 @@ public sealed partial class TodoWidgetContent
             if (ViewModel.CanUndoLastAction)
             {
                 e.Handled = true;
-                await ViewModel.UndoLastActionAsync();
-                ShowUndoToast(
-                    App.Current.LocalizationService.T("Common.Undone"),
-                    clearUndoOnHide: false);
+                await UndoFromViewAsync(ViewModel);
             }
             return;
         }
@@ -352,7 +347,7 @@ public sealed partial class TodoWidgetContent
         }
 
         var properties = e.GetCurrentPoint(listView).Properties;
-        // VisibleItemsSource is an AOT-safe object[] projection. Native
+        // Task rows are a view projection. Native
         // ListView reordering tries to mutate that fixed-size array, so row
         // drop handlers own reordering instead.
         listView.CanReorderItems = false;
@@ -487,28 +482,11 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        foreach (var visibleItem in TodoListView.Items)
+        if (TodoListView.ContainerFromItem(item) is FrameworkElement container)
         {
-            if (ReferenceEquals(visibleItem, item) &&
-                TodoListView.ContainerFromItem(visibleItem) is FrameworkElement container)
-            {
-                if (e.PropertyName == nameof(TodoItemViewModel.IsCompleted))
-                {
-                    var parts = _rowVisuals.GetOrResolveParts(
-                        container,
-                        static root => new DeskBox.Controls.Todo.TodoRowVisualController.RowVisualParts(
-                            FindVisualChild<Border>(root, "TodoItemHoverBackground"),
-                            FindVisualChild<Border>(root, "TodoItemActionHost"),
-                            FindVisualChild<CheckBox>(root, "TodoCompletionCheckBox")));
-                    if ((parts.CompletionCheckBox ?? FindVisualChild<CheckBox>(container, "TodoCompletionCheckBox")) is { } checkBox)
-                    {
-                        checkBox.IsChecked = item.IsCompleted;
-                    }
-                }
-
-                SetTodoItemHoverState(container, false);
-                break;
-            }
+            if (e.PropertyName == nameof(TodoItemViewModel.IsCompleted))
+                SynchronizeTodoCompletionCheckBox(item);
+            SetTodoItemHoverState(container, false);
         }
     }
 
@@ -597,71 +575,37 @@ public sealed partial class TodoWidgetContent
         }
 
         Border? rowRoot = FindVisualChild<Border>(container, "TodoItemRoot");
-        UIElement? animationTarget = (UIElement?)rowRoot ?? args.ItemContainer;
+        // A row can be recycled before its template is connected.
+        WidgetEditorMotion.Reset(args.ItemContainer);
+        WidgetEditorMotion.Reset(rowRoot);
         if (args.InRecycleQueue)
         {
             if (rowRoot is not null)
             {
+                _rowVisuals.DetachRow(rowRoot, TodoItem_PropertyChanged);
                 rowRoot.Opacity = 1.0;
-            }
-            if (animationTarget is not null)
-            {
-                ElementCompositionPreview.GetElementVisual(animationTarget).Opacity = 1f;
             }
             return;
         }
 
         if (rowRoot is not null)
         {
+            if (rowRoot.IsLoaded) _rowVisuals.AttachRow(rowRoot, TodoItem_PropertyChanged, out _);
             _elevatedReorderController?.ApplyRealizedRowOpacity(rowRoot, args.Item as TodoItemViewModel);
         }
 
         ApplyHostFocusSelectionVisualToRow(container);
 
-        if (args.Item is not TodoItemViewModel vm ||
-            ViewModel is null ||
+        if (args.Item is not TodoItemViewModel vm || ViewModel is null ||
             !string.Equals(ViewModel.LastSingleCreatedItemId, vm.Id, StringComparison.Ordinal))
         {
-            if (animationTarget is not null)
-            {
-                ElementCompositionPreview.GetElementVisual(animationTarget).Opacity = 1f;
-            }
             return;
         }
 
         ViewModel.ClearLastSingleCreatedItemId(vm.Id);
-        if (!IsLoaded || !WindowsCompatibilityService.ShouldAnimate || animationTarget is null)
+        if (IsLoaded && !_isResponsiveLayoutTransitionActive && !_isInteractiveResizeActive)
         {
-            return;
-        }
-
-        try
-        {
-            ElementCompositionPreview.SetIsTranslationEnabled(animationTarget, true);
-            var visual = ElementCompositionPreview.GetElementVisual(animationTarget);
-            var compositor = visual.Compositor;
-            TimeSpan duration = TimeSpan.FromMilliseconds(140);
-
-            var easeOut = compositor.CreateCubicBezierEasingFunction(
-                new Vector2(0.16f, 1f),
-                new Vector2(0.3f, 1f));
-
-            var translationAnim = compositor.CreateVector3KeyFrameAnimation();
-            translationAnim.InsertKeyFrame(0f, new Vector3(0f, -6f, 0f));
-            translationAnim.InsertKeyFrame(1f, Vector3.Zero, easeOut);
-            translationAnim.Duration = duration;
-
-            var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
-            opacityAnim.InsertKeyFrame(0f, 0f);
-            opacityAnim.InsertKeyFrame(1f, 1f, easeOut);
-            opacityAnim.Duration = duration;
-
-            visual.StartAnimation("Translation", translationAnim);
-            visual.StartAnimation("Opacity", opacityAnim);
-        }
-        catch (Exception ex)
-        {
-            App.LogVerbose($"[Todo] Row entrance animation skipped: {ex.Message}");
+            WidgetEditorMotion.Added((UIElement?)rowRoot ?? args.ItemContainer);
         }
     }
 
@@ -755,12 +699,11 @@ public sealed partial class TodoWidgetContent
     private void ClearTodoListContainerSelection()
     {
         TodoListView.SelectedItem = null;
-        foreach (object visibleItem in TodoListView.Items)
+        if (TodoListView.ItemsPanelRoot is not Panel panel) return;
+        foreach (UIElement child in panel.Children)
         {
-            if (TodoListView.ContainerFromItem(visibleItem) is SelectorItem container)
-            {
+            if (child is SelectorItem { IsSelected: true } container)
                 container.IsSelected = false;
-            }
         }
     }
 }

@@ -25,6 +25,8 @@ public sealed partial class FileSurfaceContent
 
     internal T RunWithDialogOwner<T>(string? sourcePath, Func<IntPtr, T> operation)
     {
+        using var dialog = InteractionManager?.BeginWidgetInteraction(
+            "extension-confirm", WidgetInteractionKind.Choice, _hostWindowHandle);
         bool fromStackPopover = !string.IsNullOrWhiteSpace(sourcePath) &&
             _stackPopoverPopupOpen &&
             _stackPopoverItemsView?.Items
@@ -36,7 +38,14 @@ public sealed partial class FileSurfaceContent
             return operation(_hostWindowHandle);
         }
 
-        _stackPopoverModalDialogOpenCount++;
+        long generation = _stackPopoverShowGeneration;
+        if (_modalPopoverGeneration != generation)
+        {
+            _modalPopoverGeneration = generation;
+            _modalDepth = 0;
+            _restorePopoverTopMost = false;
+        }
+        _modalDepth++;
         TryBringStackPopoverToForeground();
         try
         {
@@ -44,8 +53,8 @@ public sealed partial class FileSurfaceContent
         }
         finally
         {
-            _stackPopoverModalDialogOpenCount = Math.Max(0, _stackPopoverModalDialogOpenCount - 1);
-            if (_stackPopoverModalDialogOpenCount == 0)
+            if (_modalPopoverGeneration == generation && --_modalDepth == 0 &&
+                _stackPopoverShowGeneration == generation)
             {
                 SchedulePopoverDismissIfDeactivated();
             }

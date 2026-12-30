@@ -78,7 +78,7 @@ public sealed class StackPopoverRenameContractTests
             rename,
             StringComparison.Ordinal);
         Assert.Contains(
-            "surface-stack-popover-item-rename-closed",
+            "Interlocked.Exchange(ref _stackRenameInteraction, null)?.Dispose();",
             rename,
             StringComparison.Ordinal);
         Assert.Contains(

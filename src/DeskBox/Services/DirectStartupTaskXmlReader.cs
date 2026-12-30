@@ -79,15 +79,16 @@ internal static unsafe partial class DirectStartupTaskXmlReader
         });
     }
 
-    internal static void Register(string taskName, string taskXml)
+    internal static string? Register(string taskName, string taskXml)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(taskName);
         ArgumentException.ThrowIfNullOrWhiteSpace(taskXml);
-        _ = WithRootFolder(folder =>
+        return WithRootFolder<string?>(folder =>
         {
             nint path = 0;
             nint xmlText = 0;
             nint registeredTask = 0;
+            nint persistedXml = 0;
             try
             {
                 path = Marshal.StringToBSTR(taskName);
@@ -114,11 +115,17 @@ internal static unsafe partial class DirectStartupTaskXmlReader
                     default,
                     &registeredTask);
                 Marshal.ThrowExceptionForHR(hr);
-                return 0;
+                // Use the scheduler's normalized document as the receipt.
+                // Failure to obtain a receipt cannot authorize a rollback.
+                if (registeredTask == 0) return null;
+                var getXml = (delegate* unmanaged[Stdcall]<nint, nint*, int>)GetSlot(registeredTask, GetXmlSlot);
+                return getXml(registeredTask, &persistedXml) >= 0 && persistedXml != 0
+                    ? Marshal.PtrToStringBSTR(persistedXml) : null;
             }
             finally
             {
                 Marshal.FreeBSTR(xmlText);
+                Marshal.FreeBSTR(persistedXml);
                 Marshal.FreeBSTR(path);
                 Release(registeredTask);
             }

@@ -1229,7 +1229,7 @@ public sealed class MemoryArchitectureLongTermTests
     }
 
     [Fact]
-    public void Wave7_ExternalizedJsonPayloadsAndWinUiExExclusion_KeepAssemblyLeanAndStreamingFunctional()
+    public void Wave7_ExternalJsonPayloadsAndNoWinUIExDependency_KeepAssemblyLeanAndStreamingFunctional()
     {
         string mainProj = Read("src/DeskBox/DeskBox.csproj");
         Assert.Contains("<Content Update=\"Assets\\Cities\\cities.json\">", mainProj, StringComparison.Ordinal);
@@ -1237,9 +1237,7 @@ public sealed class MemoryArchitectureLongTermTests
         Assert.DoesNotContain("<EmbeddedResource Include=\"Assets\\Cities\\cities.json\"", mainProj, StringComparison.Ordinal);
         Assert.DoesNotContain("<EmbeddedResource Include=\"Strings\\", mainProj, StringComparison.Ordinal);
 
-        Assert.Contains("ExcludeUnusedWinUIExReferencesFromDeskBox", mainProj, StringComparison.Ordinal);
-        Assert.Contains("ExcludeUnusedWinUIExReferencePathsFromDeskBox", mainProj, StringComparison.Ordinal);
-        Assert.Contains("ExcludeUnusedWinUIExPriFromDeskBox", mainProj, StringComparison.Ordinal);
+        Assert.DoesNotContain("WinUIEx", mainProj, StringComparison.OrdinalIgnoreCase);
 
         var localization = TestServices.CreateLocalizationService();
         string windowTitle = localization.T("Settings.WindowTitle");

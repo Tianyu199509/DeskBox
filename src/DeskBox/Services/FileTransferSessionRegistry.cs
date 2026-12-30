@@ -96,7 +96,23 @@ public sealed class FileTransferSessionRegistry
             .GroupBy(entry => entry.SourcePath, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.Last())
             .ToArray();
+        return Register(entries, isMove);
+    }
 
+    internal FileTransferSessionLease BeginRecycle(IReadOnlyList<string> paths)
+    {
+        // Recycling mutates the sources but has no user-visible destination.
+        // Register in the same critical section as transfers in either direction.
+        TransferEntry[] entries = paths.Select(path =>
+        {
+            var source = NormalizePath(path) ?? throw new IOException("Invalid recycle source.");
+            return new TransferEntry(source, null, null, Directory.Exists(source));
+        }).ToArray();
+        return Register(entries, isMove: true);
+    }
+
+    private FileTransferSessionLease Register(TransferEntry[] entries, bool isMove)
+    {
         if (entries.Length == 0)
         {
             return FileTransferSessionLease.Empty;
@@ -185,12 +201,13 @@ public sealed class FileTransferSessionRegistry
         var readers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in active.Entries)
         {
-            writers.Add(entry.DestinationPath);
+            if (entry.DestinationPath is { } target) writers.Add(target);
             (active.IsMove ? writers : readers).Add(entry.SourcePath);
         }
         foreach (var entry in incoming.Entries)
         {
-            if (Conflicts(entry.DestinationPath, true) || Conflicts(entry.SourcePath, incoming.IsMove))
+            if ((entry.DestinationPath is { } target && Conflicts(target, true)) ||
+                Conflicts(entry.SourcePath, incoming.IsMove))
                 return true;
         }
         return false;
@@ -231,7 +248,7 @@ public sealed class FileTransferSessionRegistry
         Session session,
         TransferEntry entry)
     {
-        if (PathsEqual(path, entry.DestinationPath))
+        if (entry.DestinationPath is { } destination && PathsEqual(path, destination))
         {
             return new Match(
                 new FileTransferPathState(
@@ -241,8 +258,8 @@ public sealed class FileTransferSessionRegistry
                 Score: 500);
         }
 
-        if (entry.SourceIsDirectory &&
-            IsPathUnderDirectory(path, entry.DestinationPath))
+        if (entry.SourceIsDirectory && entry.DestinationPath is { } folder &&
+            IsPathUnderDirectory(path, folder))
         {
             return new Match(
                 new FileTransferPathState(
@@ -361,7 +378,7 @@ public sealed class FileTransferSessionRegistry
 
     private sealed record TransferEntry(
         string SourcePath,
-        string DestinationPath,
+        string? DestinationPath,
         string? DestinationFolderPath,
         bool SourceIsDirectory);
 
@@ -390,6 +407,13 @@ public sealed class FileTransferSessionLease : IDisposable
 
     public string? OperationId => _operationId;
 
+    private IDisposable? _destination;
+    internal void RetainDestination(DragDrop.DragDirectoryLease destination)
+    {
+        if (_registry == null || _destination != null) throw new InvalidOperationException();
+        _destination = destination.Retain();
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0 ||
@@ -399,6 +423,7 @@ public sealed class FileTransferSessionLease : IDisposable
             return;
         }
 
-        _registry.End(_operationId);
+        try { _registry.End(_operationId); }
+        finally { Interlocked.Exchange(ref _destination, null)?.Dispose(); }
     }
 }

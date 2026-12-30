@@ -100,7 +100,7 @@ public sealed class OutboundShellDragEngineTests
             Assert.Contains(Win32Helper.GetRegisteredClipboardFormat("Shell IDList Array"), enumerated);
             Assert.Contains(Win32Helper.GetRegisteredClipboardFormat("Preferred DropEffect"), enumerated);
 
-            string[] droppedPaths = ReadHDropPaths(receiver);
+            string[] droppedPaths = ShellDropTestData.ReadHDropPaths(receiver);
             Assert.Equal(2, droppedPaths.Length);
             Assert.Contains(fileA, droppedPaths, StringComparer.OrdinalIgnoreCase);
             Assert.Contains(fileB, droppedPaths, StringComparer.OrdinalIgnoreCase);
@@ -129,9 +129,12 @@ public sealed class OutboundShellDragEngineTests
         Assert.Equal(
             DataPackageOperation.None,
             FileItemDragPackage.ResolveDragOutPreferredOperation(
-                SettingsService.ManagedDragOutActionFollowWindows));
+                SettingsService.ManagedDragOutActionFollowWindows, isWindows11OrLater: true));
 
-        // Win10 FollowWindows (Decision A1): single-bit silent Copy with None preference
+        // Win10 must request its single allowed action to keep OLE receivers active.
+        Assert.Equal(DataPackageOperation.Copy,
+            FileItemDragPackage.ResolveDragOutPreferredOperation(
+                SettingsService.ManagedDragOutActionFollowWindows, isWindows11OrLater: false));
         DataPackageOperation win10FollowAllowed =
             FileItemDragPackage.ResolveDragOutAllowedOperations(
                 SettingsService.ManagedDragOutActionFollowWindows,
@@ -721,7 +724,14 @@ public sealed class OutboundShellDragEngineTests
         Assert.Equal(0, hr);
     }
 
-    private static string[] ReadHDropPaths(NativeOleDataObject receiver)
+    private static string CreateTempTestDir() =>
+        Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"))).FullName;
+}
+
+internal static class ShellDropTestData
+{
+    internal static string[] ReadHDropPaths(NativeOleDataObject receiver)
     {
         var hdropFormat = new NativeFormatEtc
         {
@@ -739,7 +749,7 @@ public sealed class OutboundShellDragEngineTests
             {
                 uint length = Win32Helper.DragQueryFile(medium.Content, i, null, 0);
                 var sb = new System.Text.StringBuilder((int)length + 1);
-                Win32Helper.DragQueryFile(medium.Content, i, sb, (uint)sb.Capacity);
+                Assert.Equal(length, Win32Helper.DragQueryFile(medium.Content, i, sb, (uint)sb.Capacity));
                 paths[i] = sb.ToString();
             }
 
@@ -750,8 +760,4 @@ public sealed class OutboundShellDragEngineTests
             Win32Helper.ReleaseStorageMedium(ref medium);
         }
     }
-
-    private static string CreateTempTestDir() =>
-        Directory.CreateDirectory(
-            Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"))).FullName;
 }

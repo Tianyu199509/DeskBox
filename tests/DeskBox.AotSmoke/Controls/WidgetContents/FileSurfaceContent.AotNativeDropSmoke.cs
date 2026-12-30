@@ -1,8 +1,9 @@
 #if DESKBOX_NATIVE_AOT && DESKBOX_AOT_SMOKE_HARNESS
 using DeskBox.Controls;
 using DeskBox.Helpers;
-using DeskBox.Platform;
 using DeskBox.Models;
+using DeskBox.Platform;
+using DeskBox.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -72,16 +73,60 @@ public sealed partial class FileSurfaceContent
             GetAotNativeFolderVisualState(surface?.InteractiveBorder));
     }
 
+    internal bool VerifyAotImportProgressIsolation()
+    {
+        if (_isImportBusy) return false;
+        try
+        {
+            BeginTrackedImport();
+            var previous = CreateImportProgress();
+            CancellationToken delayed = _importCardDelayCancellation!.Token;
+            var handoff = new FileService.FileTransferProgress(
+                FileService.FileTransferPhase.DelegatedToShell, null, 0, 1, 0, null, null, null);
+            previous.Report(handoff);
+            ShowPendingImportCard(delayed);
+            if (_activeImportPhase != FileService.FileTransferPhase.DelegatedToShell ||
+                ImportProgressCard.Visibility == Visibility.Visible) return false;
+
+            CancelAndResetTrackedImport();
+            BeginTrackedImport();
+            ShowPendingImportCard(delayed);
+            if (ImportProgressCard.Visibility == Visibility.Visible) return false;
+            ShowPendingImportCard(_importCardDelayCancellation!.Token);
+            previous.Report(handoff);
+            return _activeImportPhase is null &&
+                ImportProgressCard.Visibility == Visibility.Visible &&
+                !_importCardDelayCancellation.IsCancellationRequested;
+        }
+        finally
+        {
+            CancelAndResetTrackedImport();
+        }
+    }
+
     internal AotNativeDropProgressSnapshot CaptureAotNativeDropProgress()
     {
-        Brush? background = ImportProgressCard.Background;
+        // x:Load keeps this subtree absent until an import needs it.
+        // Reading the OLE callback boundary must not force card creation.
+        if (ImportProgressCard is not { } card)
+        {
+            return new AotNativeDropProgressSnapshot(
+                IsImportBusy, ImportBusyElapsedMilliseconds, _activeImportPhase, CardVisible: false,
+                CardVisibility: "NotLoaded", CanvasZIndex: 0, TranslationZ: 0,
+                BackgroundType: string.Empty, BackgroundIsAcrylicBrush: false,
+                ProgressIndeterminate: false, ProgressValue: 0, PercentText: string.Empty,
+                TitleText: string.Empty, DescriptionText: string.Empty);
+        }
+
+        Brush? background = card.Background;
         return new AotNativeDropProgressSnapshot(
             IsImportBusy,
             ImportBusyElapsedMilliseconds,
-            ImportProgressCard.Visibility == Visibility.Visible,
-            ImportProgressCard.Visibility.ToString(),
-            Canvas.GetZIndex(ImportProgressCard),
-            ImportProgressCard.Translation.Z,
+            _activeImportPhase,
+            card.IsLoaded && card.Visibility == Visibility.Visible,
+            card.Visibility.ToString(),
+            Canvas.GetZIndex(card),
+            card.Translation.Z,
             background?.GetType().FullName ?? string.Empty,
             background is AcrylicBrush,
             ImportProgressBar.IsIndeterminate,
@@ -191,6 +236,7 @@ internal sealed record AotNativeDropHighlightState(
 internal sealed record AotNativeDropProgressSnapshot(
     bool IsImportBusy,
     long? BusyElapsedMilliseconds,
+    FileService.FileTransferPhase? Phase,
     bool CardVisible,
     string CardVisibility,
     int CanvasZIndex,

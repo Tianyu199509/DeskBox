@@ -91,8 +91,21 @@ internal sealed class DesktopOrganizationWorkbenchSession
         RebuildEffectivePlan();
     }
 
-    public void UpdateSourceScopes(DesktopOrganizationPlan updatedScopeBasePlan)
+    public void UpdateSourceScopes(DesktopOrganizationPlan updatedScopeBasePlan,
+        DesktopOrganizationSourceScope? changedScope = null)
     {
+        // Turning off a source also revokes individual opt-ins for that source.
+        // A partial checkbox can be cleared without changing either base flag.
+        foreach (var item in updatedScopeBasePlan.SourceItems)
+        {
+            bool enabled = DesktopOrganizationPreviewSummary.IncludesSource(updatedScopeBasePlan, item);
+            if (changedScope != item.SourceScope && (BasePlan is null ||
+                DesktopOrganizationPreviewSummary.IncludesSource(BasePlan, item) == enabled)) continue;
+            if (enabled && item.IsEligible && _newSourcePaths.Contains(item.SourcePath))
+                _excludedSourcePaths.Remove(item.SourcePath);
+            if (!enabled || item.IsEligible) _optionalIncludedPaths.Remove(item.SourcePath);
+            if (!enabled) _reassignedItemBuckets.Remove(item.SourcePath);
+        }
         BasePlan = updatedScopeBasePlan;
         LastExecutionResult = null;
         RebuildEffectivePlan();
@@ -172,7 +185,8 @@ internal sealed class DesktopOrganizationWorkbenchSession
         _optionalIncludedPaths.Clear();
         foreach (string path in reconciliation.OptionalPaths)
         {
-            if (currentByPath.TryGetValue(path, out DesktopOrganizationFileSnapshot? snapshot) && snapshot.CanOptIn)
+            if (currentByPath.TryGetValue(path, out DesktopOrganizationFileSnapshot? snapshot) &&
+                (snapshot.CanOptIn || (snapshot.IsEligible && !DesktopOrganizationPreviewSummary.IncludesSource(newScanPlan, snapshot))))
             {
                 _optionalIncludedPaths.Add(path);
             }
@@ -184,7 +198,9 @@ internal sealed class DesktopOrganizationWorkbenchSession
             _newSourcePaths.Add(path);
         }
 
+        var previousByPath = previousItems.ToDictionary(item => item.SourcePath, StringComparer.OrdinalIgnoreCase);
         var livePaths = currentItems
+            .Where(item => previousByPath.TryGetValue(item.SourcePath, out var prior) && item.SameReviewedObject(prior))
             .Select(item => item.SourcePath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -227,7 +243,9 @@ internal sealed class DesktopOrganizationWorkbenchSession
 
             if (baseSnapshot.IsEligible)
             {
-                bool changed = _excludedSourcePaths.Add(fullPath);
+                bool changed = _optionalIncludedPaths.Remove(fullPath);
+                if (DesktopOrganizationPreviewSummary.IncludesSource(BasePlan, baseSnapshot))
+                    changed |= _excludedSourcePaths.Add(fullPath);
                 changed |= _reassignedItemBuckets.Remove(fullPath);
                 if (changed || IsItemCurrentlyInTargets(fullPath))
                 {
@@ -290,6 +308,8 @@ internal sealed class DesktopOrganizationWorkbenchSession
             if (baseSnapshot.IsEligible)
             {
                 bool changed = _excludedSourcePaths.Remove(fullPath);
+                if (!DesktopOrganizationPreviewSummary.IncludesSource(BasePlan, baseSnapshot))
+                    changed |= _optionalIncludedPaths.Add(fullPath);
                 if (!string.IsNullOrWhiteSpace(normalizedTargetBucket))
                 {
                     changed |= SetReassignmentIfNotDefault(fullPath, normalizedTargetBucket);
@@ -388,6 +408,8 @@ internal sealed class DesktopOrganizationWorkbenchSession
             if (baseSnapshot.IsEligible)
             {
                 bool wasExcluded = _excludedSourcePaths.Remove(fullPath);
+                if (!DesktopOrganizationPreviewSummary.IncludesSource(BasePlan, baseSnapshot))
+                    wasExcluded |= _optionalIncludedPaths.Add(fullPath);
                 bool assigned = SetReassignmentIfNotDefault(fullPath, destinationBucketKey);
                 if (wasExcluded || assigned)
                 {

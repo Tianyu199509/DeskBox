@@ -1522,9 +1522,30 @@ public sealed class SearchRedesignAndEnhancementsTests : IDisposable
         // Turning off SearchShowSortHeader resets any manual column sort back to default.
         vm.ToggleSort(ResultSortColumn.Name);
         Assert.Equal(ResultSortColumn.Name, vm.SortColumn);
-        settings.Settings.Search.SearchShowSortHeader = false;
-        await settings.SaveAsync();
-        Assert.Equal(ResultSortColumn.Relevance, vm.SortColumn);
+        // SaveAsync publishes the change, but a different synchronization
+        // context posts its application back to the popup. Observe that
+        // property transition explicitly, including synchronous delivery.
+        var reset = new TaskCompletionSource<ResultSortColumn>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnSortChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(vm.SortColumn))
+                reset.TrySetResult(vm.SortColumn);
+        }
+
+        vm.PropertyChanged += OnSortChanged;
+        try
+        {
+            settings.Settings.Search.SearchShowSortHeader = false;
+            await settings.SaveAsync();
+            Assert.Equal(ResultSortColumn.Relevance,
+                await reset.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(ResultSortColumn.Relevance, vm.SortColumn);
+        }
+        finally
+        {
+            vm.PropertyChanged -= OnSortChanged;
+        }
 
         // FileMetaService formats ModifiedAt (LastWriteTime) rather than CreationTime.
         string sampleFile = Path.Combine(_root, "modified_vs_created.txt");

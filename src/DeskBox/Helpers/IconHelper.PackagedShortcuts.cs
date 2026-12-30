@@ -1,23 +1,34 @@
 using System.Collections.Concurrent;
 using DeskBox.Platform;
 using DeskBox.Services;
+using FrameKind = DeskBox.Helpers.GenericShellIconMatcher.FrameKind;
 
 namespace DeskBox.Helpers;
 
 public static partial class IconHelper
 {
-    // Only the three quantized Shell sizes are used. A shared reference must be
-    // produced by the same extractor as the candidate, not by a differently
-    // scaled stock icon list, a hardcoded hash, or a test for white pixels.
-    private static readonly ConcurrentDictionary<int, Lazy<Task<byte[]?>>> s_genericShellIcons = new();
+    // Keep a reference for each native frame size, using the same extractor
+    // as the candidate. The generic document is not defined by its color.
+    private readonly record struct GenericIconReference(byte[]? Bytes, long RetryAt);
+    private static readonly ConcurrentDictionary<int, Lazy<Task<GenericIconReference>>> s_genericShellIcons = new();
 
     private static async Task<byte[]?> GetGenericShellIconAsync(int size)
     {
-        var entry = s_genericShellIcons.GetOrAdd(size, static width =>
-            new Lazy<Task<byte[]?>>(() => Task.Run(() => ReadGenericShellIconAsync(width))));
-        byte[]? bytes = await entry.Value.ConfigureAwait(false);
-        if (bytes is null) s_genericShellIcons.TryRemove(new KeyValuePair<int, Lazy<Task<byte[]?>>>(size, entry));
-        return bytes;
+        // A busy proxy or inaccessible temp directory must not turn a folder
+        // full of shortcuts into a separate failed probe for every item.
+        while (true)
+        {
+            var entry = s_genericShellIcons.GetOrAdd(size, static width =>
+                new Lazy<Task<GenericIconReference>>(() => Task.Run(async () =>
+                {
+                    byte[]? bytes = await ShellThumbnailProxy.WithDemand(false, default,
+                        () => ReadGenericShellIconAsync(width)).ConfigureAwait(false);
+                    return new GenericIconReference(bytes, Environment.TickCount64 + 1000);
+                })));
+            var result = await entry.Value.ConfigureAwait(false);
+            if (result.Bytes is not null || Environment.TickCount64 < result.RetryAt) return result.Bytes;
+            s_genericShellIcons.TryRemove(new KeyValuePair<int, Lazy<Task<GenericIconReference>>>(size, entry));
+        }
     }
 
     private static async Task<byte[]?> ReadGenericShellIconAsync(int size)
@@ -25,7 +36,7 @@ public static partial class IconHelper
         try
         {
             var bytes = await ShellIntegrationFileOps.WithGenericIconProbeAsync(async path =>
-                (await ShellThumbnailProxy.TryLoadIconAsync(path, size).ConfigureAwait(false)).Bytes).ConfigureAwait(false);
+                (await ShellThumbnailProxy.ReadReferenceFrameAsync(path, size).ConfigureAwait(false)).Bytes).ConfigureAwait(false);
             return GenericShellIconMatcher.IsUsableReference(bytes) ? bytes : null;
         }
         catch (Exception ex)
@@ -41,24 +52,16 @@ public static partial class IconHelper
         string path, int size, byte[]? shellBytes, IconLoadStatus status)
     {
         var reference = shellBytes is { Length: > 0 }
-            ? await GetGenericShellIconAsync(size).ConfigureAwait(false) : null;
+            ? await GetGenericShellIconAsync(GenericShellIconMatcher.ReferenceSize(shellBytes, size))
+                .ConfigureAwait(false) : null;
         return await ResolvePackagedShortcutIconAsync(path, size, shellBytes, status, reference).ConfigureAwait(false);
     }
 
     internal static async Task<(byte[]? Bytes, IconLoadStatus Status)> ResolvePackagedShortcutIconAsync(
         string path, int size, byte[]? shellBytes, IconLoadStatus status, byte[]? genericReference)
     {
-        var original = (shellBytes, status);
-        bool distinctArtwork = false;
-        if (shellBytes is { Length: > 0 } && genericReference is not null)
-        {
-            distinctArtwork = !GenericShellIconMatcher.Matches(shellBytes, genericReference);
-            if (!distinctArtwork) shellBytes = null;
-        }
-
-        // Never replace a working icon with an empty slot when the comparison
-        // or package lookup is unavailable. Keep uncertain results provisional.
-        var deferred = (shellBytes, status == IconLoadStatus.ProxyUnavailable ? status : IconLoadStatus.RetryLater);
+        var kind = GenericShellIconMatcher.Compare(shellBytes, genericReference, packaged: true);
+        var deferred = DeferPackageArtwork(shellBytes, status, kind);
         string? appId;
         try
         {
@@ -71,7 +74,7 @@ public static partial class IconHelper
             App.LogVerbose($"[IconHelper] Package identity lookup failed: {ex.GetType().Name}");
             return deferred;
         }
-        if (appId is null) return original;
+        if (appId is null) return (shellBytes, status);
 
         // A stale AppsFolder link can still produce a distinct Shell bitmap.
         // Confirm registration before caching either the first or larger frame.
@@ -86,19 +89,45 @@ public static partial class IconHelper
             return deferred;
         }
         if (displayInfo is null) return deferred;
-        if (distinctArtwork) return original;
+        return await SelectRegisteredPackageArtworkAsync(size, shellBytes, status, kind,
+            width => ShellThumbnailProxy.TryLoadIconAsync(path, width), GetGenericShellIconAsync,
+            () => Task.Run(() => ReadPackagedAppLogoAsync(displayInfo, fitSearchIcon: true, size))
+                .WaitAsync(IconBytesLoadTimeout)).ConfigureAwait(false);
+    }
+
+    private static (byte[]? Bytes, IconLoadStatus Status) DeferPackageArtwork(
+        byte[]? frame, IconLoadStatus status, FrameKind kind) =>
+        (kind == FrameKind.Generic ? null : frame,
+            status == IconLoadStatus.ProxyUnavailable ? status : IconLoadStatus.RetryLater);
+
+    // Only the verified AppsFolder PIDL and current AppInfo registration
+    // above authorize this fallback. An ordinary white shortcut is untouched.
+    internal static async Task<(byte[]? Bytes, IconLoadStatus Status)> SelectRegisteredPackageArtworkAsync(
+        int size, byte[]? shellBytes, IconLoadStatus status, FrameKind kind,
+        Func<int, Task<ShellThumbnailProxy.ExtractionResult>> loadLarger,
+        Func<int, Task<byte[]?>> readReference, Func<Task<byte[]?>> loadLogo)
+    {
+        if (kind == FrameKind.Artwork && shellBytes is not null &&
+            !ShellThumbnailProxy.IsLikelyPaddedIconPayload(shellBytes))
+            return (shellBytes, status);
+
+        var deferred = DeferPackageArtwork(shellBytes, status, kind);
 
         // Some packages lack a usable small Shell frame. Do not keep probing
         // other sizes when the proxy itself is unavailable or in cooldown.
         if (size < 96 && status == IconLoadStatus.Ready)
         {
-            var larger = await ShellThumbnailProxy.TryLoadIconAsync(path, 96).ConfigureAwait(false);
-            if (larger.Bytes is { Length: > 0 } frame &&
-                await GetGenericShellIconAsync(96).ConfigureAwait(false) is { } reference &&
-                !GenericShellIconMatcher.Matches(frame, reference))
+            var larger = await loadLarger(96).ConfigureAwait(false);
+            if (!larger.Transient && larger.Bytes is { Length: > 0 } frame &&
+                GenericShellIconMatcher.ReferenceSize(frame, 0) is >= 96 and var width &&
+                !ShellThumbnailProxy.IsLikelyPaddedIconPayload(frame))
             {
-                IconDeliveryDiagnostics.RecordPackageRecovery(usedLogo: false);
-                return (frame, IconLoadStatus.Ready);
+                var reference = await readReference(width).ConfigureAwait(false);
+                if (GenericShellIconMatcher.Compare(frame, reference, packaged: true) == FrameKind.Artwork)
+                {
+                    IconDeliveryDiagnostics.RecordPackageRecovery(usedLogo: false);
+                    return (frame, IconLoadStatus.Ready);
+                }
             }
         }
 
@@ -106,8 +135,7 @@ public static partial class IconHelper
         // An unavailable logo must never turn the generic document into a cache hit.
         try
         {
-            byte[]? logo = await Task.Run(() => ReadPackagedAppLogoAsync(displayInfo, fitSearchIcon: true))
-                .WaitAsync(IconBytesLoadTimeout).ConfigureAwait(false);
+            byte[]? logo = await loadLogo().ConfigureAwait(false);
             if (logo is { Length: > 0 })
             {
                 IconDeliveryDiagnostics.RecordPackageRecovery(usedLogo: true);

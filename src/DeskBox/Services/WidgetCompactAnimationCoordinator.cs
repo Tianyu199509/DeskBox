@@ -508,8 +508,7 @@ internal static class WidgetCompactAnimationCoordinator
                 .TotalMilliseconds;
             if (intervalMs > 0)
             {
-                bool overrun = intervalMs > s_frameTickBudgetMs *
-                    WidgetCompactFrameSkipPolicy.OverrunBudgetFactor;
+                bool overrun = WidgetCompactAnimationFrameTracker.IsOverrun(intervalMs, s_frameTickBudgetMs);
                 s_recentOverrunMask = (s_recentOverrunMask << 1) | (overrun ? 1L : 0L);
                 if (overrun)
                 {

@@ -112,29 +112,6 @@ public sealed partial class CustomWidgetNativeRenderer
         return hit is not null;
     }
 
-    internal CustomWidgetRecycleBinCard? ResolveDropTargetRecycleBinCard(
-        int? screenX,
-        int? screenY,
-        IntPtr hostHwnd)
-    {
-        if (screenX is int sx && screenY is int sy &&
-            TryGetHoveredRecycleBinCard(sx, sy, hostHwnd) is { } pointHit)
-        {
-            return pointHit;
-        }
-
-        for (int i = _activeRecycleBinCards.Count - 1; i >= 0; i--)
-        {
-            if (_activeRecycleBinCards[i].IsDragHoverActive)
-            {
-                return _activeRecycleBinCards[i];
-            }
-        }
-
-        return _activeRecycleBinCards.FirstOrDefault(
-            static card => card.IsLoaded && card.Visibility == Visibility.Visible);
-    }
-
     internal void ClearRecycleBinNativeDragHover(CustomWidgetRecycleBinCard? except = null)
     {
         foreach (CustomWidgetRecycleBinCard card in _activeRecycleBinCards)
@@ -244,7 +221,9 @@ public sealed partial class CustomWidgetNativeRenderer
             return LocalizationService.TranslateForCulture(culture, "CustomWidget.RecycleBin.ClearTooltip");
         }
 
-        bool interactiveAllowed = !_isNodeSelectionEnabled && !_viewModel.IsUntrustedStagePreview;
+        bool isolated = _viewModel.PreviewRuntime is not null || _viewModel.IsStudioGalleryThumbnailPreview ||
+            _viewModel.IsUntrustedStagePreview;
+        bool interactiveAllowed = !_isNodeSelectionEnabled && !isolated;
         string resolvedTone = CustomWidgetExpressionEvaluator.Interpolate(
             string.IsNullOrWhiteSpace(spec.Tone) || string.Equals(spec.Tone, "default", StringComparison.OrdinalIgnoreCase)
                 ? "subtle"
@@ -265,12 +244,12 @@ public sealed partial class CustomWidgetNativeRenderer
             hostRestBackground: ResolveCardBackground(resolvedTone),
             hostHoverBackground: SubtleHoverBrush,
             hostBorderBrush: CardStrokeBrush,
-            isolatedLayout: _viewModel.PreviewRuntime is not null);
+            isolatedLayout: isolated);
 
-        if (_viewModel.PreviewRuntime is { } trial)
+        if (isolated)
         {
-            // Measure the real card with empty state and vector artwork, never mount a Shell drop target.
-            trial.IsolatedVisuals.Add(spec.Id ?? spec.Type);
+            // Preview cards never query the local bin or mount a Shell drop target.
+            _viewModel.PreviewRuntime?.IsolatedVisuals.Add(spec.Id ?? spec.Type);
             return card;
         }
 

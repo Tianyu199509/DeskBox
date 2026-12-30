@@ -81,6 +81,99 @@ public sealed class WidgetCreationRevealTests : IDisposable
     }
 
     [Fact]
+    public void FilePrompt_OnlyTheRequestedCurrentHostCanFinishCreationAtRest()
+    {
+        using var dialog = _manager.SessionManager.BeginInteraction("export", WidgetInteractionKind.Shell, 10);
+        var target = Add("new", Left, -1000, 12);
+        var peer = Add("peer", Left, -500, 0);
+        var plan = _manager.PlanCreationReveal([target], _screens);
+        Assert.Contains(peer.Id, plan.Participants);
+        bool Present(WidgetConfig config, TrayWindowState state = TrayWindowState.NeedsShow) =>
+            _manager.CanPresentUnraisedCreation(plan, config, state, quickReveal: false, sessionActive: false);
+        Assert.True(Present(target));
+        Assert.False(Present(peer));
+        Assert.False(Present(target, TrayWindowState.Unavailable));
+        Assert.False(Present(target, TrayWindowState.Presented));
+        Assert.False(_manager.CanPresentUnraisedCreation(plan, target, TrayWindowState.NeedsShow,
+            quickReveal: true, sessionActive: false));
+        Assert.True(_manager.CanPresentUnraisedCreation(plan, target, TrayWindowState.NeedsShow,
+            quickReveal: true, sessionActive: true));
+        target.IsDisabled = true;
+        Assert.False(Present(target));
+        target.IsDisabled = false;
+        _settings.WidgetLayout.WidgetGroups.Add(new WidgetGroupConfig
+        {
+            MemberIds = [target.Id, peer.Id], ActiveMemberId = peer.Id
+        });
+        Assert.False(Present(target));
+        _settings.WidgetLayout.WidgetGroups.Clear();
+        _settings.WidgetLayout.Widgets.Remove(target);
+        Add(target.Id, Left, -900, 10);
+        Assert.False(Present(target));
+        Assert.True(dialog.IsCurrent);
+        Assert.False(_manager.WidgetsRaisedFromTray);
+        Assert.False(_manager.HasDeferredLayerWork);
+    }
+
+    [Fact]
+    public void ColdFrameInterruption_DoesNotFinishShowingUnrequestedPeersOrStartAQuickReveal()
+    {
+        var first = Add("first", Left, -1000, 12);
+        var second = Add("second", Left, -1300, 12);
+        var peer = Add("peer", Left, -500, 0);
+        var plan = _manager.PlanCreationReveal([first, second], _screens);
+        Assert.True(plan.Raise(peer.Id));
+        Assert.True(plan.KeepAfterInterruption(first.Id, quickReveal: false, sessionActive: false));
+        Assert.True(plan.KeepAfterInterruption(second.Id, quickReveal: true, sessionActive: true));
+        Assert.False(plan.KeepAfterInterruption(first.Id, quickReveal: true, sessionActive: false));
+        Assert.False(plan.KeepAfterInterruption(peer.Id, quickReveal: false, sessionActive: true));
+        Assert.False(plan.KeepAfterInterruption(peer.Id, quickReveal: true, sessionActive: true));
+    }
+
+    [Fact]
+    public void InterruptedCreation_SavesOnlyWhenTheRequestedHostChangedItsVisibilityIntent()
+    {
+        var target = Add("target", Left, -1000, 12);
+        var prior = _manager.CaptureCreationVisibility(target);
+        Assert.False(prior.Changed);
+        target.IsVisible = true;
+        Assert.True(prior.Changed);
+
+        // An already enabled host may have been hidden only for startup.
+        var prepared = _manager.CaptureCreationVisibility(target);
+        target.IsVisible = true;
+        Assert.False(prepared.Changed);
+        Assert.True(prepared.IsVisible);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void InterruptedCreation_GroupIntentSurvivesTemporaryShow(
+        bool groupVisible, bool activeVisible)
+    {
+        var active = Add("active", Left, -1000, 12);
+        var inactive = Add("other", Left, -500, 0);
+        active.IsVisible = activeVisible;
+        inactive.IsVisible = groupVisible;
+        var group = new WidgetGroupConfig
+        {
+            MemberIds = [active.Id, inactive.Id], ActiveMemberId = active.Id, IsVisible = groupVisible
+        };
+        _settings.WidgetLayout.WidgetGroups.Add(group);
+        var prior = _manager.CaptureCreationVisibility(active);
+        Assert.False(prior.Changed);
+        Assert.True(_manager.SetWidgetGroupVisibility(active, true, persist: false));
+        bool needsSave = prior.Changed;
+        Assert.True(_manager.SetWidgetGroupVisibility(active, prior.IsVisible, persist: false));
+        Assert.Equal(groupVisible, group.IsVisible);
+        Assert.Equal(groupVisible, active.IsVisible);
+        Assert.Equal(groupVisible, inactive.IsVisible);
+        Assert.Equal(!groupVisible, needsSave);
+    }
+
+    [Fact]
     public void NewWidget_ReservesHiddenPeersAndPendingHostsAtPhysicalScale()
     {
         Add("unavailable", Left, -456, -92).IsDisabled = true;
@@ -99,20 +192,47 @@ public sealed class WidgetCreationRevealTests : IDisposable
     }
 
     [Fact]
-    public void Reenable_OnlyDisplacesCollidingUnlockedTargets()
+    public void Reenable_PreservesOverlappingAndLockedPositionsWithoutStampingAnEdit()
     {
         var peer = Add("peer", Main, 100, 100);
         var free = Add("free", Main, 900, 200);
         var locked = Add("locked", Main, 100, 100);
         locked.IsPositionLocked = true;
         var target = Add("target", Main, 100, 100);
-        _manager.PlaceReenabledWidgets([target, free, locked], _screens);
-        Assert.Equal((385d, 100d), (target.X, target.Y));
+        Assert.Equal([target, free, locked], _manager.PrepareCreationParticipants([target, free, locked], true));
+        Assert.Equal((100d, 100d), (target.X, target.Y));
         Assert.Equal((100d, 100d), (peer.X, peer.Y));
         Assert.Equal((100d, 100d), (locked.X, locked.Y));
         Assert.Equal((900d, 200d), (free.X, free.Y));
         Assert.Null(free.LastUserPlacementUtc);
-        Assert.NotNull(target.LastUserPlacementUtc);
+        Assert.Null(target.LastUserPlacementUtc);
+    }
+
+    [Fact]
+    public void IconCellsAreAdvisoryOnlyOnCreation()
+    {
+        _settings.WidgetLayout.WidgetNewPlacementTarget = SettingsService.WidgetNewPlacementMainDisplay;
+        var widget = new WidgetConfig { Width = 280, Height = 400 };
+        var icon = new RectInt32(1616,72,76,100);
+        _manager.ApplyNewWidgetPlacementCore(widget, _screens, new() { IconCells = [icon] });
+        Assert.False(DeskBox.Services.Display.WorkspaceLayout.Intersects(icon,
+            new RectInt32((int)widget.X, (int)widget.Y, 280, 400)));
+        Assert.Equal((280d,400d), (widget.Width,widget.Height));
+        _manager.ApplyNewWidgetPlacementCore(widget, _screens, new() { IconCells = [Main.WorkArea] });
+        Assert.Equal((280d,400d), (widget.Width,widget.Height));
+        var columns = DesktopIconPositionInterop.MergeIconColumns(
+            [new(-200,100,76,100),new(-200,0,76,100),new(-200,300,76,100)]);
+        Assert.Equal(new RectInt32(-200,0,76,200), columns[0]);
+        Assert.Equal(2,columns.Length);
+    }
+
+    [Fact]
+    public void IconLabelAndSpacingAreClippedBeforeDesktopDpiConversion()
+    {
+        Assert.Equal(new RectInt32(0,2,90,100),
+            DesktopIconPositionInterop.IconCell(new(14,2), new(76,100), 1920,1080));
+        Assert.Equal(new RectInt32(1855,1002,65,78),
+            DesktopIconPositionInterop.IconCell(new(1880,1002), new(76,100), 1920,1080));
     }
 
     [Fact]
@@ -163,17 +283,17 @@ public sealed class WidgetCreationRevealTests : IDisposable
     }
 
     [Fact]
-    public void Reenable_CompactCollisionMovesOnlyReturningCapsule()
+    public void Reenable_CompactCollisionPreservesBothPlacements()
     {
         var peer = Add("peer", Main, 100, 100);
         var returning = Add("back", Main, 1200, 100);
         WidgetCollapseBehaviorNames.SetOverride(returning, WidgetCollapseBehavior.Smart);
         WidgetCompactBoundsCalculator.CapturePlacementCore(returning, new(100,100,280,52), Main.WorkArea, Main);
-        _manager.PlaceReenabledWidgets([returning], _screens);
+        Assert.Single(_manager.PrepareCreationParticipants([returning], true));
         Assert.Equal((1200d,100d), (returning.X, returning.Y));
         Assert.Equal((100d,100d), (peer.X, peer.Y));
         var capsule = Assert.IsType<WidgetCompactPlacement>(returning.CompactPlacement);
-        Assert.NotEqual((100d,100d), (capsule.X,capsule.Y));
+        Assert.Equal((100d,100d), (capsule.X,capsule.Y));
         Assert.Null(peer.CompactPlacement);
     }
 

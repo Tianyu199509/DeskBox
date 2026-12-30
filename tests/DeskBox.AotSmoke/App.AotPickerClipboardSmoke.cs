@@ -106,7 +106,7 @@ public partial class App
             "The picker/StorageItems widget root was not empty before mutation.");
 
         evidence.InteractionState = "CancelPending";
-        WriteAotManagedUiResult(result.ResultPath, result);
+        await WriteAotManagedUiResultAsync(result.ResultPath, result);
         AotPickerInvocationSnapshot cancel =
             await host.Surface.InvokeAotFilePickerAsync(
                 paths.PickerSourceRoot,
@@ -128,7 +128,7 @@ public partial class App
             "The real picker cancel branch changed the owned widget root or lost its owner/dialog evidence.");
 
         evidence.InteractionState = "SelectionPending";
-        WriteAotManagedUiResult(result.ResultPath, result);
+        await WriteAotManagedUiResultAsync(result.ResultPath, result);
         AotPickerInvocationSnapshot selection =
             await host.Surface.InvokeAotFilePickerAsync(
                 paths.PickerSourceRoot,

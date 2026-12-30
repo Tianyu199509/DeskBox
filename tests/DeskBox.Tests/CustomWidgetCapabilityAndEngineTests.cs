@@ -118,6 +118,31 @@ public sealed class CustomWidgetCapabilityAndEngineTests
     }
 
     [Fact]
+    public void AmbientNoiseLoop_DoesNotLosePowerInTheMiddleOfTheCrossfade()
+    {
+        foreach (var mode in new[] { "white", "pink", "brown", "rain" })
+        {
+            byte[] wav = CustomWidgetAudioService.BuildAmbientNoiseWav(mode);
+            double MeanSquare(int first, int count)
+            {
+                double sum = 0;
+                for (int i = first; i < first + count; i++)
+                {
+                    double sample = BitConverter.ToInt16(wav, 44 + 2 * i);
+                    sum += sample * sample;
+                }
+                return sum / count;
+            }
+
+            // Compare the central 17 ms of the blend with the rest of the
+            // deterministic PCM, independent of the system output device.
+            double center = MeanSquare(640, 768);
+            double body = MeanSquare(2048, (wav.Length - 44) / 2 - 2048);
+            Assert.InRange(10 * Math.Log10(center / body), -2.25, 2.25);
+        }
+    }
+
+    [Fact]
     public void AudioService_BuildAmbientNoiseWav_PreservesContinuousCrossfadeSeamWithoutZeroNotch()
     {
         foreach (string mode in new[] { "pink", "brown", "rain" })

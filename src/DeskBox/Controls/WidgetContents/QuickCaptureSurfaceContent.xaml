@@ -3,6 +3,7 @@
     x:Class="DeskBox.Controls.WidgetContents.QuickCaptureSurfaceContent"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:svc="using:DeskBox.Services"
     xmlns:helpers="using:DeskBox.Helpers"
     xmlns:controls="using:DeskBox.Controls"
     xmlns:viewModels="using:DeskBox.ViewModels"
@@ -83,19 +84,23 @@
                     SelectionChanged="QuickCaptureViewSegmented_SelectionChanged"
                     SizeChanged="QuickCaptureViewSegmented_SizeChanged"
                     Visibility="Collapsed">
-                    <toolkit:SegmentedItem AllowDrop="True" DragOver="QuickCaptureTab_DragOver" Drop="QuickCaptureTab_Drop" Tag="Records" ToolTipService.ToolTip="{Binding RecordsTabText}" Visibility="{Binding RecordsTabVisibility}">
-                        <Grid HorizontalAlignment="Center">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBlock FontSize="{Binding SegmentTextSize}" MaxLines="1" Text="{Binding RecordsTabLabelText}" TextAlignment="Center" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1" Margin="3,0,0,0" FontSize="{Binding SegmentCountTextSize}" MaxLines="1" Opacity="0.72" Text="{Binding RecordCount}" VerticalAlignment="Center" Visibility="{Binding RecordsTabCountVisibility}" />
-                        </Grid>
+                    <toolkit:SegmentedItem AllowDrop="True" DragOver="QuickCaptureTab_DragOver" Drop="QuickCaptureTab_Drop" Tag="Records" AutomationProperties.Name="{Binding RecordsTabText}" ToolTipService.ToolTip="{Binding RecordsTabText}" Visibility="{Binding RecordsTabVisibility}">
+                        <Viewbox Margin="-9,0" HorizontalAlignment="Center" StretchDirection="DownOnly">
+                            <Grid HorizontalAlignment="Center">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBlock FontSize="{Binding SegmentTextSize}" MaxLines="1" Text="{Binding RecordsTabLabelText}" TextAlignment="Center" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Margin="3,0,0,0" FontSize="{Binding SegmentCountTextSize}" MaxLines="1" Opacity="0.72" Text="{Binding RecordCount}" VerticalAlignment="Center" Visibility="{Binding RecordsTabCountVisibility}" />
+                            </Grid>
+                        </Viewbox>
                     </toolkit:SegmentedItem>
-                    <toolkit:SegmentedItem AllowDrop="True" DragOver="QuickCaptureTab_DragOver" Drop="QuickCaptureTab_Drop" Tag="Pinned" ToolTipService.ToolTip="{Binding PinnedTabText}" Visibility="{Binding PinnedTabVisibility}">
-                        <Grid HorizontalAlignment="Center">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBlock FontSize="{Binding SegmentTextSize}" MaxLines="1" Text="{Binding PinnedTabLabelText}" TextAlignment="Center" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1" Margin="3,0,0,0" FontSize="{Binding SegmentCountTextSize}" MaxLines="1" Opacity="0.72" Text="{Binding PinnedCount}" VerticalAlignment="Center" Visibility="{Binding PinnedTabCountVisibility}" />
-                        </Grid>
+                    <toolkit:SegmentedItem AllowDrop="True" DragOver="QuickCaptureTab_DragOver" Drop="QuickCaptureTab_Drop" Tag="Pinned" AutomationProperties.Name="{Binding PinnedTabText}" ToolTipService.ToolTip="{Binding PinnedTabText}" Visibility="{Binding PinnedTabVisibility}">
+                        <Viewbox Margin="-9,0" HorizontalAlignment="Center" StretchDirection="DownOnly">
+                            <Grid HorizontalAlignment="Center">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBlock FontSize="{Binding SegmentTextSize}" MaxLines="1" Text="{Binding PinnedTabLabelText}" TextAlignment="Center" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Margin="3,0,0,0" FontSize="{Binding SegmentCountTextSize}" MaxLines="1" Opacity="0.72" Text="{Binding PinnedCount}" VerticalAlignment="Center" Visibility="{Binding PinnedTabCountVisibility}" />
+                            </Grid>
+                        </Viewbox>
                     </toolkit:SegmentedItem>
                 </toolkit:Segmented>
                 <Button
@@ -140,6 +145,7 @@
 
             <ScrollViewer
                 x:Name="FilterChipScrollViewer"
+                SizeChanged="FilterChipScrollViewer_SizeChanged"
                 Grid.Row="1"
                 Margin="0,0,0,6"
                 HorizontalScrollBarVisibility="Hidden"
@@ -173,8 +179,8 @@
                                 <ColumnDefinition Width="16" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <FontIcon HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="13.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE710;" />
-                            <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="{Binding TextSize}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding AddNoteText}" />
+                            <FontIcon x:Name="AddNoteIcon" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="15" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE710;" />
+                            <TextBlock x:Name="AddNoteLabel" Grid.Column="1" VerticalAlignment="Center" FontSize="{Binding TextSize}" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" MaxLines="1" TextTrimming="CharacterEllipsis" />
                         </Grid>
                     </Button>
                 </Grid>
@@ -196,7 +202,7 @@
                         </Grid.RowDefinitions>
                         <TextBox
                             x:Name="InlineComposerTextBox"
-                            MinHeight="60"
+                            MinHeight="44"
                             MaxHeight="200"
                             Padding="2,2,2,4"
                             VerticalContentAlignment="Top"
@@ -250,18 +256,18 @@
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
                                 <Button
                                     x:Name="InlineComposerCancelButton"
+                                    MinWidth="28" MinHeight="28" Padding="6,2"
                                     Click="InlineComposerCancelButton_Click"
-                                    Style="{StaticResource QuickCaptureSharedAttachmentActionButtonStyle}">
-                                    <FontIcon FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE711;" />
+                                    Style="{StaticResource SubtleButtonStyle}">
+                                    <TextBlock svc:Localized.Key="Common.Cancel" FontSize="12" MaxLines="1" TextTrimming="CharacterEllipsis" />
                                 </Button>
                                 <Button
                                     x:Name="InlineComposerSaveButton"
+                                    MinWidth="40" MinHeight="28" Padding="10,2" CornerRadius="5"
                                     Click="InlineComposerSaveButton_Click"
-                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                     IsEnabled="False"
-                                    Opacity="0.38"
-                                    Style="{StaticResource QuickCaptureSharedAttachmentActionButtonStyle}">
-                                    <FontIcon FontSize="12" Glyph="&#xE73E;" />
+                                    Style="{StaticResource AccentButtonStyle}">
+                                    <TextBlock svc:Localized.Key="Common.Save" FontSize="12" FontWeight="SemiBold" MaxLines="1" TextTrimming="CharacterEllipsis" />
                                 </Button>
                             </StackPanel>
                         </Grid>
@@ -272,8 +278,9 @@
             <Grid Grid.Row="3">
                 <ListView
                     x:Name="ItemsList"
+                    DataContext="{Binding ListPresentation}"
                     Margin="0,0,-6,0"
-                    Padding="0,0,6,0"
+                    Padding="0,0,14,0"
                     AllowDrop="True"
                     Background="Transparent"
                     CanDragItems="True"
@@ -286,7 +293,7 @@
                     Drop="ItemsList_Drop"
                     IsItemClickEnabled="True"
                     ItemClick="ItemsList_ItemClick"
-                    ItemsSource="{Binding VisibleItemsSource}"
+                    ItemsSource="{Binding PresentedRows}"
                     KeyDown="ItemsList_KeyDown"
                     SelectionChanged="ItemsList_SelectionChanged"
                     SelectionMode="Extended"
@@ -294,6 +301,12 @@
                     <ListView.ItemContainerTransitions>
                         <TransitionCollection />
                     </ListView.ItemContainerTransitions>
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <!-- Keep virtualization. A nonzero cache accumulates offscreen rows on repeated filter resets. -->
+                            <ItemsStackPanel CacheLength="0" />
+                        </ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="Padding" Value="0" />
@@ -396,50 +409,62 @@
                                             Visibility="{Binding TextPreviewVisibility}" />
                                         <TextBlock
                                             x:Name="ItemSummaryTextBlock"
+                                            Margin="0,1,0,1"
                                             helpers:WidgetTextShadow.Cast="True"
                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                             MaxLines="2"
                                             TextTrimming="CharacterEllipsis"
                                             TextWrapping="Wrap"
                                             Visibility="Collapsed" />
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <FontIcon
-                                                x:Name="ItemPinnedBadgeIcon"
-                                                VerticalAlignment="Center"
-                                                FontSize="10"
-                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                Glyph="&#xE718;"
-                                                Opacity="0.72"
-                                                Visibility="Collapsed" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <FontIcon
+                                                    x:Name="ItemPinnedBadgeIcon"
+                                                    VerticalAlignment="Center"
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                    Glyph="&#xE718;"
+                                                    Visibility="Collapsed" />
+                                                <TextBlock
+                                                    x:Name="ItemTimestampTextBlock"
+                                                    helpers:WidgetTextShadow.Cast="True"
+                                                    VerticalAlignment="Center"
+                                                    FontSize="{Binding SecondaryTextSize}"
+                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                    Text="{Binding CreatedAtText}"
+                                                    Visibility="{Binding ElementName=ItemsList, Path=DataContext.CreatedTimeVisibility}" />
+                                                <FontIcon VerticalAlignment="Center" FontSize="12" Margin="0,0,-3,0"
+                                                    Glyph="&#xE762;" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                    Visibility="{Binding ElementName=ItemChecklistBadgeTextBlock, Path=Visibility}" />
+                                                <TextBlock
+                                                    x:Name="ItemChecklistBadgeTextBlock"
+                                                    helpers:WidgetTextShadow.Cast="True"
+                                                    VerticalAlignment="Center"
+                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                    Visibility="Collapsed" />
+                                                <FontIcon VerticalAlignment="Center" FontSize="12" Margin="0,0,-3,0"
+                                                    Glyph="&#xE723;" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                    Visibility="{Binding ElementName=ItemAttachmentBadgeTextBlock, Path=Visibility}" />
+                                                <TextBlock
+                                                    x:Name="ItemAttachmentBadgeTextBlock"
+                                                    helpers:WidgetTextShadow.Cast="True"
+                                                    VerticalAlignment="Center"
+                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                    Visibility="Collapsed" />
+                                            </StackPanel>
                                             <TextBlock
-                                                x:Name="ItemTimestampTextBlock"
-                                                helpers:WidgetTextShadow.Cast="True"
-                                                VerticalAlignment="Center"
-                                                FontSize="{Binding SecondaryTextSize}"
-                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                Text="{Binding CreatedAtText}"
-                                                Visibility="{Binding ElementName=ItemsList, Path=DataContext.CreatedTimeVisibility}" />
-                                            <TextBlock
-                                                x:Name="ItemChecklistBadgeTextBlock"
-                                                helpers:WidgetTextShadow.Cast="True"
-                                                VerticalAlignment="Center"
-                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                Visibility="Collapsed" />
-                                            <TextBlock
-                                                x:Name="ItemAttachmentBadgeTextBlock"
-                                                helpers:WidgetTextShadow.Cast="True"
-                                                VerticalAlignment="Center"
-                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                Visibility="Collapsed" />
-                                            <TextBlock
-                                                x:Name="ItemTagsTextBlock"
+                                                x:Name="ItemTagsTextBlock" Grid.Column="1" Margin="6,0,0,0"
                                                 helpers:WidgetTextShadow.Cast="True"
                                                 VerticalAlignment="Center"
                                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                 MaxLines="1"
                                                 TextTrimming="CharacterEllipsis"
                                                 Visibility="Collapsed" />
-                                        </StackPanel>
+                                        </Grid>
                                     </StackPanel>
                                     <Border
                                         Grid.ColumnSpan="2"
@@ -510,10 +535,18 @@
                     </ListView.ItemTemplate>
                 </ListView>
 
-                <StackPanel Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7" Visibility="{Binding EmptyStateVisibility}">
-                    <FontIcon HorizontalAlignment="Center" FontSize="{Binding EmptyIconSize}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE8A5;" />
-                    <TextBlock HorizontalAlignment="Center" FontSize="{Binding TitleTextSize}" Text="{Binding EmptyStateTitle}" />
-                </StackPanel>
+                <Grid x:Name="EmptyNoteHintHost" IsHitTestVisible="False">
+                    <StackPanel Margin="8,0" IsHitTestVisible="False" Style="{StaticResource WidgetEmptyStatePanelStyle}"
+                        Visibility="{Binding EmptyStateVisibility}">
+                        <FontIcon FontSize="24" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE8A5;"
+                            Style="{StaticResource WidgetEmptyStateIconStyle}" />
+                        <TextBlock FontSize="{Binding TitleTextSize}" FontWeight="SemiBold"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource WidgetEmptyStateTitleTextStyle}"
+                            Text="{Binding EmptyStateTitle}" />
+                        <TextBlock FontSize="{Binding SecondaryTextSize}" MaxLines="3"
+                            Style="{StaticResource WidgetEmptyStateDescriptionTextStyle}" Text="{Binding EmptyStateHint}" />
+                    </StackPanel>
+                </Grid>
             </Grid>
         </Grid>
 
@@ -541,7 +574,9 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
+            <Grid x:Name="NoteDetailReceiptHost" Grid.Row="3" Margin="6,2,6,2" Visibility="Collapsed" />
             <Border
                 x:Name="DetailHeader"
                 Grid.Row="0"
@@ -576,11 +611,34 @@
                     <Grid
                         x:Name="DetailEditSaveHost"
                         Grid.Column="1"
-                        Width="28"
                         Height="28"
-                        HorizontalAlignment="Left">
-                        <Button AutomationProperties.Name="{Binding DetailEditText}" x:Name="DetailEditButton" Click="DetailEditButton_Click" Style="{StaticResource QuickCaptureSharedDetailIconButtonStyle}" ToolTipService.ToolTip="{Binding DetailEditText}"><FontIcon FontSize="{StaticResource QuickCaptureDetailActionIconSize}" Glyph="&#xE70F;" /></Button>
-                        <Button AutomationProperties.Name="{Binding DetailDoneText}" x:Name="DetailDoneButton" Click="DetailDoneButton_Click" Style="{StaticResource QuickCaptureSharedDetailIconButtonStyle}" ToolTipService.ToolTip="{Binding DetailDoneText}" Visibility="Collapsed"><FontIcon FontSize="{StaticResource QuickCaptureDetailActionIconSize}" Glyph="&#xE73E;" /></Button>
+                        SizeChanged="DetailEditSaveHost_SizeChanged">
+                        <Button
+                            x:Name="DetailEditButton"
+                            Width="Auto" Padding="6,0" HorizontalAlignment="Left"
+                            AutomationProperties.Name="{Binding DetailEditText}"
+                            Click="DetailEditButton_Click"
+                            Style="{StaticResource QuickCaptureSharedDetailIconButtonStyle}"
+                            ToolTipService.ToolTip="{Binding DetailEditText}">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon VerticalAlignment="Center" FontSize="{StaticResource QuickCaptureDetailActionIconSize}" Glyph="&#xE70F;" />
+                                <TextBlock x:Name="DetailEditCaption" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold"
+                                    MaxLines="1" Text="{Binding DetailEditText}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Button>
+                        <Button
+                            x:Name="DetailDoneButton"
+                            Width="Auto" Padding="6,0" HorizontalAlignment="Left" Visibility="Collapsed"
+                            AutomationProperties.Name="{Binding DetailDoneText}"
+                            Click="DetailDoneButton_Click"
+                            Style="{StaticResource QuickCaptureSharedDetailIconButtonStyle}"
+                            ToolTipService.ToolTip="{Binding DetailDoneText}">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon VerticalAlignment="Center" FontSize="{StaticResource QuickCaptureDetailActionIconSize}" Glyph="&#xE73E;" />
+                                <TextBlock x:Name="DetailDoneCaption" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold"
+                                    MaxLines="1" Text="{Binding DetailDoneText}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Button>
                     </Grid>
                     <StackPanel
                         x:Name="DetailHeaderActions"

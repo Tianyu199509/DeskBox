@@ -53,6 +53,29 @@ internal sealed class ShellChangeNotificationService
     internal const int ShcneUpdateDir = 0x00001000;
     internal const int ShcneUpdateItem = 0x00002000;
     internal const int ShcneRenameFolder = 0x00020000;
+    private const int ShcneAssocChanged = 0x08000000;
+    internal const uint AssociationsMessage = 0x8000 + 0x0146;
+    internal const string AssociationsChangedReason = "shell-associations";
+
+    // SHCNE_ASSOCCHANGED has no item PIDL. Request only this event, once
+    // for the application, independently of the per-directory subscriptions.
+    internal static uint SubscribeToAssociations(IntPtr window)
+    {
+        SHChangeNotifyEntry entry = default;
+        return SHChangeNotifyRegister(window, ShcnrfShellLevel | ShcnrfNewDelivery,
+            ShcneAssocChanged, AssociationsMessage, 1, ref entry);
+    }
+
+    internal static void UnsubscribeFromAssociations(uint id) => _ = SHChangeNotifyDeregister(id);
+
+    internal static bool IsAssociationChange(UIntPtr wParam, IntPtr lParam)
+    {
+        var handle = SHChangeNotification_Lock((IntPtr)(ulong)wParam,
+            unchecked((uint)lParam.ToInt64()), out _, out int events);
+        if (handle == IntPtr.Zero) return false;
+        _ = SHChangeNotification_Unlock(handle);
+        return (events & ShcneAssocChanged) != 0;
+    }
 
     private const int SubscribedShellEvents =
         ShcneRenameItem |

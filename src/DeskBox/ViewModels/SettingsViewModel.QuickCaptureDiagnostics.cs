@@ -7,18 +7,23 @@ public partial class SettingsViewModel
     public async Task RefreshQuickCaptureImageCacheInfoAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken = cancellationToken.CanBeCanceled ? cancellationToken : _lifetimeCts.Token;
-        await RefreshQuickCaptureMirrorFolderAsync(cancellationToken);
-        if (await _dataActions.GetQuickCaptureImageCacheInfoAsync() is not { } info)
-        {
-            _quickCaptureSettingsEditor.UpdateImageCachePresentation(
-                _localizationService.T("Settings.QuickCapture.ImageCacheUnavailable"),
-                canClear: false);
-            return;
-        }
-
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            await RefreshQuickCaptureMirrorFolderAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            await RefreshClearNotesAvailabilityAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var info = await _dataActions.GetQuickCaptureImageCacheInfoAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (info is null)
+            {
+                _quickCaptureSettingsEditor.UpdateImageCachePresentation(
+                    _localizationService.T("Settings.QuickCapture.ImageCacheUnavailable"),
+                    canClear: false);
+                return;
+            }
+
             if (info.TotalFileCount == 0)
             {
                 _quickCaptureSettingsEditor.UpdateImageCachePresentation(
@@ -48,13 +53,33 @@ public partial class SettingsViewModel
         }
     }
 
+    // Only request counts when the user opens the file section. Never send
+    // note bodies to the settings process, and never offer an empty wipe.
+    private async Task RefreshClearNotesAvailabilityAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var counts = await _dataActions.GetQuickCaptureCountsAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            _quickCaptureSettingsEditor.UpdateNoteCount(counts.ActiveCount, counts.RecentCount);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _quickCaptureSettingsEditor.UpdateNoteCount(0, 0);
+            App.LogVerbose($"[QuickCapture] Counts unavailable: {ex.HResult:X8}");
+        }
+    }
+
     public async Task RefreshQuickCaptureMirrorFolderAsync(CancellationToken cancellationToken = default)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            string? oldPath = _quickCaptureSettingsEditor.MirrorFolderPath;
             string? mirrorPath = await _dataActions.GetQuickCaptureMirrorFolderAsync();
-            _quickCaptureSettingsEditor.UpdateMirrorFolderPresentation(mirrorPath);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (oldPath == _quickCaptureSettingsEditor.MirrorFolderPath)
+                _quickCaptureSettingsEditor.UpdateMirrorFolderPresentation(mirrorPath);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

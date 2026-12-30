@@ -135,14 +135,20 @@ public sealed class FileItemIconLongHiddenReleaseContractTests
         // stack-projection skip is what stranded released icons, and the
         // funnel pin above is the durable guarantee of that fix.
 
-        // The popover displays every folded member at once, so opening it
-        // must acquire their icons.
+        // Acquisition now follows the actual popup viewport. Requiring
+        // a second whole-generation heal here can cancel that first page.
         string popover = ReadRepositoryFile(
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPopover.cs");
-        Assert.Contains(
-            "ViewModel.HealReleasedItemIconsIfIdle();",
-            popover,
-            StringComparison.Ordinal);
+        Assert.Contains("ViewModel.SetOpenPopoverStackKey(currentStack.StackKey);", popover);
+        Assert.Contains("ViewModel.TryApplyWarmIconsSynchronously();", popover);
+        Assert.Contains("view.ContainerContentChanging += OnViewportContainerChanging;", popover);
+        int open = windowing.IndexOf("internal void SetOpenPopoverStackKey(", StringComparison.Ordinal);
+        int resume = windowing.IndexOf("internal void ResumeIconHydrationFromDormancy()", open, StringComparison.Ordinal);
+        Assert.Contains("QueueIconViewportUpdate();", windowing[open..resume]);
+        int update = windowing.IndexOf("private void QueueIconViewportUpdate()", StringComparison.Ordinal);
+        int viewport = windowing.IndexOf("private IEnumerable<WidgetItem> ViewportItems(", update, StringComparison.Ordinal);
+        Assert.Contains("HasMissingTargetIcons()", windowing[update..viewport]);
+        Assert.Contains("StartItemHydration();", windowing[update..viewport]);
 
         // Parked-member reuse and window reveal are display transitions too.
         string surface = ReadRepositoryFile(

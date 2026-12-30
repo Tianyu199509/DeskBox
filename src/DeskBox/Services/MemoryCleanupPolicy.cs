@@ -30,26 +30,12 @@ internal static class MemoryCleanupPolicy
 
     public static bool IsVisibleIdleCandidate(MemoryCleanupActivitySnapshot snapshot)
     {
-        return snapshot.HasVisibleWidgets &&
-            !snapshot.IsWidgetInteractionActive &&
-            !snapshot.IsSettingsOpen &&
-            !snapshot.IsOnboardingOpen &&
-            !snapshot.IsSearchPopupVisible &&
-            !snapshot.IsDesktopOrganizationOpen &&
-            !snapshot.IsDeskBoxForeground &&
-            !snapshot.IsPointerOverDeskBox;
+        return snapshot.HasVisibleWidgets && IsDeepCleanupCandidate(snapshot);
     }
 
-    /// <summary>
-    /// Restores the pre-1.4.5 visible-idle working-set trim gate: the user is
-    /// fully away (idle contract in <see cref="IsVisibleIdleCandidate"/>) and
-    /// both footprints exceed the bloat thresholds. Back-faults while anything
-    /// is visible would jitter frame pacing, hence the strict presence gates.
-    /// While widgets are visible a separate quiescence path
-    /// (QuiescenceWorkingSetTrimTracker) may trim behind its own 240 MB
-    /// absolute working-set floor plus quiet-tier and blocker gates; this
-    /// policy stays the conservative channel for a user who has fully left.
-    /// </summary>
+    // Visible windows keep their active pages unless both metrics warrant
+    // reclaiming them. A system-wide low memory signal relaxes the size
+    // thresholds, never the interaction checks or the user's off switch.
     public static bool ShouldTrimVisibleIdleWorkingSet(
         MemoryCleanupActivitySnapshot snapshot,
         long workingSetBytes,
@@ -79,36 +65,37 @@ internal static class MemoryCleanupPolicy
             !snapshot.IsPointerOverDeskBox;
     }
 
-    /// <summary>
-    /// User-busy gate for the immediate reclaim paths that run outside the
-    /// quiescence tracker (post-startup settle, deferred feature-disable
-    /// reclaim). A process-wide trim moves the whole working set to the
-    /// standby list, so it must not run while the user drags, while an
-    /// animation is in flight, or while any DeskBox surface is active.
-    /// </summary>
-    internal static bool IsImmediateReclaimUserBusy(
-        MemoryCleanupActivitySnapshot snapshot,
-        bool hasActiveVisualWork) =>
-        hasActiveVisualWork ||
-        snapshot.IsWidgetInteractionActive ||
-        snapshot.IsDeskBoxForeground ||
-        snapshot.IsPointerOverDeskBox ||
-        snapshot.IsSettingsOpen ||
-        snapshot.IsOnboardingOpen ||
-        snapshot.IsSearchPopupVisible ||
-        snapshot.IsDesktopOrganizationOpen;
+    internal static bool IsUserBusy(MemoryCleanupActivitySnapshot snapshot, bool hasActiveVisualWork) =>
+        hasActiveVisualWork || !IsDeepCleanupCandidate(snapshot);
 
-    /// <summary>
-    /// The blocking compacting collection that precedes an immediate trim
-    /// suspends every managed thread including the UI thread, so a drag or an
-    /// in-flight animation vetoes the collection itself. The remaining
-    /// user-busy facts (transient windows, foreground, pointer) only veto the
-    /// trim, whose back-faults are what jitters frame pacing.
-    /// </summary>
-    internal static bool IsImmediateReclaimBlocked(
+    internal static bool CanTrim(
         MemoryCleanupActivitySnapshot snapshot,
-        bool hasActiveVisualWork) =>
-        hasActiveVisualWork || snapshot.IsWidgetInteractionActive;
+        bool hasActiveVisualWork,
+        bool enabled,
+        bool lowMemory,
+        long workingSetBytes,
+        long privateBytes)
+    {
+        if (!enabled || IsUserBusy(snapshot, hasActiveVisualWork) ||
+            workingSetBytes < QuiescenceWorkingSetTrimTracker.EpisodeTrimMinimumWorkingSetBytes)
+            return false;
+
+        return !snapshot.HasVisibleWidgets || lowMemory ||
+            ShouldTrimVisibleIdleWorkingSet(snapshot, workingSetBytes, privateBytes);
+    }
+
+    // Before the first full GC, startup can fill most of the committed
+    // segments with short-lived objects. Check growth since the last young
+    // collection as well as unused space. A missing snapshot is not growth.
+    internal static bool ShouldCollectStartup(long privateBytes, long gcCommittedBytes,
+        long gcInUseBytes, bool lowMemory, long lastLiveBytes = 0, int fullCollections = 0)
+    {
+        const long minimumBytes = 4L * 1024 * 1024;
+        return lowMemory || privateBytes >= VisibleIdlePrivateBytesThreshold ||
+            gcCommittedBytes - gcInUseBytes >= minimumBytes ||
+            (fullCollections == 0 && lastLiveBytes > 0 &&
+             gcInUseBytes - lastLiveBytes >= minimumBytes);
+    }
 
     public static BackgroundMemoryCleanupStage GetDueBackgroundStages(
         TimeSpan hiddenDuration,

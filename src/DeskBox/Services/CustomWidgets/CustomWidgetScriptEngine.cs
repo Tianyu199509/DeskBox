@@ -44,7 +44,8 @@ public enum CustomWidgetScriptEnvFlags
     Transform = 1 << 6,
     Music = 1 << 7,
     Todo = 1 << 8,
-    All = IdleSeconds | Holidays | SystemMetrics | Device | Weather | Clipboard | Transform | Music | Todo
+    ClockZoneTransitions = 1 << 9,
+    All = IdleSeconds | Holidays | SystemMetrics | Device | Weather | Clipboard | Transform | Music | Todo | ClockZoneTransitions
 }
 
 public sealed record CustomWidgetCompiledScript(
@@ -400,6 +401,11 @@ public static partial class CustomWidgetScriptEngine
         if (sourceCode.Contains("todo", StringComparison.Ordinal))
         {
             flags |= CustomWidgetScriptEnvFlags.Todo;
+        }
+        if (sourceCode.Contains("transitionUnixMs", StringComparison.Ordinal) ||
+            sourceCode.Contains("nextOffsetMinutes", StringComparison.Ordinal))
+        {
+            flags |= CustomWidgetScriptEnvFlags.ClockZoneTransitions;
         }
 
         return flags;
@@ -854,6 +860,28 @@ public static partial class CustomWidgetScriptEngine
         _ => null
     };
 
+    // A 24-hour planning window plus a meeting extending beyond the last slot.
+    // Most zones need one extra lookup. Only bisect an actual offset change.
+    private static void WriteNextClockTransition(
+        Utf8JsonWriter writer, string zoneId, DateTimeOffset now, int currentOffset)
+    {
+        long start = now.ToUnixTimeSeconds();
+        long end = Math.Min(start + 26 * 3600L, DateTimeOffset.MaxValue.ToUnixTimeSeconds());
+        int OffsetAt(long seconds) =>
+            CustomWidgetUtilityEngine.ResolveTimeZoneSnapshot(zoneId, DateTimeOffset.FromUnixTimeSeconds(seconds)).OffsetMinutes;
+        int nextOffset = OffsetAt(end);
+        if (nextOffset == currentOffset) return;
+
+        while (end - start > 1)
+        {
+            long mid = start + (end - start) / 2;
+            if (OffsetAt(mid) == currentOffset) start = mid;
+            else end = mid;
+        }
+        writer.WriteNumber("transitionUnixMs", end * 1000);
+        writer.WriteNumber("nextOffsetMinutes", nextOffset);
+    }
+
     private static void WritePayloadJson(
         IBufferWriter<byte> buffer,
         CustomWidgetScriptExecutionInput input,
@@ -1257,6 +1285,10 @@ public static partial class CustomWidgetScriptEngine
                 writer.WriteString("isoDate", isoDate);
                 writer.WriteNumber("hourFloat", Math.Round(hourFloat, 4));
                 writer.WriteString("phase", phase);
+                if ((envFlags & CustomWidgetScriptEnvFlags.ClockZoneTransitions) != 0)
+                {
+                    WriteNextClockTransition(writer, zoneId, now, offsetMinutes);
+                }
                 if (hasScrubOffset)
                 {
                     (int scrubbedOffsetMinutes, string scrubbedIsoDate, _, _) =
@@ -1424,28 +1456,35 @@ public static partial class CustomWidgetScriptEngine
         if ((envFlags & CustomWidgetScriptEnvFlags.Weather) != 0)
         {
             CustomWidgetWeatherSnapshot weather = input.Weather ?? CustomWidgetWeatherSnapshot.Empty;
+            // Missing observations are represented by NaN in WeatherData. JSON has
+            // no NaN, and zero is a real reading for temperature, wind and rain.
+            void WriteWeatherNumber(string key, double value)
+            {
+                if (double.IsFinite(value)) writer.WriteNumber(key, value);
+                else writer.WriteNull(key);
+            }
             writer.WritePropertyName("weather");
             writer.WriteStartObject();
             writer.WriteBoolean("hasData", weather.HasData);
             writer.WriteString("city", weather.ResolveToken("city", locale));
             writer.WriteString("temp", weather.ResolveToken("temp", locale));
-            writer.WriteNumber("tempNum", weather.Temperature);
+            WriteWeatherNumber("tempNum", weather.Temperature);
             writer.WriteString("feelsLike", weather.ResolveToken("feelsLike", locale));
-            writer.WriteNumber("feelsLikeNum", weather.ApparentTemperature);
+            WriteWeatherNumber("feelsLikeNum", weather.ApparentTemperature);
             writer.WriteString("high", weather.ResolveToken("high", locale));
-            writer.WriteNumber("highNum", weather.HighTemperature);
+            WriteWeatherNumber("highNum", weather.HighTemperature);
             writer.WriteString("low", weather.ResolveToken("low", locale));
-            writer.WriteNumber("lowNum", weather.LowTemperature);
+            WriteWeatherNumber("lowNum", weather.LowTemperature);
             writer.WriteString("condition", weather.ResolveToken("condition", locale));
             writer.WriteString("icon", weather.ResolveToken("icon", locale));
             writer.WriteString("humidity", weather.ResolveToken("humidity", locale));
-            writer.WriteNumber("humidityNum", weather.Humidity);
+            WriteWeatherNumber("humidityNum", weather.Humidity);
             writer.WriteString("wind", weather.ResolveToken("wind", locale));
-            writer.WriteNumber("windSpeedKmh", weather.WindSpeedKmh);
+            WriteWeatherNumber("windSpeedKmh", weather.WindSpeedKmh);
             writer.WriteString("precip", weather.ResolveToken("precip", locale));
-            writer.WriteNumber("precipNum", weather.PrecipitationProbability);
+            WriteWeatherNumber("precipNum", weather.PrecipitationProbability);
             writer.WriteString("uv", weather.ResolveToken("uv", locale));
-            writer.WriteNumber("uvNum", weather.UvIndex);
+            WriteWeatherNumber("uvNum", weather.UvIndex);
             writer.WriteNumber("weatherCode", weather.WeatherCode);
             writer.WriteBoolean("isDay", weather.IsDay);
             writer.WriteString("sunrise", weather.Sunrise);

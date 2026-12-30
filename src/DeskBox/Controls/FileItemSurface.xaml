@@ -10,48 +10,21 @@
     HorizontalAlignment="Stretch"
     VerticalAlignment="Stretch">
     <UserControl.Resources>
-        <Style x:Key="FileIconLoadingPlaceholderStyle" TargetType="ContentControl">
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ContentControl">
-                        <Viewbox Stretch="Uniform">
-                            <Grid Width="36" Height="36">
-                                <ContentPresenter
-                                    Content="{TemplateBinding Content}"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                                    FontSize="27"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </Grid>
-                        </Viewbox>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <DataTemplate x:Key="IconItemLayoutTemplate" x:DataType="controls:FileItemSurface">
             <StackPanel
                 HorizontalAlignment="Center"
-                Spacing="{x:Bind LayoutContext.IconContentSpacing, Mode=OneWay}"
-                Visibility="{x:Bind IconLayoutVisibility, Mode=OneWay}">
-                <Grid x:Name="IconItemIconHost" HorizontalAlignment="Center" VerticalAlignment="Center">
+                Spacing="{x:Bind LayoutContext.IconContentSpacing, Mode=OneWay}">
+                <Grid x:Name="IconItemIconHost"
+                    Width="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
+                    Height="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Image
-                        Width="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
-                        Height="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
-                        Source="{Binding Icon}"
+                        Source="{Binding DisplayIcon}"
                         ImageFailed="FileIcon_ImageFailed"
-                        Stretch="Uniform"
-                        Visibility="{Binding IconVisibility}" />
-                    <ContentControl
-                        Style="{StaticResource FileIconLoadingPlaceholderStyle}"
-                        Width="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
-                        Height="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
-                        Content="{Binding FallbackGlyph}" Visibility="{Binding FallbackIconVisibility}" />
+                        Stretch="Uniform" />
                     <Border
+                        x:Name="IconActivityBadge"
+                        x:Load="{x:Bind IsActivityActive, Mode=OneWay}"
                         Width="20"
                         Height="20"
                         Margin="0,1,1,0"
@@ -65,7 +38,6 @@
                         Visibility="{x:Bind ActivityBadgeVisibility, Mode=OneWay}">
                         <ProgressRing
                             x:Name="IconActivityRing"
-                            x:Load="{x:Bind IsActivityActive, Mode=OneWay}"
                             Width="13"
                             Height="13"
                             IsActive="{x:Bind IsActivityActive, Mode=OneWay}"
@@ -94,8 +66,7 @@
         <DataTemplate x:Key="ListItemLayoutTemplate" x:DataType="controls:FileItemSurface">
             <Grid
                 HorizontalAlignment="Stretch"
-                ColumnSpacing="0"
-                Visibility="{x:Bind ListLayoutVisibility, Mode=OneWay}">
+                ColumnSpacing="0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -103,21 +74,17 @@
                     <ColumnDefinition Width="{x:Bind LayoutContext.TypeColumnWidth, Mode=OneWay}" />
                     <ColumnDefinition Width="{x:Bind LayoutContext.SizeColumnWidth, Mode=OneWay}" />
                 </Grid.ColumnDefinitions>
-                <Grid x:Name="ListItemIconHost" Width="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}">
+                <Grid x:Name="ListItemIconHost"
+                    Width="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
+                    Height="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Image
-                        Width="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
-                        Height="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
-                        Source="{Binding Icon}"
+                        Source="{Binding DisplayIcon}"
                         ImageFailed="FileIcon_ImageFailed"
-                        Stretch="Uniform"
-                        Visibility="{Binding IconVisibility}" />
-                    <ContentControl
-                        x:Name="IconLoadingPlaceholder"
-                        Style="{StaticResource FileIconLoadingPlaceholderStyle}"
-                        Width="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
-                        Height="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
-                        Content="{Binding FallbackGlyph}" Visibility="{Binding FallbackIconVisibility}" />
+                        Stretch="Uniform" />
                     <Border
+                        x:Name="ListActivityBadge"
+                        x:Load="{x:Bind IsActivityActive, Mode=OneWay}"
                         Width="18"
                         Height="18"
                         Margin="0,1,1,0"
@@ -131,7 +98,6 @@
                         Visibility="{x:Bind ActivityBadgeVisibility, Mode=OneWay}">
                         <ProgressRing
                             x:Name="ListActivityRing"
-                            x:Load="{x:Bind IsActivityActive, Mode=OneWay}"
                             Width="12"
                             Height="12"
                             IsActive="{x:Bind IsActivityActive, Mode=OneWay}"
@@ -171,17 +137,17 @@
                     <TextBlock helpers:WidgetTextShadow.Cast="True" Text="{Binding ContentText}" MaxLines="2"
                         FontSize="{x:Bind LayoutContext.ListItemDetailFontSize, Mode=OneWay}"
                         TextTrimming="CharacterEllipsis" TextWrapping="Wrap" Opacity="0.8"
-                        Visibility="{x:Bind LayoutContext.ContentMetadataVisibility, Mode=OneWay}" />
+                        x:Name="ContentMetadata" x:Load="{x:Bind LayoutContext.ShowContentMetadata, Mode=OneWay}" />
                 </StackPanel>
                 <TextBlock Grid.Column="2" helpers:WidgetTextShadow.Cast="True" Text="{Binding DateText}"
                     FontSize="{x:Bind LayoutContext.ListItemDetailFontSize, Mode=OneWay}" VerticalAlignment="Center"
-                    Visibility="{x:Bind LayoutContext.DateColumnVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                    x:Name="DetailDate" x:Load="{x:Bind LayoutContext.ShowDetailDate, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="3" helpers:WidgetTextShadow.Cast="True" Text="{Binding TypeText}"
                     FontSize="{x:Bind LayoutContext.ListItemDetailFontSize, Mode=OneWay}" VerticalAlignment="Center"
-                    Visibility="{x:Bind LayoutContext.TypeColumnVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                    x:Name="DetailType" x:Load="{x:Bind LayoutContext.ShowDetailType, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="4" helpers:WidgetTextShadow.Cast="True" Text="{Binding SizeText}"
                     FontSize="{x:Bind LayoutContext.ListItemDetailFontSize, Mode=OneWay}" VerticalAlignment="Center"
-                    Visibility="{x:Bind LayoutContext.SizeColumnVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                    x:Name="DetailSize" x:Load="{x:Bind LayoutContext.ShowDetailSize, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
             </Grid>
         </DataTemplate>
     </UserControl.Resources>
@@ -199,6 +165,5 @@
         PointerPressed="SurfaceBorder_PointerPressed"
         PointerReleased="SurfaceBorder_PointerReleased"
         PointerCaptureLost="SurfaceBorder_PointerCaptureLost">
-        <Grid x:Name="LayoutHost" />
     </Border>
 </UserControl>

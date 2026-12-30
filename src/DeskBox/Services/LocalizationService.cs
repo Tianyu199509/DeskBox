@@ -566,6 +566,7 @@ public sealed class LocalizationService
         "IconSize",
         "ManagedPath",
         "ManagedStorage.OpenTooltip",
+        "Nav.AiSettings",
         "Nav.FileWidget",
         "Music.DisplayMode",
         "Music.SpectrumStyle",

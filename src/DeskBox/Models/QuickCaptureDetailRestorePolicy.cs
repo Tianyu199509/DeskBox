@@ -27,4 +27,5 @@ internal sealed record QuickCaptureExtendedTransientState(
     QuickCaptureAppearancePreset DetailAppearance = QuickCaptureAppearancePreset.Default,
     TextContentFormat DetailContentFormat = TextContentFormat.Markdown,
     DroppedFilePath[]? PendingDetailAttachments = null,
-    bool HasAppearanceOverride = false);
+    bool HasAppearanceOverride = false,
+    QuickCaptureDraftCommit? Creation = null);

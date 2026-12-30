@@ -75,60 +75,6 @@
     <Compile Include="..\..\tests\DeskBox.AotSmoke\**\*.cs" LinkBase="AotSmoke" />
   </ItemGroup>
 
-  <Target
-    Name="ExcludeUnusedWinUIExReferencesFromDeskBox"
-    AfterTargets="ResolvePackageAssets"
-    BeforeTargets="ResolveAssemblyReferences">
-    <ItemGroup>
-      <Reference
-        Remove="@(Reference)"
-        Condition="'%(Reference.Filename)' == 'WinUIEx'" />
-      <ResolvedCompileFileDefinitions
-        Remove="@(ResolvedCompileFileDefinitions)"
-        Condition="'%(ResolvedCompileFileDefinitions.Filename)' == 'WinUIEx'" />
-      <ReferenceCopyLocalPaths
-        Remove="@(ReferenceCopyLocalPaths)"
-        Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'WinUIEx'" />
-      <RuntimeCopyLocalItems
-        Remove="@(RuntimeCopyLocalItems)"
-        Condition="'%(RuntimeCopyLocalItems.Filename)' == 'WinUIEx'" />
-      <ReferenceRelatedPaths
-        Remove="@(ReferenceRelatedPaths)"
-        Condition="'%(ReferenceRelatedPaths.Filename)' == 'WinUIEx'" />
-    </ItemGroup>
-  </Target>
-
-  <Target
-    Name="ExcludeUnusedWinUIExReferencePathsFromDeskBox"
-    AfterTargets="ResolveAssemblyReferences"
-    BeforeTargets="MarkupCompilePass1;CoreCompile;GenerateBuildDependencyFile;_GenerateProjectPriConfigurationFiles;GetCopyToOutputDirectoryItems">
-    <ItemGroup>
-      <ReferencePath
-        Remove="@(ReferencePath)"
-        Condition="'%(ReferencePath.Filename)' == 'WinUIEx'" />
-      <ReferenceDependencyPaths
-        Remove="@(ReferenceDependencyPaths)"
-        Condition="'%(ReferenceDependencyPaths.Filename)' == 'WinUIEx'" />
-      <ReferenceCopyLocalPaths
-        Remove="@(ReferenceCopyLocalPaths)"
-        Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'WinUIEx'" />
-      <ReferenceRelatedPaths
-        Remove="@(ReferenceRelatedPaths)"
-        Condition="'%(ReferenceRelatedPaths.Filename)' == 'WinUIEx'" />
-    </ItemGroup>
-  </Target>
-
-  <Target
-    Name="ExcludeUnusedWinUIExPriFromDeskBox"
-    AfterTargets="_ComputeInputPriFiles"
-    BeforeTargets="_GenerateProjectPriConfigurationFiles">
-    <ItemGroup>
-      <_PriFile
-        Remove="@(_PriFile)"
-        Condition="'%(_PriFile.Filename)' == 'WinUIEx'" />
-    </ItemGroup>
-  </Target>
-
   <!--
     Native AOT compiles out the legacy shortcut, music-volume, Explorer-shell,
     and Quick Access COM oracles and uses Rust for exact Recycle Bin recovery, so every supported AOT build must package a matching Rust backend.
@@ -353,7 +299,6 @@
     <PackageReference Include="Microsoft.WindowsAppSDK.Search" Version="2.7.0" ExcludeAssets="all" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Widgets" Version="2.7.0" ExcludeAssets="all" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" PrivateAssets="all" />
-    <PackageReference Include="WinUIEx" Version="2.9.3" />
 
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Markdig" Version="1.6.0" />
@@ -454,6 +399,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Update="Assets\SupportIcons\*.svg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Pre-rendered by scripts/render-file-placeholders.cjs. Available before XAML's first image decode. -->
+    <Content Remove="Assets\FilePlaceholders\**\*" />
+    <EmbeddedResource Include="Assets\FilePlaceholders\*.bgra.gz" LogicalName="DeskBox.FilePlaceholders.%(Filename)%(Extension)" />
     <Content Update="Assets\SettingsNavIcons\*.svg">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
@@ -904,4 +852,9 @@
       SkipUnchangedFiles="true" />
   </Target>
 
+  <!-- Unsupported values must never silently inherit the Direct payload. -->
+  <Target Name="ValidateDeskBoxDistribution" BeforeTargets="PrepareForBuild;Publish"
+          Condition="'$(DeskBoxDistribution)' != 'Direct' and '$(DeskBoxDistribution)' != 'Store'">
+    <Error Text="Unsupported DeskBox distribution. Steam is reserved until a platform adapter and package audit are supplied." />
+  </Target>
 </Project>

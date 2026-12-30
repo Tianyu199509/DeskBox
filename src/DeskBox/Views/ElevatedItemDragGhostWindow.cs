@@ -31,7 +31,6 @@ internal sealed class ElevatedItemDragGhostWindow : IDisposable
     private readonly IntPtr _hWnd;
     private readonly Border _surfaceBorder;
     private readonly Image _iconImage;
-    private readonly FontIcon _fallbackGlyph;
     private readonly Border _countBadge;
     private readonly TextBlock _countTextBlock;
     private readonly TextBlock _titleTextBlock;
@@ -55,18 +54,9 @@ internal sealed class ElevatedItemDragGhostWindow : IDisposable
             Height = 28,
             Stretch = Stretch.Uniform,
             VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Visibility = Visibility.Collapsed
-        };
-
-        _fallbackGlyph = new FontIcon
-        {
-            Glyph = "\uE8A5",
-            FontSize = 22,
-            Foreground = new SolidColorBrush(Color.FromArgb(0xEB, 245, 245, 248)),
-            VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center
         };
+        _iconImage.ImageFailed += FileIconArtwork.OnImageFailed;
 
         _countTextBlock = new TextBlock
         {
@@ -97,7 +87,6 @@ internal sealed class ElevatedItemDragGhostWindow : IDisposable
             Height = 32,
             VerticalAlignment = VerticalAlignment.Center
         };
-        iconHost.Children.Add(_fallbackGlyph);
         iconHost.Children.Add(_iconImage);
         iconHost.Children.Add(_countBadge);
 
@@ -205,8 +194,7 @@ internal sealed class ElevatedItemDragGhostWindow : IDisposable
     internal IntPtr WindowHandle => _hWnd;
 
     public void BeginSession(
-        ImageSource? icon,
-        string fallbackGlyph,
+        ImageSource icon,
         string title,
         int itemCount)
     {
@@ -217,21 +205,7 @@ internal sealed class ElevatedItemDragGhostWindow : IDisposable
                 return;
             }
 
-            if (icon is not null)
-            {
-                _iconImage.Source = icon;
-                _iconImage.Visibility = Visibility.Visible;
-                _fallbackGlyph.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                _iconImage.Source = null;
-                _iconImage.Visibility = Visibility.Collapsed;
-                _fallbackGlyph.Glyph = string.IsNullOrWhiteSpace(fallbackGlyph)
-                    ? "\uE8A5"
-                    : fallbackGlyph;
-                _fallbackGlyph.Visibility = Visibility.Visible;
-            }
+            _iconImage.Source = icon;
 
             if (itemCount > 1)
             {
@@ -368,10 +342,9 @@ internal sealed class ElevatedItemDragGhostWindow : IDisposable
     {
         lock (_gate)
         {
-            if (_closed || !_visible)
-            {
-                return;
-            }
+            if (_closed) return;
+            _iconImage.Source = null;
+            if (!_visible) return;
 
             _ = Win32Helper.ShowWindow(_hWnd, Win32Helper.SW_HIDE);
             _visible = false;

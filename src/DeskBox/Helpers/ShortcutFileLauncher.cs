@@ -40,7 +40,7 @@ internal static class ShortcutFileLauncher
         IReadOnlyList<string>? filePaths) =>
         !string.IsNullOrWhiteSpace(shortcutPath) &&
         filePaths is { Count: > 0 } &&
-        SanitizeDroppedPaths(filePaths).Length > 0;
+        SanitizeDroppedPaths(filePaths).Length == filePaths.Count;
 
     internal static Task<DeskBox.Platform.ShellLaunchOutcome> LaunchWithFilesAsync(
         string shortcutPath,
@@ -78,19 +78,19 @@ internal static class ShortcutFileLauncher
             return outcome;
         }
 
-        string[] paths = SanitizeDroppedPaths(filePaths);
-        if (paths.Length == 0)
+        // Recheck on the launch worker after queueing. A missing member
+        // cannot be silently omitted, and tokens are never launch paths.
+        if (!AllPathsAvailable(filePaths))
         {
             outcome = DeskBox.Platform.ShellLaunchOutcome.Failed;
             return outcome;
         }
 
+        string[] paths = SanitizeDroppedPaths(filePaths);
         if (paths.Length != filePaths.Count)
         {
-            App.Log(
-                "[ShortcutLaunch] Skipped " +
-                $"{filePaths.Count - paths.Length} dropped path(s) that cannot " +
-                "exist on Windows.");
+            outcome = DeskBox.Platform.ShellLaunchOutcome.Failed;
+            return outcome;
         }
 
         string arguments = BuildArgumentString(paths);
@@ -173,11 +173,13 @@ internal static class ShortcutFileLauncher
         }
     }
 
+    internal static bool AllPathsAvailable(IReadOnlyList<string> paths) =>
+        paths.Count > 0 && paths.All(static p => !string.IsNullOrWhiteSpace(p) &&
+            Path.IsPathFullyQualified(p) && (File.Exists(p) || Directory.Exists(p)));
+
     /// <summary>
-    /// Drops entries that cannot be a real Windows path, so the quoting below is
-    /// provably unbreakable: a double quote is a reserved character in Windows
-    /// file and folder names, so a path carrying one was forged (or came from a
-    /// virtual drop) and is never handed to the command line.
+    /// Rejects invalid Windows path characters before argument quoting. A
+    /// physical shortcut can also supply its stored web address.
     /// </summary>
     internal static string[] SanitizeDroppedPaths(IReadOnlyList<string> filePaths)
     {

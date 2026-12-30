@@ -2,163 +2,172 @@ using DeskBox.Services;
 
 namespace DeskBox.Tests;
 
-/// <summary>
-/// The immediate reclaim paths (post-startup settle, deferred feature-disable
-/// reclaim) run outside the quiescence tracker, so they carry their own
-/// activity gate: a blocking compacting collection must not start under a drag
-/// or an in-flight animation, and a working-set trim must additionally wait
-/// until the user is fully away — re-read on the UI thread after the collection.
-/// </summary>
 public sealed class ImmediateReclaimTimingPolicyTests
 {
-    private static MemoryCleanupActivitySnapshot Idle { get; } = new(
-        HasVisibleWidgets: true,
-        IsWidgetInteractionActive: false,
-        IsSettingsOpen: false,
-        IsOnboardingOpen: false,
-        IsSearchPopupVisible: false,
-        IsDeskBoxForeground: false,
-        IsPointerOverDeskBox: false,
-        IsDesktopOrganizationOpen: false);
-
-    [Fact]
-    public void FullyAwaySnapshot_IsNeitherBusyNorBlocked()
-    {
-        Assert.False(MemoryCleanupPolicy.IsImmediateReclaimUserBusy(Idle, hasActiveVisualWork: false));
-        Assert.False(MemoryCleanupPolicy.IsImmediateReclaimBlocked(Idle, hasActiveVisualWork: false));
-    }
-
-    [Fact]
-    public void ActiveWidgetDrag_VetoesCollectionAndTrim()
-    {
-        var dragging = Idle with { IsWidgetInteractionActive = true };
-
-        Assert.True(MemoryCleanupPolicy.IsImmediateReclaimBlocked(dragging, hasActiveVisualWork: false));
-        Assert.True(MemoryCleanupPolicy.IsImmediateReclaimUserBusy(dragging, hasActiveVisualWork: false));
-    }
-
-    [Fact]
-    public void ActiveVisualWork_VetoesCollectionAndTrim()
-    {
-        Assert.True(MemoryCleanupPolicy.IsImmediateReclaimBlocked(Idle, hasActiveVisualWork: true));
-        Assert.True(MemoryCleanupPolicy.IsImmediateReclaimUserBusy(Idle, hasActiveVisualWork: true));
-    }
-
-    public static TheoryData<string> PresenceOnlyBlockers => new()
-    {
-        "foreground",
-        "pointer-over-deskbox",
-        "settings-open",
-        "onboarding-open",
-        "search-popup-visible",
-        "desktop-organization-open",
-    };
+    private const long MiB = 1024L * 1024;
+    private static readonly MemoryCleanupActivitySnapshot Idle = new(
+        HasVisibleWidgets: true, IsWidgetInteractionActive: false, IsSettingsOpen: false,
+        IsOnboardingOpen: false, IsSearchPopupVisible: false, IsDeskBoxForeground: false,
+        IsPointerOverDeskBox: false);
 
     [Theory]
-    [MemberData(nameof(PresenceOnlyBlockers))]
-    public void UserPresence_VetoesTrimButNotCollection(string blocker)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ActivityAlwaysVetoesBlockingWorkEvenWhenWindowsAreHidden(bool visible)
     {
-        MemoryCleanupActivitySnapshot snapshot = blocker switch
+        var idle = Idle with { HasVisibleWidgets = visible };
+        Assert.False(MemoryCleanupPolicy.IsUserBusy(idle, false));
+        Assert.True(MemoryCleanupPolicy.IsUserBusy(idle, true));
+        Assert.False(MemoryCleanupPolicy.CanTrim(idle, true, true, true, 600 * MiB, 700 * MiB));
+        foreach (var activity in new[]
         {
-            "foreground" => Idle with { IsDeskBoxForeground = true },
-            "pointer-over-deskbox" => Idle with { IsPointerOverDeskBox = true },
-            "settings-open" => Idle with { IsSettingsOpen = true },
-            "onboarding-open" => Idle with { IsOnboardingOpen = true },
-            "search-popup-visible" => Idle with { IsSearchPopupVisible = true },
-            "desktop-organization-open" => Idle with { IsDesktopOrganizationOpen = true },
-            _ => throw new ArgumentOutOfRangeException(nameof(blocker), blocker, null),
-        };
-
-        Assert.True(MemoryCleanupPolicy.IsImmediateReclaimUserBusy(snapshot, hasActiveVisualWork: false));
-        Assert.False(MemoryCleanupPolicy.IsImmediateReclaimBlocked(snapshot, hasActiveVisualWork: false));
-    }
-
-    [Fact]
-    public void DragVeto_OutranksCollectionGate_EvenWithHiddenWidgets()
-    {
-        // Lyrics-off music widget rehydrating inside a collapsed capsule: no
-        // visible widget, but the capsule arrangement drag is still running.
-        var hiddenWhileDragging = Idle with
+            idle with { IsWidgetInteractionActive = true },
+            idle with { IsSettingsOpen = true },
+            idle with { IsOnboardingOpen = true },
+            idle with { IsSearchPopupVisible = true },
+            idle with { IsDeskBoxForeground = true },
+            idle with { IsPointerOverDeskBox = true },
+            idle with { IsDesktopOrganizationOpen = true }
+        })
         {
-            HasVisibleWidgets = false,
-            IsWidgetInteractionActive = true,
-        };
+            Assert.True(MemoryCleanupPolicy.IsUserBusy(activity, false));
+            Assert.False(MemoryCleanupPolicy.CanTrim(activity, false, true, true, 600 * MiB, 700 * MiB));
+            Assert.False(MemoryCleanupPolicy.CanTrim(activity, false, true, false, 600 * MiB, 700 * MiB));
+        }
+    }
 
-        Assert.True(MemoryCleanupPolicy.IsImmediateReclaimBlocked(hiddenWhileDragging, hasActiveVisualWork: false));
+    [Theory]
+    [InlineData(true, false, 239, 500, false)]
+    [InlineData(true, false, 500, 259, false)]
+    [InlineData(true, false, 240, 260, true)]
+    [InlineData(true, true, 79, 700, false)]
+    [InlineData(true, true, 80, 100, true)]
+    [InlineData(false, false, 79, 150, false)]
+    [InlineData(false, false, 80, 150, true)]
+    public void OnlyIdleSessionsWithEnoughResidentPagesCanTrim(
+        bool visible, bool pressure, int resident, int committed, bool expected)
+    {
+        var activity = Idle with { HasVisibleWidgets = visible };
+        Assert.Equal(expected, MemoryCleanupPolicy.CanTrim(activity, false, true, pressure, resident * MiB, committed * MiB));
+        Assert.False(MemoryCleanupPolicy.CanTrim(activity, false, false, pressure, resident * MiB, committed * MiB));
     }
 
     [Fact]
-    public void DeferredFeatureReclaim_GatesOnActivityBeforeCollection_AndRechecksBeforeTrim()
+    public void SpeculativeStartupGcNeedsAReclaimSignal()
     {
-        string source = File.ReadAllText(TestPaths.FromRepository(
-            "src/DeskBox/App.QuiescenceWorkingSetTrim.cs"));
-        string tick = Slice(
-            source,
-            "private void DeferredFeatureMemoryReclaimTimer_Tick(",
-            "private static readonly TimeSpan WorkingSetTrimRecheckTimeout");
-
-        // The drag/animation veto runs on the UI thread before the collection
-        // leaves for the thread pool, and releasing the running flag keeps the
-        // next request from being swallowed by a skipped one.
-        int gateIndex = tick.IndexOf("MemoryCleanupPolicy.IsImmediateReclaimBlocked(", StringComparison.Ordinal);
-        int collectIndex = tick.IndexOf("MemoryReclaimer.TryCollect(", StringComparison.Ordinal);
-        Assert.True(gateIndex >= 0, "The feature-disable tick must veto a collection under a drag or animation.");
-        Assert.True(collectIndex > gateIndex, "The veto must run before the blocking collection.");
-        string vetoBranch = tick[..collectIndex];
-        Assert.Contains("Volatile.Write(ref _deferredFeatureMemoryReclaimRunning, 0);", vetoBranch, StringComparison.Ordinal);
-
-        Assert.Contains("MemoryCleanupPolicy.IsImmediateReclaimUserBusy(activity, hasActiveVisualWork)", tick, StringComparison.Ordinal);
-
-        // The trim is no longer reachable from the thread-pool lambda without
-        // the post-collection UI-thread re-check.
-        string lambda = tick[tick.IndexOf("Task.Run(async", StringComparison.Ordinal)..];
-        int trimIndex = lambda.IndexOf("Win32Helper.TrimWorkingSet()", StringComparison.Ordinal);
-        Assert.True(trimIndex >= 0);
-        Assert.Contains("await CanTrimWorkingSetNowAsync().ConfigureAwait(false)", lambda[..trimIndex], StringComparison.Ordinal);
-        Assert.DoesNotContain("Win32Helper.TrimWorkingSet()", lambda[(trimIndex + 1)..], StringComparison.Ordinal);
+        Assert.False(MemoryCleanupPolicy.ShouldCollectStartup(180 * MiB, 9 * MiB, 10 * MiB, false));
+        Assert.False(MemoryCleanupPolicy.ShouldCollectStartup(180 * MiB, 12 * MiB, 10 * MiB, false));
+        Assert.True(MemoryCleanupPolicy.ShouldCollectStartup(180 * MiB, 14 * MiB, 10 * MiB, false));
+        Assert.True(MemoryCleanupPolicy.ShouldCollectStartup(260 * MiB, 10 * MiB, 10 * MiB, false));
+        Assert.True(MemoryCleanupPolicy.ShouldCollectStartup(180 * MiB, 10 * MiB, 10 * MiB, true));
     }
 
     [Fact]
-    public void PostStartupSettle_RechecksBeforeTrim()
+    public void StartupGrowthNeedsARealYoungCollectionBaselineAndNoFullCollection()
     {
-        string source = File.ReadAllText(TestPaths.FromRepository(
-            "src/DeskBox/App.QuiescenceWorkingSetTrim.cs"));
-        string tick = Slice(
-            source,
-            "private void PostStartupMemorySettleTimer_Tick(",
-            "private DispatcherQueueTimer? _deferredFeatureMemoryReclaimTimer;");
-
-        Assert.Contains("bool isUserBusy = IsImmediateReclaimUserBusyNow(activity);", tick, StringComparison.Ordinal);
-        string lambda = tick[tick.IndexOf("Task.Run(async", StringComparison.Ordinal)..];
-        int trimIndex = lambda.IndexOf("Win32Helper.TrimWorkingSet()", StringComparison.Ordinal);
-        Assert.True(trimIndex >= 0);
-        Assert.Contains("await CanTrimWorkingSetNowAsync().ConfigureAwait(false)", lambda[..trimIndex], StringComparison.Ordinal);
+        // Replayed single file widget: little unused commit, but over 7 MiB
+        // accumulated since the last live-size sample.
+        Assert.True(MemoryCleanupPolicy.ShouldCollectStartup(
+            147 * MiB, 16211968, 13036832, false, 10459184 - 4817416, 0));
+        Assert.True(MemoryCleanupPolicy.ShouldCollectStartup(
+            147 * MiB, 16 * MiB, 13 * MiB, false, 9 * MiB, 0));
+        Assert.False(MemoryCleanupPolicy.ShouldCollectStartup(
+            147 * MiB, 16 * MiB, 13 * MiB, false, 9 * MiB + 1, 0));
+        Assert.False(MemoryCleanupPolicy.ShouldCollectStartup(
+            147 * MiB, 16 * MiB, 13 * MiB, false, 6 * MiB, 1));
+        Assert.False(MemoryCleanupPolicy.ShouldCollectStartup(
+            147 * MiB, 0, 13 * MiB, false, 0, 0));
     }
 
     [Fact]
-    public void WorkingSetTrimRecheck_RunsOnUiThread_AndFailsClosed()
+    public async Task ConcurrentTriggersNeverRunTwoOperationsOrEvictAfterAReveal()
     {
-        string source = File.ReadAllText(TestPaths.FromRepository(
-            "src/DeskBox/App.QuiescenceWorkingSetTrim.cs"));
-        string recheck = Slice(
-            source,
-            "private async Task<bool> CanTrimWorkingSetNowAsync()",
-            "private void StopQuiescenceWorkingSetTrim()");
+        var gate = new MemoryMaintenanceGate();
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        Task<int> Request() => gate.RunAsync(() =>
+        {
+            checking.TrySetResult();
+            return resume.Task;
+        }, _ => Interlocked.Increment(ref calls), busy: -1, cancelled: -2);
 
-        Assert.Contains("Platform.UiDispatch", recheck, StringComparison.Ordinal);
-        Assert.Contains(".RunAsync<bool>(", recheck, StringComparison.Ordinal);
-        Assert.Contains("IsImmediateReclaimUserBusyNow()", recheck, StringComparison.Ordinal);
-        Assert.Contains(".WaitAsync(WorkingSetTrimRecheckTimeout)", recheck, StringComparison.Ordinal);
-        Assert.Contains("catch (Exception)", recheck, StringComparison.Ordinal);
-        Assert.Contains("return false;", recheck[recheck.IndexOf("catch (Exception)", StringComparison.Ordinal)..], StringComparison.Ordinal);
+        var work = Request();
+        await checking.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(gate.IsRunning);
+        Assert.Equal(-1, await Request());
+        gate.Invalidate();
+        resume.SetResult(true);
+        Assert.Equal(-2, await work);
+        Assert.False(gate.IsRunning);
+        Assert.Equal(0, calls);
+        Assert.Equal(1, await Request());
     }
 
-    private static string Slice(string source, string startMarker, string endMarker)
+    [Fact]
+    public async Task InputBetweenStagesStopsLaterPassesAndKeepsTheLeaseUntilCompletion()
     {
-        int start = source.IndexOf(startMarker, StringComparison.Ordinal);
-        int end = source.IndexOf(endMarker, start, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"Missing start marker: {startMarker}");
-        Assert.True(end > start, $"Missing end marker: {endMarker}");
-        return source[start..end];
+        var gate = new MemoryMaintenanceGate();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var operation = gate.RunAsync(() => Task.FromResult(true), stillIdle =>
+        {
+            started.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return stillIdle();
+        }, busy: false, cancelled: false);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        gate.NoteInput();
+        Assert.True(gate.IsRunning);
+        release.Set();
+        Assert.False(await operation);
+        Assert.False(gate.IsRunning);
+    }
+
+    [Fact]
+    public async Task RefusedChecksAndFaultsReleaseTheGate()
+    {
+        var gate = new MemoryMaintenanceGate();
+        Assert.Equal(0, await gate.RunAsync(() => Task.FromResult(false), _ => 1, -1, 0));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            gate.RunAsync(() => Task.FromResult(true), _ => throw new InvalidOperationException(), -1, 0));
+        Assert.Equal(1, await gate.RunAsync(() => Task.FromResult(true), _ => 1, -1, 0));
+    }
+
+    [Fact]
+    public void ADisplayHoldDoesNotDisableHiddenMaintenanceForTheEntireSession()
+    {
+        string source = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/App.MemoryMaintenance.cs"));
+        Assert.Contains("_displayTopologyTransitionCoordinator?.IsApplyingLayout == true", source);
+        Assert.DoesNotContain("_displayTopologyTransitionCoordinator?.Gate.IsClosed", source);
+        string perWindow = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/ContentWidgetWindow.WindowInteraction.cs"));
+        Assert.Contains("!App.Current.CanMaintainHiddenWindow()", perWindow);
+        Assert.Contains("generation == _contentVisibilityGeneration", perWindow);
+        Assert.Contains("Win32Helper.IsWindowVisible(WindowHandle)", perWindow);
+        Assert.Contains("MemoryCleanupPolicy.GetCappedBackgroundRetryDelay", perWindow);
+    }
+
+    [Fact]
+    public void OneWorkerChecksUiActivityBeforeEveryBlockingPath()
+    {
+        static string Read(string file) => File.ReadAllText(TestPaths.FromRepository("src/DeskBox/" + file));
+        string shared = Read("App.MemoryMaintenance.cs");
+        string timer = Read("App.QuiescenceWorkingSetTrim.cs");
+        string app = Read("App.xaml.cs");
+        Assert.Contains("UiDispatch.RunAsync<bool>", shared);
+        Assert.Contains(".WaitAsync(MemoryIdleRecheckTimeout)", shared);
+        Assert.Contains("CanStartMemoryMaintenance() && (stillNeeded?.Invoke() ?? true)", shared);
+        Assert.Contains("ConfirmIdleAsync(StillDue)", timer);
+        Assert.Contains("MemoryCleanupPolicy.CanTrim(", timer);
+        Assert.Contains("s_memoryMaintenance.RunAsync(", timer);
+        Assert.Contains("s_memoryMaintenance.RunAsync(", shared);
+        Assert.Contains("generation == Volatile.Read(ref s_backgroundMemoryCleanupGeneration)", app);
+        Assert.Contains("generation == _featureMemoryReclaimGeneration", timer);
+        Assert.DoesNotContain("Win32Helper.TrimWorkingSet(", app);
+        Assert.DoesNotContain("Win32Helper.TrimWorkingSet(", Read("App.ImmediateHiddenWorkingSetTrim.cs"));
+        Assert.DoesNotContain("MemoryReclaimer.TryCollect(", timer);
+        Assert.DoesNotContain("MemoryReclaimer.TryCollect(", app);
+        Assert.DoesNotContain("bypassCooldown: true", shared);
     }
 }

@@ -25,6 +25,9 @@ var
   InstalledProxyFailure: string;
   DirectInstallUpgrade: Boolean;
   AutomaticUpdate: Boolean;
+  PlannedInstallOwner, PendingRollbackFloor, PendingRollbackFrom: string;
+  ProfileSwitchApproved: Boolean;
+  PlannedTargetState, PlannedMigrationState: string;
   ExistingInstallPath: string;
   ExistingInstallCount: Integer;
   ExistingInstallCandidates: string;
@@ -420,7 +423,8 @@ begin
   end;
 
   // Exclude repository build and packaging output directories.
-  if PathContainsSegment(UpperBoundedPath, '\BIN\DEBUG\') or
+  if PathContainsSegment(UpperBoundedPath, '\STEAMAPPS\COMMON\') or
+     PathContainsSegment(UpperBoundedPath, '\BIN\DEBUG\') or
      PathContainsSegment(UpperBoundedPath, '\BIN\RELEASE\') or
      PathContainsSegment(UpperBoundedPath, '\.ARTIFACTS\') or
      PathContainsSegment(UpperBoundedPath, '\ARTIFACTS\') or
@@ -819,7 +823,7 @@ begin
 
   SetArrayLength(RunningUnregisteredProcessPaths, Count + 1);
   RunningUnregisteredProcessPaths[Count] := NormalizedPath;
-  Log('DeskBox unregistered running process queued for pre-install shutdown from ' + Source + ': ' + NormalizedPath);
+  Log('DeskBox ignored unregistered process from ' + Source + ': ' + NormalizedPath);
 end;
 
 procedure AddRunningExecutableCandidate(RawExecutablePath: string; Source: string);
@@ -1069,6 +1073,8 @@ end;
 function BuildPerUserMigrateAllUsersParams: string;
 begin
   Result := '/ALLUSERS /MIGRATEPERUSER /LANG=' + ActiveLanguage;
+  if (PlannedInstallOwner = 'WinGet') or (PlannedInstallOwner = 'Scoop') then
+    Result := Result + ' /DESKBOXOWNER=' + Uppercase(PlannedInstallOwner);
 end;
 
 function ResolvePerUserUninstallerPath(InstallPath: string; var UninstallerPath: string): Boolean;
@@ -1298,6 +1304,7 @@ var
   OldExePath: string;
   ResultCode: Integer;
   PollAttempt: Integer;
+  UninstallVerified: Boolean;
 begin
   Result := False;
   ErrorText := '';
@@ -1308,14 +1315,29 @@ begin
     Exit;
   end;
 
+  UninstallVerified := False;
   OldExePath := AddBackslash(InstallPath) + DeskBoxLegacyExeName;
-  if ResolvePerUserUninstallerPath(InstallPath, UninstallerPath) then
+  if (not HasCurrentUserRegistrationForPath(InstallPath)) or
+     HasMachineRegistrationForPath(InstallPath) or IsOtherUserProfileInstallPath(InstallPath) then
+  begin
+    ErrorText := FmtMessage(ExpandConstant('{cm:PerUserMigrateCleanupFailed}'), [InstallPath]);
+    Exit;
+  end;
+  if ResolvePerUserUninstallerPath(InstallPath, UninstallerPath) and
+     (CompareText(ExtractFileName(UninstallerPath), 'unins000.exe') = 0) and
+     (not IsPathReparsePoint(UninstallerPath)) and (not IsPathReparsePoint(InstallPath)) then
   begin
     Log('DeskBox migrating out per-user installation using uninstaller: ' + UninstallerPath);
     ResultCode := 0;
-    if Exec(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', InstallPath, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    if ExecAsOriginalUser(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', InstallPath, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     begin
       Log('DeskBox per-user uninstaller phase 1 completed with exitCode=' + IntToStr(ResultCode) + '.');
+      if ResultCode <> 0 then
+      begin
+        ErrorText := FmtMessage(ExpandConstant('{cm:PerUserMigrateCleanupFailed}'), [InstallPath]);
+        Exit;
+      end;
+      UninstallVerified := True;
       // Inno Setup uninstallers hand off final file/registry cleanup to a
       // temporary second-phase helper process before self-deleting. Wait up
       // to 15 seconds for the old executable and uninstaller to finish vanishing.
@@ -1332,15 +1354,18 @@ begin
       Log('DeskBox per-user uninstaller launch failed with errorCode=' + IntToStr(ResultCode) + '.');
   end;
 
-  ClearOwnerCheckedCurrentUserRegistry(InstallPath);
-  RemoveOwnerCheckedPerUserShortcuts(InstallPath);
+  if (not UninstallVerified) or FileExists(UninstallerPath) then
+  begin
+    ErrorText := FmtMessage(ExpandConstant('{cm:PerUserMigrateCleanupFailed}'), [InstallPath]);
+    Log('DeskBox left scope migration pending because the previous uninstaller did not finish.');
+    Exit;
+  end;
 
-  // If the legacy directory had no unins000.exe (or phase 2 left DeskBox.exe
-  // behind), remove the executable binary so future upgrades never see two
-  // Side-by-Side DeskBox.exe copies, and remove the directory only if empty.
-  if FileExists(OldExePath) then
-    DeleteFile(OldExePath);
-  RemoveDir(InstallPath);
+  if not FileExists(OldExePath) then
+  begin
+    ClearOwnerCheckedCurrentUserRegistry(InstallPath);
+    RemoveOwnerCheckedPerUserShortcuts(InstallPath);
+  end;
 
   if FileExists(OldExePath) or HasCurrentUserRegistrationForPath(InstallPath) then
   begin
@@ -1552,6 +1577,31 @@ end;
 
 #include "DeskBox.Update.iss"
 
+// Installation ownership is explicit. A Steam library, unpacked build or
+// unrelated running process is not evidence of an Inno installation.
+function ManagedByAnotherInstaller(Path: string): Boolean;
+var
+  Bounded: string;
+begin
+  Bounded := Uppercase(AddBackslash(NormalizeDirPath(Path)));
+  Result :=
+    PathContainsSegment(Bounded, '\STEAMAPPS\COMMON\') or
+    PathContainsSegment(Bounded, '\WINDOWSAPPS\') or
+    (PathContainsSegment(Bounded, '\SCOOP\APPS\') and
+     (not HasInstallerCmdArg('/DESKBOXOWNER=SCOOP')));
+end;
+
+#include "DeskBox.InstallProfiles.iss"
+
+function AllowDeskBoxDesktopIcon: Boolean;
+var
+  Shortcut: string;
+begin
+  Shortcut := ExpandConstant('{autodesktop}\DeskBox.lnk');
+  Result := InstallDesktopShortcut and
+    ((not FileExists(Shortcut)) or ShortcutTargetsInstall(Shortcut, WizardDirValue));
+end;
+
 function PrepareDirectInstallPlan: Boolean;
 var
   ExplicitDirectory: string;
@@ -1561,12 +1611,19 @@ var
   MigrationChoice: Integer;
   MigrationButtons: TArrayOfString;
   RelaunchErrorCode: Integer;
+  PendingTarget, PendingSource: string;
 begin
   Result := False;
   DirectInstallUpgrade := False;
   AutomaticUpdate := False;
-  PendingPerUserMigrationSourcePath := '';
-  PendingPerUserMigrationAutoStart := False;
+  PendingRollbackFloor := '';
+  PendingRollbackFrom := '';
+  ProfileSwitchApproved := False;
+  if not SelectRequestedOwner then
+  begin
+    Log('DeskBox refused an invalid or conflicting install owner.');
+    Exit;
+  end;
   CollectDirectInstallCandidates;
 
   ExplicitDirectory := '';
@@ -1584,9 +1641,33 @@ begin
 
   if IsDeskBoxUpdateRun then
   begin
-    Result := PrepareAutomaticUpdate(ExplicitDirectory);
+    Result := ValidOwnerForTarget(ExistingInstallPath, True) and
+      PrepareAutomaticUpdate(ExplicitDirectory);
     if not Result then
       ExplainUpdateRejection(ExplicitDirectory, False);
+    Exit;
+  end;
+
+  // Only resume the exact, recorded scope change. A second unrelated
+  // installation must never be selected as a cleanup candidate.
+  if (ExistingInstallCount = 2) and IsAdminInstallMode and (not IsSilentInstallerRun) and
+     (PlannedInstallOwner <> 'Independent') and
+     RegQueryStringValue(HKEY_CURRENT_USER, 'Software\DeskBox\InstallHandoff', 'PendingMachineTarget', PendingTarget) and
+     RegQueryStringValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'InstallLocation', PendingSource) and
+     InstallCandidateListContains(PendingTarget) and InstallCandidateListContains(PendingSource) and
+     (not SameInstallPath(PendingSource, PendingTarget)) and HasMachineRegistrationForPath(PendingTarget) and
+     HasCurrentUserRegistrationForPath(PendingSource) and (not IsOtherUserProfileInstallPath(PendingSource)) and
+     ((ExplicitDirectory = '') or SameInstallPath(ExplicitDirectory, PendingTarget)) and
+     (ReadDeskBoxOwner(PendingSource) <> 'ROLLBACK') and (ReadDeskBoxOwner(PendingTarget) <> 'ROLLBACK') and
+     ValidOwnerForTarget(PendingTarget, False) and ValidOwnerForTarget(PendingSource, False) then
+  begin
+    if (not InspectManualVersion(PendingTarget)) or (PlannedInstallOwner = 'Rollback') then Exit;
+    if MsgBox(FmtMessage(ExpandConstant('{cm:PerUserMigrateConfirmBody}'), [PendingSource]),
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
+    ExistingInstallPath := PendingTarget;
+    DirectInstallUpgrade := True;
+    PendingPerUserMigrationSourcePath := PendingSource;
+    Result := True;
     Exit;
   end;
 
@@ -1604,6 +1685,15 @@ begin
 
   if ExistingInstallCount = 1 then
   begin
+    if not ConfirmIndependentUpgrade(ExistingInstallPath) then Exit;
+    if not ValidOwnerForTarget(ExistingInstallPath, False) then
+    begin
+#ifdef MyAppRuntimeArchitecture
+      if not IsSilentInstallerRun then MsgBox(ExpandConstant('{cm:ProfileOwnerConflict}'), mbError, MB_OK);
+#endif
+      Exit;
+    end;
+    if not InspectManualVersion(ExistingInstallPath) then Exit;
     // Architecture guard: silently replacing a native ARM64 install with
     // the emulated x64 build strands every future update on the x64 channel
     // (the running x64 process always selects x64 assets). The deliberate
@@ -1627,7 +1717,8 @@ begin
         HasLoadedUserHiveRegistrationForPath(ExistingInstallPath) or
         IsPerUserProfileInstallPath(ExistingInstallPath)) then
     begin
-      if CanMigrateCurrentUserInstallPath(ExistingInstallPath) and
+      if (PlannedInstallOwner <> 'Rollback') and
+         CanMoveInstallScope(ExistingInstallPath) and
          IsPerUserMigrationTargetCompatible(ExplicitDirectory, ExistingInstallPath) and
          (HasInstallerCmdArg('/MIGRATEPERUSER') or
           (not IsSilentInstallerRun) or
@@ -1699,7 +1790,7 @@ begin
        (not HasInstallerCmdArg('/MIGRATEPERUSER')) and
        (not IsSilentInstallerRun) and
        (ExplicitDirectory = '') and
-       CanMigrateCurrentUserInstallPath(ExistingInstallPath) then
+       CanMoveInstallScope(ExistingInstallPath) then
     begin
       MigrationButtons := [
         ExpandConstant('{cm:PerUserMigrateToAllUsersButton}'),
@@ -1787,107 +1878,68 @@ begin
     Log(Format('DeskBox image unavailable: Win32=%d Path=%s', [ErrorCode, Path]));
 end;
 
+function DeskBoxOpenExitEvent(Access: Cardinal; InheritHandle: Boolean; EventName: string): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function DeskBoxSignalExit(EventHandle: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+function DeskBoxGetSession(Pid: Cardinal; var Session: Cardinal): Boolean;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
 function StopDeskBoxProcessesAtPath(InstallPath: string): Boolean;
 var
   Pids: TDeskBoxPidBuffer;
-  BytesReturned: Cardinal;
-  Count: Integer;
-  Pass: Integer;
-  Index: Integer;
-  PollAttempt: Integer;
-  SelfPid: Cardinal;
-  Pid: Cardinal;
+  BytesReturned, Pid, Session, CurrentSession: Cardinal;
+  Index, Pass: Integer;
   ExecutablePath: string;
-  ProcessHandle: THandle;
-  HadFailure: Boolean;
-  StoppedAnyInPass: Boolean;
+  EventHandle, ProcessHandle: THandle;
 begin
-  Result := True;
+  Result := False;
   InstallPath := NormalizeDirPath(InstallPath);
-  if InstallPath = '' then
-    Exit;
-
-  Log('DeskBox stopping processes under: ' + InstallPath);
-  HadFailure := False;
-  SelfPid := GetCurrentProcessId;
-
-  // Run at most two passes so any child companion (such as ThumbnailProxy or
-  // Studio/Settings host) spawned while the main process was terminating in
-  // pass 1 is also caught cleanly before file replacement.
+  if InstallPath = '' then Exit;
+  if not DeskBoxGetSession(GetCurrentProcessId, CurrentSession) then Exit;
+  // Ask the primary to flush before waiting for its child processes. A busy
+  // host or an unrelated login session must not be forcibly terminated.
   for Pass := 1 to 2 do
   begin
-    StoppedAnyInPass := False;
     BytesReturned := 0;
-    if K32EnumProcesses(Pids, DeskBoxPidBufferCapacity * 4, BytesReturned) = 0 then
-    begin
-      Log('DeskBox K32EnumProcesses failed during path-scoped process shutdown.');
-      Result := False;
-      Exit;
-    end;
-
-    Count := Integer(BytesReturned div 4);
-    if Count > DeskBoxPidBufferCapacity then
-      Count := DeskBoxPidBufferCapacity;
-
-    for Index := 0 to Count - 1 do
+    if (K32EnumProcesses(Pids, DeskBoxPidBufferCapacity * 4, BytesReturned) = 0) or
+      (BytesReturned >= DeskBoxPidBufferCapacity * 4) then Exit;
+    for Index := 0 to Integer(BytesReturned div 4) - 1 do
     begin
       Pid := Pids.Ids[Index];
-      if (Pid = 0) or (Pid = SelfPid) then
-        Continue;
-
-      if not TryQueryProcessExecutablePath(Pid, ExecutablePath) then
-        Continue;
-
+      if (Pid = 0) or (Pid = GetCurrentProcessId) then Continue;
+      if not TryQueryProcessExecutablePath(Pid, ExecutablePath) then Continue;
       if (not IsManagedDeskBoxProcessName(ExtractFileName(ExecutablePath))) or
-         (not SameInstallPath(ExtractFileDir(ExecutablePath), InstallPath)) then
-        Continue;
-
-      StoppedAnyInPass := True;
-      ProcessHandle := OpenProcess(
-        DeskBoxProcessTerminateAccess or DeskBoxProcessSynchronizeAccess,
-        0,
-        Pid);
-      if ProcessHandle <> 0 then
+         (not SameInstallPath(ExtractFileDir(ExecutablePath), InstallPath)) then Continue;
+      if not DeskBoxGetSession(Pid, Session) or (Session <> CurrentSession) then Exit;
+      if Pass = 1 then
       begin
-        try
-          if TerminateProcess(ProcessHandle, 0) <> 0 then
-            WaitForSingleObject(ProcessHandle, DeskBoxProcessWaitTimeoutMs);
-        finally
-          CloseHandle(ProcessHandle);
+        if CompareText(ExtractFileName(ExecutablePath), DeskBoxLegacyExeName) <> 0 then Continue;
+        EventHandle := DeskBoxOpenExitEvent(2, False,
+          'DeskBox_GracefulExit_7F3A9B2E_' + IntToStr(Integer(Pid)));
+        if EventHandle <> 0 then
+        begin
+          try
+            DeskBoxSignalExit(EventHandle);
+          finally
+            CloseHandle(EventHandle);
+          end;
         end;
       end
       else
       begin
-        ProcessHandle := OpenProcess(DeskBoxProcessTerminateAccess, 0, Pid);
+        ProcessHandle := OpenProcess(DeskBoxProcessSynchronizeAccess, 0, Pid);
         if ProcessHandle <> 0 then
         begin
           try
-            TerminateProcess(ProcessHandle, 0);
+            if WaitForSingleObject(ProcessHandle, 15000) <> 0 then Exit;
           finally
             CloseHandle(ProcessHandle);
           end;
-
-          for PollAttempt := 1 to 50 do
-          begin
-            if not IsProcessStillActive(Pid) then
-              Break;
-            Sleep(100);
-          end;
-        end;
+        end
+        else if IsProcessStillActive(Pid) then Exit;
       end;
-
-      if IsProcessStillActive(Pid) then
-      begin
-        HadFailure := True;
-        Log('DeskBox process did not exit within timeout: PID=' + IntToStr(Integer(Pid)) + ' Path=' + ExecutablePath);
-      end
-      else
-        Log('DeskBox stopped process: PID=' + IntToStr(Integer(Pid)) + ' Path=' + ExecutablePath);
     end;
-
-    if (not StoppedAnyInPass) or HadFailure then
-      Break;
   end;
-
-  Result := not HadFailure;
+  Result := True;
 end;

@@ -399,6 +399,14 @@ internal static unsafe partial class DesktopToastHudInterop
             hitHwnd = WindowFromPoint(pt);
         }
 
+        return ClassifyHitMoveTargetTrust(hitHwnd);
+    }
+
+    // The drop source has already matched the OLE recipient to an exact hit.
+    // Reuse that HWND. A later cursor position may point to another process.
+    internal static Services.DragDrop.OutboundMoveTargetTrust ClassifyHitMoveTargetTrust(
+        IntPtr hitHwnd, uint? requiredRecipient = null)
+    {
         if (hitHwnd == IntPtr.Zero)
         {
             return Services.DragDrop.OutboundMoveTargetTrust.Untrusted;
@@ -410,9 +418,12 @@ internal static unsafe partial class DesktopToastHudInterop
             rootHwnd = hitHwnd;
         }
 
+        _ = GetWindowThreadProcessId(rootHwnd, out uint rootPid);
+        if (requiredRecipient is uint pid &&
+            (pid == 0 || rootPid != pid || GetWindowThreadProcessId(hitHwnd, out uint hitPid) == 0 || hitPid != pid))
+            return Services.DragDrop.OutboundMoveTargetTrust.Untrusted;
         bool isCurrentProcess = Win32Helper.IsWindowInCurrentProcess(hitHwnd) ||
             Win32Helper.IsWindowInCurrentProcess(rootHwnd);
-        _ = GetWindowThreadProcessId(rootHwnd, out uint rootPid);
         bool isSettingsHost = rootPid != 0 &&
             (App.Current as App)?.BelongsToSettingsHostProcess(rootPid) == true;
 

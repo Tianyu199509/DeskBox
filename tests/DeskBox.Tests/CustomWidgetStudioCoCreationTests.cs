@@ -1063,21 +1063,12 @@ public sealed class CustomWidgetStudioCoCreationTests
     }
 
     [Fact]
-    public void StudioSessionAndPreferences_PersistTargetNodeLabel_And_PickElementTeachingTipFlag()
+    public void StudioSession_PersistsTargetNodeLabel()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"deskbox-ux-persist-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
-            string prefsPath = Path.Combine(tempDir, "studio-prefs.json");
-            var prefs1 = new CustomWidgetStudioPreferencesStore(prefsPath);
-            Assert.False(prefs1.HasSeenPickElementTip);
-            prefs1.MarkPickElementTipSeen();
-            Assert.True(prefs1.HasSeenPickElementTip);
-
-            var prefs2 = new CustomWidgetStudioPreferencesStore(prefsPath);
-            Assert.True(prefs2.HasSeenPickElementTip);
-
             var sessionStore = new CustomWidgetStudioSessionStore(tempDir);
             const string manifestJson = """
                 {
@@ -1224,21 +1215,25 @@ public sealed class CustomWidgetStudioCoCreationTests
         CustomWidgetManifest manifest = CustomWidgetManifestParser.Parse(aiBoard.ManifestJson).Manifest!
             .WithLocales(aiBoard.Locales);
 
+        var dictionary = manifest.ResolveI18nDictionary("zh-CN");
+        var compiled = CustomWidgetScriptValidator.ValidateWorkspaceBundle(aiBoard.ManifestJson, aiBoard.LogicJs, aiBoard.Locales);
+        var initial = CustomWidgetScriptEngine.Execute(compiled.CompiledScript!, "onInit", new()
+        {
+            State = manifest.State, I18n = dictionary, CultureName = "zh-CN"
+        });
+        Assert.True(initial.IsSuccess, initial.ErrorMessage);
         var ctx = new CustomWidgetEvaluationContext
         {
-            State = manifest.State,
-            I18n = manifest.ResolveI18nDictionary("zh-CN"),
-            CultureName = "zh-CN"
+            State = manifest.State, I18n = dictionary, CultureName = "zh-CN", Computed = initial.Computed
         };
 
-        CustomWidgetNodeSpec listNode = manifest.View.Children[2];
-        Assert.Equal("#hudeventlist", listNode.NodePath);
-        string listSummary = CustomWidget.ControlsInspectorSummaryBridge(listNode, ctx);
-        Assert.Equal("尚无推送记录", listSummary);
-
-        CustomWidgetNodeSpec badgeNode = manifest.View.Children[0].Children[2].Children[2];
-        Assert.Equal("#hudstatuspill", badgeNode.NodePath);
-        Assert.Equal("就绪待命", CustomWidget.ControlsInspectorSummaryBridge(badgeNode, ctx));
+        var nodes = manifest.View.EnumerateAllNodes();
+        CustomWidgetNodeSpec listNode = Assert.Single(nodes, n => n.NodePath == "#hudeventlist");
+        Assert.Equal("List", listNode.Type);
+        Assert.Equal("尚无推送记录", CustomWidget.ControlsInspectorSummaryBridge(listNode, ctx));
+        CustomWidgetNodeSpec badgeNode = Assert.Single(nodes, n => n.NodePath == "#hudstatuspill");
+        Assert.Equal("Badge", badgeNode.Type);
+        Assert.Equal("待接入", CustomWidget.ControlsInspectorSummaryBridge(badgeNode, ctx));
 
         string? repoRoot = null;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

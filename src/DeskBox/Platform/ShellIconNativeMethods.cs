@@ -10,6 +10,30 @@ namespace DeskBox.Platform;
 /// </summary>
 internal static partial class ShellIconNativeMethods
 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private unsafe struct SHSTOCKICONINFO
+    {
+        public uint cbSize;
+        public IntPtr hIcon;
+        public int iSysImageIndex;
+        public int iIcon;
+        public fixed char szPath[260];
+    }
+
+    [LibraryImport("shell32.dll", EntryPoint = "SHGetStockIconInfo")]
+    private static partial int SHGetStockIconInfo(
+        uint siid,
+        uint uFlags,
+        ref SHSTOCKICONINFO psii);
+
+    // SHGSI_ICONLOCATION returns the system module and index, not an owned HICON.
+    internal static unsafe (string Module, int Index)? StockIconLocation(uint id)
+    {
+        var info = new SHSTOCKICONINFO { cbSize = (uint)sizeof(SHSTOCKICONINFO) };
+        if (SHGetStockIconInfo(id, 0, ref info) < 0 || info.szPath[0] == 0) return null;
+        return (new string(info.szPath), info.iIcon);
+    }
+
     internal static unsafe uint ShFileInfoSize => (uint)sizeof(SHFILEINFO);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -229,28 +253,4 @@ internal static partial class ShellIconNativeMethods
     }
 
     internal const uint ILD_TRANSPARENT = 0x00000001;
-
-    internal static bool ProbeIconBitmapEntryPoints()
-    {
-        IntPtr user32 = NativeLibrary.Load("user32.dll");
-        IntPtr gdi32 = NativeLibrary.Load("gdi32.dll");
-        try
-        {
-            return NativeLibrary.TryGetExport(user32, "GetIconInfo", out _) &&
-                   NativeLibrary.TryGetExport(user32, "DrawIconEx", out _) &&
-                   NativeLibrary.TryGetExport(user32, "DestroyIcon", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "GetObjectW", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "GetDIBits", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "CreateCompatibleDC", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "DeleteDC", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "SelectObject", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "DeleteObject", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "CreateDIBSection", out _);
-        }
-        finally
-        {
-            NativeLibrary.Free(gdi32);
-            NativeLibrary.Free(user32);
-        }
-    }
 }

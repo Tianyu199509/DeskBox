@@ -401,7 +401,7 @@ public sealed class DesktopOrganizationTests : IDisposable
     }
 
     [Fact]
-    public void PlacementPlanner_RejectsOverlappingBatchWhenDesktopIsFull()
+    public void PlacementPlanner_AllowsLayeringWhenDesktopIsFull()
     {
         var plan = new DesktopOrganizationPlan
         {
@@ -422,8 +422,8 @@ public sealed class DesktopOrganizationTests : IDisposable
             300,
             400);
 
-        Assert.False(succeeded);
-        Assert.Null(plan.Targets[0].PlannedBounds);
+        Assert.True(succeeded);
+        Assert.Equal(new DesktopOrganizationRect(684,16,300,400), plan.Targets[0].PlannedBounds);
     }
 
     [Fact]

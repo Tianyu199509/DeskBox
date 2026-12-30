@@ -900,6 +900,14 @@ public sealed class SettingsIpcFacadeTests : IDisposable
         public void ShowDesktopOrganizationWindow(nint ownerWindowHandle = 0) =>
             DesktopOrgOwnerHwnd = ownerWindowHandle;
 
+        public List<bool> WidgetCreationRequests { get; } = [];
+        public bool AllowWidgetCreation { get; set; } = true;
+        public Task<bool> RequestWidgetCreationAsync(bool mapFolder)
+        {
+            WidgetCreationRequests.Add(mapFolder);
+            return Task.FromResult(AllowWidgetCreation);
+        }
+
         public void OpenReleaseNotesWindow(
             AppUpdateManifest? manifest,
             string version,
@@ -1244,6 +1252,31 @@ public sealed class SettingsIpcFacadeTests : IDisposable
 
             DesktopOrganizationUndoResult abandon = await remote.AbandonDesktopOrganizationUndoAsync("h1");
             Assert.Equal(DesktopOrganizationUndoOutcome.Completed, abandon.Outcome);
+        }
+        finally
+        {
+            await loop.Client.DisposeAsync();
+            await loop.Server.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task WidgetCreation_RequestsOnlyKnownActionsAndDoesNotRetryARejection()
+    {
+        var loop = await StartLoopbackAsync(PipeName(), new SettingsService(_tempRoot));
+        try
+        {
+            var remote = new RemoteSettingsAppActions(loop.Client);
+            Assert.True(await remote.RequestWidgetCreationAsync(mapFolder: false));
+            Assert.True(await remote.RequestWidgetCreationAsync(mapFolder: true));
+            foreach (string? bad in new[] { null, "", "folder:untrusted", "feature", "1" })
+            {
+                var response = await loop.Client.RequestAsync(SettingsIpcMethods.AppRequestWidgetCreation, bad);
+                Assert.False(response.Ok);
+            }
+            loop.AppActions.AllowWidgetCreation = false;
+            Assert.False(await remote.RequestWidgetCreationAsync(mapFolder: false));
+            Assert.Equal(new[] { false, true, false }, loop.AppActions.WidgetCreationRequests);
         }
         finally
         {

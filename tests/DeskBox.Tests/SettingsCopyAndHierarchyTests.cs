@@ -5,7 +5,7 @@ namespace DeskBox.Tests;
 public sealed class SettingsCopyAndHierarchyTests
 {
     [Fact]
-    public void CapsuleModeIsTopLevelAndWidgetGroupsRemainUnderAppearance()
+    public void CapsuleModeAndWidgetGroupsAreUnderInteraction()
     {
         string root = FindRepositoryRoot();
         string windowXaml = File.ReadAllText(Path.Combine(
@@ -20,10 +20,6 @@ public sealed class SettingsCopyAndHierarchyTests
         string capsuleXaml = File.ReadAllText(Path.Combine(
             root,
             "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml"));
-        System.Xml.Linq.XDocument capsuleIcon = System.Xml.Linq.XDocument.Load(
-            Path.Combine(
-                root,
-                "src/DeskBox/Assets/SettingsNavIcons/capsule-mode.svg"));
         string routes = File.ReadAllText(Path.Combine(
             root,
             "src/DeskBox/Views/SettingsWindow.xaml.cs"));
@@ -45,13 +41,7 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.DoesNotContain("Tag=\"CapsuleMode\"", primaryMenu, StringComparison.Ordinal);
         Assert.DoesNotContain("Tag=\"WidgetGroups\"", primaryMenu, StringComparison.Ordinal);
 
-        System.Xml.Linq.XNamespace svg = "http://www.w3.org/2000/svg";
-        Assert.Equal(5, capsuleIcon.Descendants(svg + "path").Count());
-        Assert.Equal(
-            5,
-            capsuleIcon.Descendants().Count(element =>
-                element.Name == svg + "linearGradient" ||
-                element.Name == svg + "radialGradient"));
+        Assert.Contains("Assets/SettingsNavIcons/interaction.svg", primaryMenu, StringComparison.Ordinal);
 
         // Both CapsuleMode and WidgetGroups are consolidated under Interaction;
         // Appearance no longer hosts either of them.
@@ -245,7 +235,7 @@ public sealed class SettingsCopyAndHierarchyTests
             ["Widget.DeleteFolderToRecycleBin"] = "同时移入回收站",
             ["Search.Delete.Action"] = "移入回收站",
             ["Settings.QuickCapture.Format.Title"] = "编辑格式",
-            ["Settings.QuickCapture.Format.Description"] = "影响编辑器语法与显示样式",
+            ["Settings.QuickCapture.Format.Description"] = "Markdown 支持标题、清单和链接。纯文本保留输入的符号。",
             ["Settings.Accent.Source.Title"] = "主题色来源",
             ["Settings.OpenMethod.Title"] = "打开项目的方式",
             ["Settings.ShowDesktopBehavior.Title"] = "显示桌面时",
@@ -280,8 +270,8 @@ public sealed class SettingsCopyAndHierarchyTests
             ["Settings.DataBackup.Description"] = "备份设置和应用数据，不包含文件格子中的原文件。",
             ["Settings.Restore.Description"] = "保留显示语言、开机启动、格子开关和已有内容。",
             ["Settings.Restore.Tooltip"] = "恢复默认设置，不会删除已有内容",
-            ["Settings.Todo.Group.FooterActions.Description"] = "选择底部显示的剩余待办数量和清除已完成按钮",
-            ["Settings.Todo.FooterDisplay.Title"] = "显示内容",
+            ["Settings.Todo.Group.FooterActions.Description"] = "有已完成的待办时，才会显示清除按钮。",
+            ["Settings.Todo.FooterDisplay.Title"] = "列表底部",
             ["Settings.Todo.ShowFooterStats.Title"] = "剩余待办数量",
             ["Settings.Todo.ShowClearCompleted.Title"] = "清除已完成按钮",
             ["Settings.Onboarding.Description"] = "了解如何创建格子、收纳文件和使用快捷键。",
@@ -611,7 +601,7 @@ public sealed class SettingsCopyAndHierarchyTests
     }
 
     [Fact]
-    public void WidgetCreationEntries_AreAvailableFromTrayAndEveryWidgetTitleBar()
+    public void WidgetCreationEntries_AreAvailableFromSettingsTrayAndEveryWidgetTitleBar()
     {
         string root = FindRepositoryRoot();
         string traySource = File.ReadAllText(Path.Combine(
@@ -638,9 +628,17 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.Contains("ContentWidgetShell.ShowAddButton =", widgetCommands, StringComparison.Ordinal);
         Assert.Contains("actions.Contains(SettingsService.WidgetHoverActionAdd)", widgetCommands, StringComparison.Ordinal);
         Assert.Contains("ShowWidgetCreateFlyout();", widgetCommands, StringComparison.Ordinal);
-        Assert.Contains("Common.NewWidget", widgetCommands, StringComparison.Ordinal);
-        Assert.Contains("Common.NewFolderMapping", widgetCommands, StringComparison.Ordinal);
-        Assert.Contains("Common.AddFeatureWidget", widgetCommands, StringComparison.Ordinal);
+        string menu = File.ReadAllText(Path.Combine(root, "src/DeskBox/Controls/WidgetCreationMenu.cs"));
+        string settings = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsWindow.WidgetCreation.cs"));
+        Assert.Contains("WidgetCreationMenu.Create(", widgetCommands, StringComparison.Ordinal);
+        Assert.Contains("WidgetCreationMenu.Create(", settings, StringComparison.Ordinal);
+        Assert.Contains("Common.NewWidget", menu, StringComparison.Ordinal);
+        Assert.Contains("Common.NewFolderMapping", menu, StringComparison.Ordinal);
+        Assert.Contains("Common.AddFeatureWidget", menu, StringComparison.Ordinal);
+        Assert.Contains("menu.Closed +=", menu, StringComparison.Ordinal);
+        Assert.Contains("_appActions.RequestWidgetCreationAsync(", settings, StringComparison.Ordinal);
+        Assert.Contains("NavigateToSettingsSection(\"FeatureWidgets\")", settings, StringComparison.Ordinal);
+        Assert.DoesNotContain("App.Current.WidgetManager", settings, StringComparison.Ordinal);
         Assert.Contains("CreateFolderWidgetFromPickerAsync", widgetCommands, StringComparison.Ordinal);
         Assert.Contains("ShowSettings(\"FeatureWidgets\")", widgetCommands, StringComparison.Ordinal);
         Assert.DoesNotContain("Common.CreateAiWidget", traySource, StringComparison.Ordinal);
@@ -721,34 +719,45 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.Contains("IsOn=\"{Binding Enabled, Mode=TwoWay}\"", todo, StringComparison.Ordinal);
         Assert.Equal(0, CountOccurrences(quickCapture, "Loaded=\"FeatureSettingsExpander_Loaded\""));
         Assert.Equal(0, CountOccurrences(todo, "Loaded=\"FeatureSettingsExpander_Loaded\""));
+        Assert.DoesNotContain("FeatureSettingsEnabledToggle_Toggled", quickCapture, StringComparison.Ordinal);
+        Assert.DoesNotContain("FeatureSettingsEnabledToggle_Toggled", todo, StringComparison.Ordinal);
 
         AssertInOrder(
             quickCapture,
+            "Settings.ContentEditor.Group.Title",
+            "Settings.QuickCapture.Format.Title",
+            "Settings.ContentEditor.EnterBehavior.Title",
             "Settings.QuickCapture.Group.Layout",
             "Settings.QuickCapture.DefaultView.Title",
             "Settings.QuickCapture.Tabs.Title",
+            "Settings.QuickCapture.Group.Display",
             "Settings.QuickCapture.WideLayout.Title",
             "Settings.QuickCapture.WideOpen.Title",
-            "Settings.QuickCapture.Group.Display",
-            "Settings.ContentEditor.Group.Title",
+            "Settings.Content.Manage",
             "Settings.QuickCapture.Group.Data.Title",
             "Settings.AttachmentStorageMode.Title",
-            "Settings.QuickCapture.MirrorFolder.Title");
+            "Settings.QuickCapture.MirrorFolder.Title",
+            "Settings.QuickCapture.RemoteImages.Title",
+            "Settings.QuickCapture.ClearTitle",
+            "Settings.QuickCapture.ResetWidget.Title");
         AssertInOrder(
             todo,
+            "Settings.Todo.Group.Reminders",
+            "Settings.ContentEditor.EnterBehavior.Title",
+            "Settings.Todo.Recognition",
+            "Settings.Todo.ReminderEnabled.Title",
             "Settings.QuickCapture.Group.Layout",
             "Settings.Todo.DefaultFilter.Title",
             "Settings.Todo.Tabs.Title",
+            "Settings.Todo.Group.Display",
+            "Settings.Todo.NewTaskPosition.Title",
+            "Settings.Todo.FooterDisplay.Title",
             "Settings.QuickCapture.WideLayout.Title",
             "Settings.Todo.AutoSelectFirst.Title",
-            "Settings.Todo.Group.Display",
-            "Settings.Todo.FooterDisplay.Title",
-            "Settings.ContentEditor.Group.Title",
-            "Settings.Todo.NewTaskPosition.Title",
-            "Settings.Todo.Group.Reminders",
-            "Settings.Todo.ReminderEnabled.Title",
+            "Settings.Content.Manage",
             "Settings.Todo.Group.Data",
-            "Settings.AttachmentStorageMode.Title");
+            "Settings.AttachmentStorageMode.Title",
+            "Settings.Todo.ResetWidget.Title");
 
         Assert.DoesNotContain("Click=\"QuickCaptureTabsDropDown_Click\"", quickCapture, StringComparison.Ordinal);
         Assert.Contains("IsChecked=\"{x:Bind ShowRecordsTab, Mode=TwoWay}\"", quickCapture, StringComparison.Ordinal);
@@ -789,10 +798,15 @@ public sealed class SettingsCopyAndHierarchyTests
             "MaxLines=\"{Binding ElementName=ItemsList, Path=DataContext.ItemPreviewLineCount}\"",
             sharedSurface,
             StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "TextSize}\" MaxLines=\"3\"",
-            sharedSurface,
-            StringComparison.Ordinal);
+        // The empty-state hint is deliberately bounded. Check the actual data
+        // template, including attributes written on different lines.
+        var document = System.Xml.Linq.XDocument.Parse(sharedSurface);
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var list = document.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "ItemsList");
+        var preview = list.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "ItemTitleTextBlock");
+        Assert.Equal("{Binding ElementName=ItemsList, Path=DataContext.ItemPreviewLineCount}",
+            (string?)preview.Attribute("MaxLines"));
+        Assert.DoesNotContain(list.Descendants(), e => (string?)e.Attribute("MaxLines") == "3");
     }
 
     [Fact]

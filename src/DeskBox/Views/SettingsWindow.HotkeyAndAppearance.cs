@@ -630,17 +630,13 @@ public sealed partial class SettingsWindow
             bool hasOffline = layout.WidgetNewPlacementTarget == SettingsService.WidgetNewPlacementSpecificDisplay &&
                 Offline(layout.WidgetDefaultBoundScreenId) || ScreenPresence.ManagedHosts(_settingsService.Settings)
                 .Any(w => w.ScreenBindingMode == WidgetScreenBindingMode.Pinned && Offline(w.BoundScreenId));
-            bool single = screens.Count == 1 && !hasOffline && layout.AdaptiveDisplayLayout;
-            card.IsClickEnabled = !single;
-            card.IsActionIconVisible = !single;
-            card.Description = single ? _localizationService.T("Settings.Displays.Adaptive.Description") :
+            // The per-widget locator is needed even with one connected display.
+            card.IsClickEnabled = card.IsActionIconVisible = true;
+            card.Description = screens.Count == 1 && !hasOffline && layout.AdaptiveDisplayLayout
+                ? _localizationService.T("DisplayScope.Locate") :
                 !layout.AdaptiveDisplayLayout ? _localizationService.T("DisplayScope.Legacy") :
                 Views.SettingsSections.DisplaySettingsSection.BuildEntrySummary(_localizationService,screens.Count,primary?.DisplayName);
-            card.Content = single ? new HyperlinkButton
-            {
-                Content = _localizationService.T("Settings.Displays.OpenSystem"),
-                NavigateUri = new Uri("ms-settings:display")
-            } : null;
+            card.Content = null;
             if (!_widgetActions.IsHostAvailable) return;
             var state = await _widgetActions.DisplayRuleAsync(new(DisplayRuleAction.Query));
             if (_isClosed || version != _displaySummaryGeneration) return;

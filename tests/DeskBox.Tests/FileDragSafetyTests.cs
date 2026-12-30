@@ -103,19 +103,23 @@ public sealed class FileDragSafetyTests
     public async Task LocalSelectionBypassesEightHungNetworkSelectionsButMixedSelectionDoesNot()
     {
         using var release = new ManualResetEventSlim();
-        using var started = new CountdownEvent(8);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int workers = 0, onSharedPool = 0;
         var probe = new OutboundSourceAvailabilityProbe(path =>
         {
-            started.Signal();
+            if (Thread.CurrentThread.IsThreadPoolThread) Interlocked.Increment(ref onSharedPool);
+            if (Interlocked.Increment(ref workers) == 8) started.TrySetResult();
             release.Wait(TimeSpan.FromSeconds(10));
             return false;
         }, path => path == "local");
         var blocked = Enumerable.Range(0, 8).Select(i => probe.CheckAsync([$@"\\server\share\file{i}"])).ToArray();
         try
         {
-            Assert.True(started.Wait(TimeSpan.FromSeconds(8)));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal(0, Volatile.Read(ref onSharedPool));
             Assert.True(await probe.CheckAsync(["local"]));
             Assert.False(await probe.CheckAsync(["local", @"\\server\share\missing"]));
+            Assert.Equal(8, Volatile.Read(ref workers));
         }
         finally { release.Set(); await Task.WhenAll(blocked); }
     }

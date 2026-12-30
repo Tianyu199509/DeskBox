@@ -19,7 +19,9 @@ public sealed class StartupRegistrationContractTests
         "Settings.AutoStart.Mode.Standard",
         "Settings.AutoStart.Mode.ScheduledTask",
         "Settings.AutoStart.Fallback",
-        "Settings.AutoStart.ChangeFailed"
+        "Settings.AutoStart.ChangeFailed",
+        "Settings.AutoStart.TaskRegisterDenied",
+        "Settings.AutoStart.TaskRemoveDenied"
     ];
 
     [Fact]

@@ -69,7 +69,16 @@ internal static class ShellUiForegroundMonitor
                             return;
                         }
 
-                        Win32Helper.SetWindowTopMost(dialogHwnd);
+                        // Discovery runs on a worker. A new foreground or a
+                        // completed operation invalidates this request before
+                        // the dispatcher gets to it.
+                        IntPtr current = Win32Helper.GetForegroundWindow();
+                        if (!CanAssist(cancellationToken.IsCancellationRequested,
+                            Win32Helper.IsWindowInCurrentProcess(ownerHwnd) &&
+                            Win32Helper.IsWindowVisible(ownerHwnd) &&
+                            Services.WidgetLayerService.IsWindowOrOwnedByWidget(dialogHwnd, ownerHwnd),
+                            current, ownerHwnd, dialogHwnd)) return;
+                        Win32Helper.BringWindowToFront(dialogHwnd);
                         bool foreground = Win32Helper.SetForegroundWindow(dialogHwnd);
                         App.Log(
                             $"[ShellActivation] Promoted owned native dialog " +
@@ -94,6 +103,10 @@ internal static class ShellUiForegroundMonitor
                 $"owner=0x{ownerHwnd.ToInt64():X}: {ex.Message}");
         }
     }
+
+    internal static bool CanAssist(bool canceled, bool stillOwned,
+        IntPtr foreground, IntPtr owner, IntPtr dialog) =>
+        !canceled && stillOwned && foreground != IntPtr.Zero && foreground == owner && owner != dialog;
 
     private sealed class MonitorScope(
         CancellationTokenSource cancellation,

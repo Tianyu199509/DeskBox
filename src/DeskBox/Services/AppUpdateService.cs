@@ -24,7 +24,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
     private readonly string _manifestUrl;
     private readonly string _githubLatestReleaseApiUrl;
     private readonly string _updateRootPath;
-    private readonly string _blockedVersionsPath;
+    private string UpdateRoot => UpdatePathPolicy.ResolveRoot(_updateRootPath);
+    private string BlockedVersionsPath => UpdatePathPolicy.Child(UpdateRoot, BlockedVersionsFileName);
     private readonly Func<string, AuthenticodeVerificationResult> _installerSignatureVerifier;
     private readonly object _blockedVersionsGate = new();
     private HashSet<string>? _cachedBlockedVersions;
@@ -116,7 +117,6 @@ public sealed partial class AppUpdateService : IAppUpdateService
         _updateRootPath = string.IsNullOrWhiteSpace(updateRootPath)
             ? DeskBoxDataPathService.Current.UpdatesDirectory
             : updateRootPath;
-        _blockedVersionsPath = Path.Combine(_updateRootPath, BlockedVersionsFileName);
         _installerSignatureVerifier = installerSignatureVerifier ?? AuthenticodeTrustVerifier.VerifyFile;
     }
 
@@ -166,8 +166,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
 
         try
         {
-            string expectedDirectory = Path.Combine(
-                _updateRootPath,
+            string expectedDirectory = UpdatePathPolicy.Child(
+                UpdateRoot,
                 SanitizePathSegment(retiredVersion));
             if (!string.Equals(
                     Path.GetDirectoryName(retiredPath),
@@ -178,6 +178,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 return;
             }
 
+            using var pin = new UpdatePathPolicy.DirectoryLease(Path.GetDirectoryName(expectedDirectory)!);
+            ManagedPath.RejectLink(expectedDirectory);
             Directory.Delete(expectedDirectory, recursive: true);
             App.Log($"[Update] Deleted retired installer directory '{expectedDirectory}'");
         }
@@ -193,7 +195,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
     // never fires for it. Sweep the updates root at startup: keep only the
     // running version's directory (still a retry source until the first
     // check retires it), the updater helper, the offline release-notes
-    // cache, and the current version's installer log.
+    // cache, and the current version's installer logs.
     public void PruneStaleInstallerDirectories() =>
         PruneStaleInstallerDirectories(GetCurrentAppVersion());
 
@@ -201,18 +203,20 @@ public sealed partial class AppUpdateService : IAppUpdateService
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(_updateRootPath) ||
-                !Directory.Exists(_updateRootPath))
+            string root = UpdateRoot;
+            if (!Directory.Exists(root))
             {
                 return;
             }
 
+            using var pin = new UpdatePathPolicy.DirectoryLease(root);
             string currentSegment = SanitizePathSegment(currentVersion);
-            foreach (string directory in Directory.EnumerateDirectories(_updateRootPath))
+            foreach (string directory in Directory.EnumerateDirectories(root))
             {
                 string name = Path.GetFileName(directory);
-                if (string.Equals(name, "helper", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, "release-notes", StringComparison.OrdinalIgnoreCase) ||
+                // Never reclaim an unrecognized directory (for example a
+                // directory named like an old log). Only installer versions.
+                if (!TryParseVersion(name, out _) ||
                     (IsRemoteVersionNewer(currentVersion, name) && !IsKnownBlockedVersion(name)))
                 {
                     continue;
@@ -220,6 +224,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
 
                 try
                 {
+                    ManagedPath.RejectLink(directory);
                     Directory.Delete(directory, recursive: true);
                     App.Log($"[Update] Pruned stale installer directory '{name}'");
                 }
@@ -229,24 +234,22 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 }
             }
 
-            string currentLogName = $"installer-{currentSegment}.log";
             foreach (string logFile in Directory.EnumerateFiles(
-                         _updateRootPath,
+                         root,
                          "installer-*.log"))
             {
                 string fileName = Path.GetFileName(logFile);
-                if (string.Equals(
-                        fileName,
-                        currentLogName,
-                        StringComparison.OrdinalIgnoreCase) ||
-                    (TryExtractInstallerLogVersion(fileName, out string logVersion) &&
-                     IsRemoteVersionNewer(currentVersion, logVersion)))
+                if (!TryExtractInstallerLogVersion(fileName, out string logVersion) ||
+                    !TryParseVersion(logVersion, out _) ||
+                    string.Equals(currentSegment, logVersion, StringComparison.OrdinalIgnoreCase) ||
+                    IsRemoteVersionNewer(currentVersion, logVersion))
                 {
                     continue;
                 }
 
                 try
                 {
+                    ManagedPath.RejectLink(logFile);
                     File.Delete(logFile);
                     App.Log($"[Update] Pruned stale installer log '{fileName}'");
                 }
@@ -271,6 +274,9 @@ public sealed partial class AppUpdateService : IAppUpdateService
             fileName.Length > Prefix.Length + Suffix.Length)
         {
             version = fileName[Prefix.Length..^Suffix.Length];
+            int suffix = version.LastIndexOf('-');
+            if (suffix > 0 && Guid.TryParseExact(version.AsSpan(suffix + 1), "N", out _))
+                version = version[..suffix];
             return true;
         }
 
@@ -473,6 +479,11 @@ public sealed partial class AppUpdateService : IAppUpdateService
                     result.FilePath, manifest.Version, NormalizeSha256(manifest.Sha256)));
             }
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            App.Log($"[Update] Download path rejected: {ex.Message}");
+            result = DownloadStorageFailure(ex);
+        }
         finally
         {
             Volatile.Write(ref _transferState, Idle);
@@ -481,6 +492,16 @@ public sealed partial class AppUpdateService : IAppUpdateService
         DownloadCompleted?.Invoke(result);
         return result;
     }
+
+    internal static AppUpdateDownloadResult DownloadStorageFailure(Exception error) =>
+        AppUpdateDownloadResult.Failed(UpdatePathPolicy.StorageFailure(error) switch
+        {
+            "unsafe-path" => AppUpdateDownloadFailureKind.UnsafePath,
+            "access-denied" => AppUpdateDownloadFailureKind.AccessDenied,
+            "disk-full" => AppUpdateDownloadFailureKind.DiskFull,
+            "files-in-use" => AppUpdateDownloadFailureKind.FilesInUse,
+            _ => AppUpdateDownloadFailureKind.FileSystem
+        }, error.Message);
 
     private async Task<AppUpdateDownloadResult> DownloadUpdateCoreAsync(
         AppUpdateManifest manifest,
@@ -514,15 +535,16 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 "The installer architecture does not match this DeskBox process.");
         }
 
-        string targetDirectory = Path.Combine(_updateRootPath, SanitizePathSegment(manifest.Version));
+        string targetDirectory = UpdatePathPolicy.Child(UpdateRoot, SanitizePathSegment(manifest.Version));
         string fileName = GetInstallerFileName(downloadUri, manifest.Version);
-        string targetPath = Path.Combine(targetDirectory, fileName);
-        string tempPath = targetPath + ".tmp";
+        Directory.CreateDirectory(targetDirectory);
+        using var pin = new UpdatePathPolicy.DirectoryLease(targetDirectory);
+        string targetPath = UpdatePathPolicy.Child(targetDirectory, fileName);
+        string tempPath = UpdatePathPolicy.Child(targetDirectory, fileName + ".tmp");
         string expectedSha256 = NormalizeSha256(manifest.Sha256);
 
         try
         {
-            Directory.CreateDirectory(targetDirectory);
             if (await TryReuseVerifiedInstallerAsync(targetPath, expectedSha256, progress, cancellationToken).ConfigureAwait(false))
             {
                 return AppUpdateDownloadResult.Completed(targetPath);
@@ -542,6 +564,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            ManagedPath.RejectLink(tempPath);
             AuthenticodeVerificationResult sigResult = _installerSignatureVerifier(tempPath);
             if (!sigResult.IsTrustedOfficialRelease)
             {
@@ -556,6 +579,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
                     sigResult.FailureReason);
             }
 
+            ManagedPath.RejectLink(tempPath);
+            ManagedPath.RejectLink(targetPath);
             File.Move(tempPath, targetPath, overwrite: true);
             long verifiedSize = new FileInfo(targetPath).Length;
             progress?.Report(new AppUpdateDownloadProgress(verifiedSize, verifiedSize));
@@ -571,10 +596,11 @@ public sealed partial class AppUpdateService : IAppUpdateService
             TryDelete(tempPath);
             return AppUpdateDownloadResult.Failed(AppUpdateDownloadFailureKind.Network, ex.Message);
         }
+        catch (ManagedPathException) { throw; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             TryDelete(tempPath);
-            return AppUpdateDownloadResult.Failed(AppUpdateDownloadFailureKind.FileSystem, ex.Message);
+            return DownloadStorageFailure(ex);
         }
     }
 
@@ -656,6 +682,11 @@ public sealed partial class AppUpdateService : IAppUpdateService
             started = result.Success;
             return result;
         }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            App.Log($"[Update] Installer storage unavailable: {ex.Message}");
+            return AppUpdateInstallResult.Rejected(UpdatePathPolicy.StorageFailure(ex));
+        }
         finally
         {
             if (!started) Volatile.Write(ref _transferState, Idle);
@@ -664,32 +695,12 @@ public sealed partial class AppUpdateService : IAppUpdateService
 
     private AppUpdateInstallResult StartInstallerHelperCore(string installerPath, bool silent, string? appCultureName)
     {
-        if (string.IsNullOrWhiteSpace(installerPath) || !File.Exists(installerPath))
-        {
-            App.Log("[Update] StartInstallerHelper failed: downloaded installer does not exist.");
+        if (string.IsNullOrWhiteSpace(installerPath))
             return AppUpdateInstallResult.Failed("The downloaded installer no longer exists.");
-        }
-
-        // Batch R12 security audit: this method hands an arbitrary path to
-        // the detached updater, which runs it verbatim — over IPC it was a
-        // launch-any-executable primitive. Only installers inside the
-        // managed update root (where this service downloads them) are
-        // legitimate; everything else is rejected before the updater is
-        // spawned. On fully-elevated desktops the child inherits High
-        // integrity, so the guard is a containment boundary, not cosmetic.
-        string resolvedInstaller = Path.GetFullPath(installerPath);
-        string managedRoot = Path.GetFullPath(_updateRootPath);
-        if (!resolvedInstaller.StartsWith(
-                managedRoot + Path.DirectorySeparatorChar,
-                StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(Path.GetExtension(resolvedInstaller), ".exe", StringComparison.OrdinalIgnoreCase) ||
-            HasReparsePointInHierarchy(resolvedInstaller, managedRoot))
-        {
-            App.Log($"[Update] Rejected installer outside or reparse-redirected within the managed update root: {installerPath}");
-            return AppUpdateInstallResult.Failed(
-                "The installer path is not inside DeskBox's managed update directory.");
-        }
-
+        string resolvedInstaller = UpdatePathPolicy.Installer(_updateRootPath, installerPath);
+        if (!File.Exists(resolvedInstaller))
+            return AppUpdateInstallResult.Failed("The downloaded installer no longer exists.");
+        using var pin = new UpdatePathPolicy.DirectoryLease(Path.GetDirectoryName(resolvedInstaller)!);
         var download = Volatile.Read(ref _download);
         if (download is null || string.IsNullOrWhiteSpace(download.Sha256) ||
             !string.Equals(resolvedInstaller, Path.GetFullPath(download.Path), StringComparison.OrdinalIgnoreCase))
@@ -707,8 +718,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 $"(status=0x{sigResult.WinTrustStatus:X8}, reason={sigResult.FailureReason}).");
             TryDelete(resolvedInstaller);
             ClearLastDownloadedInstaller();
-            return AppUpdateInstallResult.Failed(
-                "The downloaded installer failed publisher signature verification. Please download the update again.");
+            return AppUpdateInstallResult.Rejected("publisher-invalid", "The downloaded installer failed publisher signature verification.");
         }
 
         if (!IsRemoteVersionNewer(GetCurrentAppVersion(), download.Version) ||
@@ -717,7 +727,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
         {
             App.Log($"[Update] Refused stale or blocked installer for {download.Version}.");
             ClearLastDownloadedInstaller();
-            return AppUpdateInstallResult.Failed("The update is no longer available. Check for updates again.");
+            return AppUpdateInstallResult.Rejected("version-invalid", "The update is no longer available. Check for updates again.");
         }
 
         string? appPath = AppExecutablePath.ResolveMainExecutablePath();
@@ -735,13 +745,28 @@ public sealed partial class AppUpdateService : IAppUpdateService
 
         try
         {
-            string helperPath = PrepareDetachedUpdaterHelper(AppContext.BaseDirectory, _updateRootPath);
+            var identity = Distribution.InstallationIdentity.Resolve(AppDistributionService.Current);
+            if (!identity.CanLaunchInstaller(installDirectory) ||
+                identity.Key != AppDistributionService.Current.Installation.Key ||
+                identity.Scope != AppDistributionService.Current.Installation.Scope)
+                return AppUpdateInstallResult.Rejected("external-owner");
+            // Hand Inno the spelling from the verified registration. Its
+            // scope and in-place guards intentionally require an exact match.
+            installDirectory = identity.Directory;
+            appPath = Path.Combine(installDirectory, "DeskBox.exe");
+            string helperPath = PrepareDetachedUpdaterHelper(AppContext.BaseDirectory, UpdateRoot);
             if (!File.Exists(helperPath))
             {
                 App.Log("[Update] StartInstallerHelper failed: DeskBox.Updater.exe was not found in the application directory.");
                 return AppUpdateInstallResult.Failed("DeskBox.Updater.exe was not found in the application directory.");
             }
 
+            using var helperPin = new UpdatePathPolicy.DirectoryLease(Path.GetDirectoryName(helperPath)!);
+            using var helperLock = File.OpenRead(helperPath);
+            UpdatePathPolicy.ConfirmFile(helperPath, helperLock);
+            using var source = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "DeskBox.Updater.exe"));
+            if (!SHA256.HashData(source).AsSpan().SequenceEqual(SHA256.HashData(helperLock)))
+                throw new ManagedPathException("Detached updater differs from the installed helper.");
             var startInfo = new ProcessStartInfo
             {
                 FileName = helperPath,
@@ -764,9 +789,15 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 AddAutomaticInstallArguments(startInfo, download.Version, appCultureName);
             }
 
-            return StartAndMonitorInstaller(startInfo);
+            var result = StartAndMonitorInstaller(startInfo);
+            if (result.FailureCode is "hash-invalid" or "publisher-invalid")
+            {
+                TryDelete(resolvedInstaller);
+                ClearLastDownloadedInstaller();
+            }
+            return result;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             int? nativeError = ex is System.ComponentModel.Win32Exception win32 ? win32.NativeErrorCode : null;
             App.Log(
@@ -778,6 +809,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 return AppUpdateInstallResult.PolicyBlocked(ex.Message);
             }
 
+            if (nativeError is 5 or 19 or 32 or 33 or 39 or 65 or 112 or 740 or 1295)
+                return AppUpdateInstallResult.Rejected(UpdatePathPolicy.StorageFailure(ex));
             return AppUpdateInstallResult.Failed(ex.Message);
         }
     }
@@ -890,12 +923,9 @@ public sealed partial class AppUpdateService : IAppUpdateService
             return sourceHelperPath;
         }
 
-        string helperRoot = Path.Combine(updateRootPath, "helper");
-        if ((Directory.Exists(updateRootPath) && (File.GetAttributes(updateRootPath) & FileAttributes.ReparsePoint) != 0) ||
-            (Directory.Exists(helperRoot) && (File.GetAttributes(helperRoot) & FileAttributes.ReparsePoint) != 0))
-        {
-            throw new IOException("Refusing to stage detached updater helper inside a reparse-point directory.");
-        }
+        string helperRoot = UpdatePathPolicy.Child(UpdatePathPolicy.ResolveRoot(updateRootPath), "helper");
+        Directory.CreateDirectory(helperRoot);
+        using var pin = new UpdatePathPolicy.DirectoryLease(helperRoot);
 
         // Clean up stale helper directories from previous updates.
         try
@@ -906,6 +936,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 {
                     try
                     {
+                        ManagedPath.RejectLink(oldDir);
                         Directory.Delete(oldDir, recursive: true);
                     }
                     catch (Exception ex)
@@ -924,49 +955,16 @@ public sealed partial class AppUpdateService : IAppUpdateService
             helperRoot,
             FormattableString.Invariant($"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Environment.ProcessId}-{Guid.NewGuid():N}"));
         Directory.CreateDirectory(helperDirectory);
+        using var destination = new UpdatePathPolicy.DirectoryLease(helperDirectory);
 
         foreach (var sourcePath in Directory.EnumerateFiles(appDirectory, "DeskBox.Updater.*", SearchOption.TopDirectoryOnly))
         {
             string targetPath = Path.Combine(helperDirectory, Path.GetFileName(sourcePath));
-            File.Copy(sourcePath, targetPath, overwrite: true);
+            ManagedPath.RejectLink(sourcePath);
+            File.Copy(sourcePath, targetPath, overwrite: false);
         }
 
         return Path.Combine(helperDirectory, "DeskBox.Updater.exe");
-    }
-
-    private static bool HasReparsePointInHierarchy(string fullTargetPath, string fullStopRootPath)
-    {
-        try
-        {
-            if (File.Exists(fullTargetPath) &&
-                (File.GetAttributes(fullTargetPath) & FileAttributes.ReparsePoint) != 0)
-            {
-                return true;
-            }
-
-            string? current = Path.GetDirectoryName(fullTargetPath);
-            while (!string.IsNullOrWhiteSpace(current))
-            {
-                if (Directory.Exists(current) &&
-                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                {
-                    return true;
-                }
-
-                if (string.Equals(current, fullStopRootPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = Path.GetDirectoryName(current);
-            }
-
-            return false;
-        }
-        catch
-        {
-            return true;
-        }
     }
 
     public static string GetCurrentAppVersion()
@@ -1380,13 +1378,13 @@ public sealed partial class AppUpdateService : IAppUpdateService
             {
                 if (next.Count == 0)
                 {
-                    DeskBox.Platform.CustomWidgetStorageFileOps.DeleteFileIfExists(_blockedVersionsPath);
+                    DeskBox.Platform.CustomWidgetStorageFileOps.DeleteFileIfExists(BlockedVersionsPath);
                 }
                 else
                 {
-                    Directory.CreateDirectory(_updateRootPath);
+                    Directory.CreateDirectory(UpdateRoot);
                     DeskBox.Platform.CustomWidgetStorageFileOps.ReplaceTextFileAtomically(
-                        _blockedVersionsPath,
+                        BlockedVersionsPath,
                         string.Join(Environment.NewLine, next.OrderBy(v => v, StringComparer.OrdinalIgnoreCase)));
                 }
             }
@@ -1420,9 +1418,9 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 try
                 {
-                    if (File.Exists(_blockedVersionsPath))
+                    if (File.Exists(BlockedVersionsPath))
                     {
-                        foreach (string line in File.ReadAllLines(_blockedVersionsPath))
+                        foreach (string line in File.ReadAllLines(BlockedVersionsPath))
                         {
                             if (!string.IsNullOrWhiteSpace(line))
                             {

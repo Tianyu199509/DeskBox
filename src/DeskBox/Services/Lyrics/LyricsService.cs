@@ -1,4 +1,11 @@
+using DeskBox.Platform;
+
 namespace DeskBox.Services.Lyrics;
+
+internal readonly record struct LyricsResult(LrcDocument Document, bool NetworkError = false)
+{
+    internal static LyricsResult Missing => new(LrcDocument.Empty);
+}
 
 /// <summary>
 /// Orchestrates local <c>.lrc</c> files, two-tier cache, and public LRCLIB lookup without background polling.
@@ -37,39 +44,52 @@ public sealed class LyricsService
         LocalFileLyricsProvider.ClearDirectoryIndexCache();
     }
 
-    public async Task<LrcDocument> ResolveLyricsAsync(
-        LyricsQuery query,
-        string? localLyricsFolder,
-        CancellationToken cancellationToken = default)
+    public async Task<LrcDocument> ResolveLyricsAsync(LyricsQuery query, string? localLyricsFolder,
+        CancellationToken cancellationToken = default) =>
+        (await LookupAsync(query, localLyricsFolder, false, cancellationToken).ConfigureAwait(false)).Document;
+
+    internal async Task<LyricsResult> LookupAsync(LyricsQuery query, string? localLyricsFolder, bool rematch,
+        CancellationToken cancellationToken)
     {
-        if (!query.IsValid)
+        if (!query.IsValid) return LyricsResult.Missing;
+        string cacheKey = LyricsCacheStore.VersionKey(query);
+        int userOffsetMs = await _cacheStore.TrackOffsetAsync(query, cacheKey, cancellationToken).ConfigureAwait(false);
+        string path = _cacheStore.OverridePath(cacheKey);
+        if (rematch)
         {
-            return LrcDocument.Empty;
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_localCacheGate)
+            {
+                if (_lastLocalCacheKey == cacheKey) _lastLocalDocument = null;
+            }
+            LyricsCacheFileOps.RemoveSelection(path);
+        }
+        else if (new FileInfo(path) is { Exists: true, Length: > 0 and < 32768 })
+        {
+            try
+            {
+                string selected = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+                var doc = await LocalFileLyricsProvider.ReadSelectedFileAsync(selected, query, userOffsetMs, cancellationToken)
+                    .ConfigureAwait(false);
+                if (doc is not null) return new(doc);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
         }
 
-        string cacheKey = LyricsCacheStore.ComputeCacheKey(query.Title, query.Artist);
-        int userOffsetMs = await _cacheStore.GetSavedUserOffsetMsAsync(cacheKey, cancellationToken)
-            .ConfigureAwait(false);
-
         string normalizedFolder = localLyricsFolder?.Trim() ?? string.Empty;
-        if (normalizedFolder.Length > 0)
+        if (!rematch && normalizedFolder.Length > 0)
         {
             lock (_localCacheGate)
             {
-                if (_lastLocalDocument is not null &&
-                    _lastLocalOffsetMs == userOffsetMs &&
-                    string.Equals(_lastLocalCacheKey, cacheKey, StringComparison.Ordinal) &&
+                if (_lastLocalDocument is not null && _lastLocalOffsetMs == userOffsetMs &&
+                    _lastLocalCacheKey == cacheKey &&
                     string.Equals(_lastLocalFolder, normalizedFolder, StringComparison.OrdinalIgnoreCase))
-                {
-                    return _lastLocalDocument;
-                }
+                    return new(_lastLocalDocument);
             }
         }
 
-        // 1. User-configured local lyrics folder (.lrc / .qrc / .yrc / .krc / .ttml / .srt / etc.) always wins.
-        LrcDocument? localDoc = await LocalFileLyricsProvider
-            .TryResolveLocalLyricsAsync(query, localLyricsFolder, userOffsetMs, cancellationToken)
-            .ConfigureAwait(false);
+        var localDoc = await LocalFileLyricsProvider.TryResolveLocalLyricsAsync(query, normalizedFolder,
+            userOffsetMs, cancellationToken).ConfigureAwait(false);
         if (localDoc is not null && (localDoc.HasSyncedLines || localDoc.IsInstrumental))
         {
             lock (_localCacheGate)
@@ -79,48 +99,30 @@ public sealed class LyricsService
                 _lastLocalOffsetMs = userOffsetMs;
                 _lastLocalDocument = localDoc;
             }
-
-            return localDoc;
+            return new(localDoc);
         }
 
-        // 2. Two-tier cache (in-memory LRU + bounded disk JSON).
-        CachedLyricsEntry? cached = await _cacheStore.TryGetValidAsync(cacheKey, cancellationToken)
-            .ConfigureAwait(false);
-        if (cached is not null)
+        if (!rematch)
         {
-            bool staleOrUntrustedNegative =
-                string.Equals(cached.Status, CachedLyricsStatus.NotFound, StringComparison.Ordinal) &&
-                query.Duration.TotalSeconds > 5.0 &&
-                (cached.DurationSeconds <= 5.0 ||
-                 Math.Abs(cached.DurationSeconds - query.Duration.TotalSeconds) > 5.0);
-
-            if (!staleOrUntrustedNegative)
+            CachedLyricsEntry? cached = await _cacheStore.TryGetValidAsync(cacheKey, cancellationToken).ConfigureAwait(false);
+            if (cached is not null && !MusicTrackMetadata.ConflictingDurations(query.Duration, cached.DurationSeconds))
             {
-                TimeSpan? cachedDuration = cached.DurationSeconds > 0
-                    ? TimeSpan.FromSeconds(cached.DurationSeconds)
-                    : query.Duration;
-
+                TimeSpan duration = cached.DurationSeconds > 0 ? TimeSpan.FromSeconds(cached.DurationSeconds) : query.Duration;
                 return cached.Status switch
                 {
                     CachedLyricsStatus.Synced when !string.IsNullOrWhiteSpace(cached.SyncedLyrics) =>
-                        LrcParser.Parse(cached.SyncedLyrics, cachedDuration, cached.UserOffsetMs),
-                    CachedLyricsStatus.Instrumental =>
-                        new LrcDocument([], isInstrumental: true, cachedDuration, embeddedOffsetMs: 0, cached.UserOffsetMs),
-                    _ => LrcDocument.Empty
+                        new LyricsResult(LrcParser.Parse(cached.SyncedLyrics, duration, userOffsetMs)),
+                    CachedLyricsStatus.Instrumental => new LyricsResult(new LrcDocument([], true, duration, 0, userOffsetMs)),
+                    _ => LyricsResult.Missing
                 };
             }
         }
-
-        // 3. Official public LRCLIB lookup.
         (LrclibTrackDto? match, bool fetchSucceeded) = await _lrclibProvider
             .SearchBestMatchAsync(query, cancellationToken)
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!fetchSucceeded)
-        {
-            return LrcDocument.Empty;
-        }
+        if (!fetchSucceeded) return new(LrcDocument.Empty, NetworkError: true);
 
         if (match is null)
         {
@@ -141,7 +143,7 @@ public sealed class LyricsService
                 await _cacheStore.PutAsync(notFoundEntry, cancellationToken).ConfigureAwait(false);
             }
 
-            return LrcDocument.Empty;
+            return LyricsResult.Missing;
         }
 
         TimeSpan? resolvedDuration = match.Duration > 0
@@ -163,7 +165,7 @@ public sealed class LyricsService
                         UserOffsetMs = userOffsetMs
                     },
                     cancellationToken).ConfigureAwait(false);
-                return parsed;
+                return new(parsed);
             }
         }
 
@@ -178,7 +180,7 @@ public sealed class LyricsService
                     UserOffsetMs = userOffsetMs
                 },
                 cancellationToken).ConfigureAwait(false);
-            return new LrcDocument([], isInstrumental: true, resolvedDuration, embeddedOffsetMs: 0, userOffsetMs);
+            return new(new LrcDocument([], true, resolvedDuration, 0, userOffsetMs));
         }
 
         await _cacheStore.PutAsync(
@@ -190,7 +192,24 @@ public sealed class LyricsService
                 UserOffsetMs = userOffsetMs
             },
             cancellationToken).ConfigureAwait(false);
-        return LrcDocument.Empty;
+        return LyricsResult.Missing;
+    }
+
+    internal async Task<LrcDocument?> SelectFileAsync(LyricsQuery query, string path, CancellationToken token)
+    {
+        string key = LyricsCacheStore.VersionKey(query);
+        int offset = await _cacheStore.TrackOffsetAsync(query, key, token).ConfigureAwait(false);
+        var doc = await LocalFileLyricsProvider.ReadSelectedFileAsync(path, query, offset, token).ConfigureAwait(false);
+        if (doc is null) return null;
+        await LyricsCacheFileOps.SaveSelectionAsync(_cacheStore.OverridePath(key), path, token).ConfigureAwait(false);
+        return doc;
+    }
+
+    internal async Task<LrcDocument?> RetryLocalAsync(LyricsQuery query, string local, CancellationToken token)
+    {
+        int offset = await _cacheStore.GetSavedUserOffsetMsAsync(LyricsCacheStore.VersionKey(query), token)
+            .ConfigureAwait(false);
+        return await LocalFileLyricsProvider.TryResolveLocalLyricsAsync(query, local, offset, token).ConfigureAwait(false);
     }
 
     public void InvalidateNegativeCache(string? title, string? artist)
@@ -224,7 +243,7 @@ public sealed class LyricsService
             return Task.FromResult(0);
         }
 
-        string cacheKey = LyricsCacheStore.ComputeCacheKey(query.Title, query.Artist);
+        string cacheKey = LyricsCacheStore.VersionKey(query);
         lock (_localCacheGate)
         {
             if (string.Equals(_lastLocalCacheKey, cacheKey, StringComparison.Ordinal))

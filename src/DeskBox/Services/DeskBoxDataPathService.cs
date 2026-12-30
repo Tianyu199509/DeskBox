@@ -69,6 +69,9 @@ public sealed class DeskBoxDataPathService
                 if (existing is null)
                 {
                     string? devOverride = ResolveConfiguredRoot();
+                    if (string.IsNullOrWhiteSpace(devOverride) && Distribution.InstallationIdentity.IsHostExecutable)
+                        devOverride = AppDistributionService.Current.Installation.ProfileOverride(
+                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
                     existing = new(
                         devOverride,
                         deferStoreMigration: true,
@@ -108,6 +111,8 @@ public sealed class DeskBoxDataPathService
         bool allowRegistrySelfHeal = false)
     {
         _isMicrosoftStore = isMicrosoftStore;
+        AllowRegistryBootstrap = allowRegistrySelfHeal;
+        UserProfilePath = userProfilePath;
         string legacyLocalAppDataRoot = Path.GetFullPath(Path.Combine(
             localAppDataPath,
             "DeskBox"));
@@ -207,6 +212,22 @@ public sealed class DeskBoxDataPathService
         }
     }
 
+    internal bool AllowRegistryBootstrap { get; }
+    internal string UserProfilePath { get; }
+
+    internal DeskBoxDataPathService RefreshOfflineRoot()
+    {
+        if (!IsConfiguredCustomRootUnavailable) return this;
+        lock (s_currentGate)
+        {
+            var fresh = new DeskBoxDataPathService(null, _isMicrosoftStore,
+                Path.GetDirectoryName(_legacyLocalAppDataRoot)!, UserProfilePath,
+                deferStoreMigration: true, useBootstrapStore: true, allowRegistrySelfHeal: AllowRegistryBootstrap);
+            if (ReferenceEquals(s_current, this)) Volatile.Write(ref s_current, fresh);
+            return fresh;
+        }
+    }
+
     internal string LegacyLocalAppDataRoot => _legacyLocalAppDataRoot;
     internal string LegacyRecoveryRoot => _legacyRecoveryRoot;
     internal string LegacyStoreAppDataRoot => _legacyStoreAppDataRoot;
@@ -232,6 +253,8 @@ public sealed class DeskBoxDataPathService
     public string RootPath { get; }
     public string DefaultProductionRootPath { get; }
     public bool IsDevelopmentRoot { get; }
+    internal string? IsolatedStorageDefault =>
+        IsDevelopmentRoot ? Path.Combine(RootPath, "storage", "DeskBox") : null;
     public bool IsCustomUserDataRoot { get; }
     public bool IsConfiguredCustomRootUnavailable { get; }
     public string? UnavailableCustomRootPath { get; }

@@ -508,7 +508,7 @@ public class IconHelperTests
             "private static async Task<ThumbnailResult> CreateMediaThumbnailAsync(",
             StringComparison.Ordinal);
         int end = source.IndexOf(
-            "private static async Task<BitmapImage?> CreateShellThumbnailAsync(",
+            "private static async Task<ThumbnailResult> CreateShellThumbnailAsync(",
             start,
             StringComparison.Ordinal);
         Assert.True(start >= 0);

@@ -88,8 +88,7 @@ public sealed partial class DirectStartupService
             return new(StartupRegistrationState.BlockedOrFailed, _taskBackend.LastError);
         if ((current.HasConflict || confirmedPath is not null) && !current.MaySwitch(confirmedPath))
             return new(StartupRegistrationState.PathMismatch, "Another installation owns the startup registration.");
-        if (current.Run != expected.Run || current.Task?.Xml != expected.Task?.Xml ||
-            current.Legacy?.Xml != expected.Legacy?.Xml || current.DisabledTask != expected.DisabledTask ||
+        if (current.Run != expected.Run || !current.SameTasks(expected) ||
             current.RunBlocked || current.ShortcutBlocked)
             return new(StartupRegistrationState.BlockedOrFailed, "Startup changed before fallback.");
         string? previousRun = current.Run;
@@ -120,6 +119,14 @@ public sealed partial class DirectStartupService
                 _runEntryStore.Write(command);
             if (!string.Equals(_runEntryStore.Read(), command, StringComparison.Ordinal))
                 throw new IOException("The standard startup entry did not match after writing.");
+            // Startup Apps and Task Scheduler do not share our mutex. In
+            // particular, never replace a newly disabled task with a live Run
+            // or lose a user's only Startup link if this inspection fails.
+            var beforeCleanup = Inspect(executablePath);
+            if (beforeCleanup.ReadFailed || !current.SameTasks(beforeCleanup) ||
+                beforeCleanup.Run != command || (runApproved && beforeCleanup.RunBlocked) ||
+                beforeCleanup.ShortcutBlocked || !beforeCleanup.SameShortcuts(current))
+                throw new IOException("Startup changed during the switch to standard mode.");
             if (!DeleteAllLegacyStartupShortcutsIfOwnedBy(executablePath, out string shortcutError))
                 throw new IOException(shortcutError);
             // Delete any previous task (SID-scoped or legacy twin) last. Any
@@ -127,12 +134,16 @@ public sealed partial class DirectStartupService
             if ((previousTask is not null || current.LegacyTwin) &&
                 !_taskBackend.TryDelete(current.TaskTarget == StartupTarget.OtherInstallation
                     ? confirmedPath! : executablePath))
-                throw new IOException($"The previous startup task could not be removed: {_taskBackend.LastError}");
+            {
+                string error = $"The previous startup task could not be removed: {_taskBackend.LastError}";
+                return new(StartupRegistrationState.BlockedOrFailed,
+                    CombineErrors(error, RestoreRunValue(previousRun, command))) { TaskDenial = _taskBackend.LastDenial };
+            }
         }
         catch (Exception ex)
         {
             return new(StartupRegistrationState.BlockedOrFailed,
-                CombineErrors(ex.Message, RestoreRunValue(previousRun)));
+                CombineErrors(ex.Message, RestoreRunValue(previousRun, command)));
         }
 
         if (!runApproved)
@@ -145,13 +156,19 @@ public sealed partial class DirectStartupService
         return new(StartupRegistrationState.Enabled, EffectiveMode: StartupMode.Standard);
     }
 
-    private string RestoreRunValue(string? previous)
+    private string RestoreRunValue(string? previous, string? expected)
     {
         try
         {
+            // The mutex coordinates DeskBox processes, not the Windows
+            // Startup Apps page, another installer or an external change.
+            string? current = _runEntryStore.Read();
+            if (string.Equals(current, previous, StringComparison.Ordinal)) return string.Empty;
+            if (!string.Equals(current, expected, StringComparison.Ordinal))
+                return "Startup entry changed during rollback. The new entry was left intact.";
             if (previous is null)
                 _runEntryStore.Delete();
-            else if (!string.Equals(_runEntryStore.Read(), previous, StringComparison.Ordinal))
+            else
                 _runEntryStore.Write(previous);
             return string.Equals(_runEntryStore.Read(), previous, StringComparison.Ordinal)
                 ? string.Empty : "The previous Run entry could not be restored.";
@@ -160,5 +177,22 @@ public sealed partial class DirectStartupService
         {
             return $"Run rollback failed: {ex.Message}";
         }
+    }
+
+    // Only undo our own registered document. A user disabling it, a
+    // different install taking it over, or an inaccessible scheduler
+    // invalidates the operation's ownership of this rollback.
+    private string RollbackRegisteredTask(string path, DirectStartupTaskRegistration? previous,
+        DirectStartupTaskRegistration? installed)
+    {
+        var current = _taskBackend.Read();
+        if (installed is null || current is null || _taskBackend.ReadFailed ||
+            installed.TaskName != current.TaskName || !_taskBackend.IsPreferred(current, path) ||
+            (installed.Xml is null ? installed != current :
+                !DirectStartupTaskBackend.MatchesReceipt(installed.Xml, current.Xml)) ||
+            _taskBackend.ReadLegacy() is not null || _taskBackend.ReadFailed)
+            return "Startup task changed or unreadable. No rollback attempted.";
+        bool restored = previous is null ? _taskBackend.TryDelete(path) : _taskBackend.TryRestore(previous);
+        return restored ? string.Empty : _taskBackend.LastError;
     }
 }

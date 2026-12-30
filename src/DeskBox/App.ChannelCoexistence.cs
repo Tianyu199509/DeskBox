@@ -8,10 +8,21 @@ namespace DeskBox;
 
 public partial class App
 {
+    private static ProfileSession? _profileSession;
     private static SafeFileHandle? _primaryOwnerMapping;
     private static EventWaitHandle? _gracefulExitEvent;
     private static RegisteredWaitHandle? _gracefulExitRegistration;
     private ChannelMigrationOutcome _startupChannelMigrationOutcome = ChannelMigrationOutcome.None;
+
+    // IPC starts early so desktop restore and docs generation can overlap.
+    // The handoff digest must observe the final files, never a writer in flight.
+    internal static async Task CompleteStartupProfileAsync(ProfileSession profile, SettingsService settings,
+        ChannelMigrationOutcome migration, Task workspaceDocs)
+    {
+        await workspaceDocs;
+        if (IsShuttingDown) return;
+        await Task.Run(() => profile.Complete(settings, migration));
+    }
 
     /// <summary>
     /// Handles a single-instance mutex collision when the active primary
@@ -66,7 +77,8 @@ public partial class App
             runningLabel,
             currentLabel);
 
-        bool shouldSwitch = SingleInstanceAndActivationInterop.ShowPreUiConfirmation(title, body, yesNo: true, isRtl: isRtl);
+        bool shouldSwitch = SingleInstanceAndActivationInterop.ShowPreUiConfirmation(
+            title, body, yesNo: true, isRtl: isRtl, defaultNo: true);
         if (!shouldSwitch)
         {
             Log($"[ChannelHandoff] User kept running {owner.Channel} instance (pid={owner.ProcessId}); exiting {DistributionService.ChannelName}.");
@@ -76,6 +88,7 @@ public partial class App
             Environment.Exit(0);
         }
 
+        PreflightStoreSwitch(culture, isRtl);
         (Mutex? handedOffMutex, bool acquired) =
             ChannelCoexistenceService.TrySignalGracefulExitAndAcquirePrimaryMutex(
                 owner,
@@ -126,6 +139,7 @@ public partial class App
 
         string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
         bool isRtl = CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture);
+        PreflightStoreSwitch(culture, isRtl);
         string title = LocalizationService.TranslateForCulture(culture, "ChannelCoexistence.LegacySwitchPrompt.Title");
         string bodyTemplate = LocalizationService.TranslateForCulture(culture, "ChannelCoexistence.LegacySwitchPrompt.Body");
         string currentLabel = GetLocalizedChannelDisplayName(culture, DistributionService.CurrentChannel);
@@ -180,6 +194,68 @@ public partial class App
         }
     }
 
+    private ChannelMigrationService.StoreMigrationPlan? _storeSwitchPlan;
+    private ChannelMigrationService.DirectSwitchPlan? _directSwitchSource;
+
+    private void PreflightStoreSwitch(string culture, bool isRtl)
+    {
+        // Validate either direction before signalling the other process.
+        // Never disturb the active edition for an offline or future target.
+        while (true)
+        {
+            try
+            {
+                var paths = DeskBoxDataPathService.Current.RefreshOfflineRoot();
+                if (paths.IsConfiguredCustomRootUnavailable) throw StoreProfileUpgrade.MissingSource(offline: true);
+                ProfileSession.ValidateOwner(paths.RootPath);
+                var effective = StoreProfileUpgrade.InspectTransfer(paths.RootPath) ?? paths.DataDirectory;
+                if (effective.Length != 0) ProfileCompatibility.RequireSupported(effective);
+                if (DistributionService.IsMicrosoftStore)
+                {
+                    _storeSwitchPlan = ChannelMigrationService.PreflightStoreSwitch(paths, Log);
+                    if (_storeSwitchPlan.SourcePath != null)
+                        ChannelMigrationService.CheckSourceForSwitch(_storeSwitchPlan.SourcePath);
+                }
+                else _directSwitchSource = ChannelMigrationService.PreflightDirectSwitch(paths);
+                return;
+            }
+            catch (Exception ex)
+            {
+                Log($"[StoreMigration] Switch preflight failed before handoff. {ex}");
+                DrainLogQueue();
+                if (SingleInstanceAndActivationInterop.RetryStoreUpgrade(
+                    StoreProfileUpgrade.DescribeFailure(ex, culture), DeskBoxDataPathService.Current.LogFilePath,
+                    isRtl))
+                {
+                    DeskBoxDataPathService.ResetCurrentInstance();
+                    continue;
+                }
+                _nativeNotificationService?.Dispose();
+                StartupHealth.Cancel();
+                Environment.Exit(0);
+            }
+        }
+    }
+
+    private void YieldToPreferredChannelBeforeMutex()
+    {
+        if (DeskBoxDataPathService.Current.IsDevelopmentRoot) return;
+        try
+        {
+            if (ChannelRegistry.CanStartUnattended(ChannelRegistry.Current.Read(),
+                    DistributionService.CurrentChannel, ReleaseChannels.Installed)) return;
+            Log("[ChannelHandoff] Background launch deferred before acquiring the session mutex.");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            Log($"[ChannelHandoff] Background launch deferred. Could not verify preferred edition ({ex.GetType().Name}).");
+        }
+        _nativeNotificationService?.Dispose();
+        StartupHealth.Cancel();
+        DrainLogQueue();
+        Environment.Exit(0);
+    }
+
     private void InitializePrimaryChannelOwnershipAndMigration(bool isInteractiveLaunch)
     {
         DeskBoxDataPathService dataPaths = DeskBoxDataPathService.Current;
@@ -203,47 +279,120 @@ public partial class App
                 {
                     Log("[ChannelHandoff] Received cross-channel graceful-exit signal.");
                     var dispatcher = App.UiDispatcherQueue;
-                    if (dispatcher is not null && dispatcher.TryEnqueue(() => Current.ExitApplication()))
+                    if (dispatcher is not null && dispatcher.TryEnqueue(() =>
+                        SafeFireAndForget(Current.RelinquishProfileAsync, "channel-release")))
                     {
                         return;
                     }
 
-                    // If triggered before UI initialization finished, exit cleanly
-                    // so the requesting edition can take over promptly.
-                    DrainLogQueue();
-                    Environment.Exit(0);
+                    // Never kill the old host mid-migration. The other
+                    // edition can retry once this instance is ready.
+                    Log("[ChannelHandoff] Owner still initializing, switch deferred.");
                 },
                 null,
                 Timeout.Infinite,
-                executeOnlyOnce: true);
+                executeOnlyOnce: false);
         }
-
-        EnsureCustomDataRootAccessibleBeforeSettingsLoad(ref dataPaths, isInteractiveLaunch);
 
         while (true)
         {
             try
             {
+                if (dataPaths.IsDevelopmentRoot)
+                {
+                    if (DistributionService.Installation.IsIndependent)
+                    {
+                        // An isolated build must not claim the production session.
+                        var own = new ProfileSession(new ChannelRegistry(Path.Combine(dataPaths.RootPath, ".instance")),
+                            dataPaths.RootPath, DistributionService.CurrentChannel,
+                            SettingsFileCompatibility.CheckpointBuild(DistributionService.Installation.Build));
+                        _profileSession = own;
+                        own.Prepare(dataPaths.RecoveryDirectory);
+                    }
+                    else ProfileCompatibility.RequireSupported(dataPaths.DataDirectory);
+                    return;
+                }
+                var registry = ChannelRegistry.Current;
+                var channel = DistributionService.CurrentChannel;
+                if (!isInteractiveLaunch && !ChannelRegistry.CanStartUnattended(registry.Read(), channel, ReleaseChannels.Installed))
+                {
+                    Log("[ChannelHandoff] Background launch deferred to the preferred edition.");
+                    StartupHealth.Cancel();
+                    Environment.Exit(0);
+                }
+                EnsureCustomDataRootAccessibleBeforeSettingsLoad(ref dataPaths, isInteractiveLaunch);
+                var session = new ProfileSession(registry, dataPaths.RootPath, channel,
+                    SettingsFileCompatibility.CheckpointBuild(DistributionService.Installation.Build));
+                _profileSession = session;
+                session.Prepare(dataPaths.RecoveryDirectory);
                 _startupChannelMigrationOutcome = ChannelMigrationService.RunStartupChannelMigration(
-                    dataPaths, DistributionService.CurrentChannel, isInteractiveLaunch, log: Log);
+                    dataPaths, channel, isInteractiveLaunch, log: Log, expectedPlan: _storeSwitchPlan,
+                    awaitActivation: true, directSource: _directSwitchSource);
+                if (_startupChannelMigrationOutcome.RequiresSource && isInteractiveLaunch &&
+                    _startupChannelMigrationOutcome.Kind == ChannelMigrationOutcomeKind.SkippedNewerSchema)
+                {
+                    string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
+                    bool fresh = SingleInstanceAndActivationInterop.ShowPreUiConfirmation(
+                        LocalizationService.TranslateForCulture(culture, "Channel.ProfileChoice"),
+                        LocalizationService.TranslateForCulture(culture, "Channel.Independent"),
+                        yesNo: true, isRtl: CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture), defaultNo: true);
+                    if (fresh)
+                    {
+                        ChannelMigrationService.AcceptIndependentProfile(dataPaths.RootPath);
+                        _startupChannelMigrationOutcome = new(ChannelMigrationOutcomeKind.DeclinedByUser);
+                    }
+                }
+                if (_startupChannelMigrationOutcome.RequiresSource)
+                {
+                    Log("[ChannelMigration] No compatible source was accepted. Default profile creation deferred.");
+                    StartupHealth.Cancel();
+                    Environment.Exit(0);
+                }
+                ProfileCompatibility.RequireSupported(dataPaths.DataDirectory);
+                _storeSwitchPlan = null;
+                _directSwitchSource = null;
                 return;
             }
-            catch (Exception ex) when (DistributionService.IsMicrosoftStore)
+            catch (Exception ex)
             {
-                // Never open settings on a failed upgrade, including unattended startup.
-                Log($"[StoreMigration] Startup paused. {ex}");
+                _profileSession?.Dispose();
+                _profileSession = null;
+                Log($"[ChannelMigration] Startup paused. {ex}");
                 DrainLogQueue();
                 if (isInteractiveLaunch)
                 {
                     string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
                     if (SingleInstanceAndActivationInterop.RetryStoreUpgrade(
                         StoreProfileUpgrade.DescribeFailure(ex, culture), dataPaths.LogFilePath,
-                        CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture))) continue;
+                        CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture)))
+                    {
+                        DeskBoxDataPathService.ResetCurrentInstance();
+                        dataPaths = DeskBoxDataPathService.Current;
+                        continue;
+                    }
                 }
+                StartupHealth.Cancel();
                 Environment.Exit(_processStartupLaunchDetected ? 1 : 0);
                 return;
             }
         }
+    }
+
+    private bool CanReleaseProfile() =>
+        !IsShuttingDown && _profileSession?.Ready == true &&
+        FileService.TransferSessions.ActiveSessionCount == 0 &&
+        _desktopOrganizationWindow?.TaskViewIsExecuting != true &&
+        DesktopOrganizationTransaction.OperationGate.CurrentCount > 0;
+
+    private async Task RelinquishProfileAsync()
+    {
+        if (!CanReleaseProfile() || !await SettingsService.FlushPendingSaveAsync(notifySubscribers: false) ||
+            !CanReleaseProfile())
+        {
+            Log("[ChannelHandoff] Active writes or an unsuccessful save prevented the switch.");
+            return;
+        }
+        await ShutdownApplicationAsync();
     }
 
     private void EnsureCustomDataRootAccessibleBeforeSettingsLoad(
@@ -363,32 +512,14 @@ public partial class App
             ChannelMigrationOutcomeKind.MigratedFromDirectToStoreNewer;
 
         string messageKey = isDirectToStore
-            ? (outcome.OtherChannelInstalled
-                ? "ChannelCoexistence.PostMigration.DirectToStoreUninstallHint"
-                : "ChannelCoexistence.PostMigration.DirectToStoreDone")
-            : (outcome.OtherChannelInstalled
-                ? "ChannelCoexistence.PostMigration.StoreToDirectUninstallHint"
-                : "ChannelCoexistence.PostMigration.StoreToDirectDone");
-
-        string? actionText = outcome.OtherChannelInstalled
-            ? LocalizationService.T("ChannelCoexistence.Action.OpenInstalledApps")
-            : (isDirectToStore
-                ? LocalizationService.T("ChannelCoexistence.Action.OpenGeneralSettings")
-                : null);
-
-        Func<Task>? onAction = outcome.OtherChannelInstalled
-            ? () =>
-            {
-                ChannelCoexistenceService.TryOpenWindowsInstalledAppsSettings(Log);
-                return Task.CompletedTask;
-            }
-            : (isDirectToStore
-                ? () =>
-                {
-                    UiDispatcherQueue?.TryEnqueue(() => ShowSettings("General"));
-                    return Task.CompletedTask;
-                }
-                : null);
+            ? "ChannelCoexistence.PostMigration.DirectToStoreDone"
+            : "ChannelCoexistence.PostMigration.StoreToDirectDone";
+        string? actionText = LocalizationService.T("Channel.Preferred");
+        Func<Task>? onAction = () =>
+        {
+            UiDispatcherQueue?.TryEnqueue(() => ShowSettings("About"));
+            return Task.CompletedTask;
+        };
 
         DesktopToastHudService.Shared.TryShow(
             new DesktopToastRequest(
@@ -410,12 +541,10 @@ public partial class App
         _gracefulExitEvent = null;
         _primaryOwnerMapping?.Dispose();
         _primaryOwnerMapping = null;
+        _profileSession?.Dispose();
+        _profileSession = null;
     }
 
     private static string GetLocalizedChannelDisplayName(string culture, AppDistributionChannel channel) =>
-        LocalizationService.TranslateForCulture(
-            culture,
-            channel == AppDistributionChannel.MicrosoftStore
-                ? "ChannelCoexistence.ChannelName.Store"
-                : "ChannelCoexistence.ChannelName.Direct");
+        ReleaseChannels.Label(channel, culture);
 }

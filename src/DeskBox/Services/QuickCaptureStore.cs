@@ -8,6 +8,7 @@ namespace DeskBox.Services;
     GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
+    DefaultBufferSize = 65536,
     WriteIndented = true)]
 [JsonSerializable(
     typeof(QuickCaptureStoreData),
@@ -57,13 +58,21 @@ public sealed class QuickCaptureStore
     internal string AttachmentDirectory => Path.Combine(Path.GetDirectoryName(_storePath)!, "attachments");
 
     private bool _hasUnparseableFutureSchema;
-    internal bool IsReadOnly => _hasUnparseableFutureSchema;
+    private bool _requiresReload;
+    internal bool IsReadOnly => _requiresReload || _hasUnparseableFutureSchema;
+    internal bool RequiresExplicitAttachmentRelease { get; private set; }
 
     public async Task<QuickCaptureStoreData> LoadAsync()
     {
+        if (!File.Exists(_storePath))
+        {
+            _requiresReload = true;
+            AttachmentRecoveryGuard.BeforeMissingList(_storePath, AttachmentDirectory, ImageDirectory);
+        }
         string? inferredDataDir = TryInferDataDirectoryFromStorePath(_storePath);
         bool unparseableFuture = false;
-        QuickCaptureStoreData loaded = await ResilientJsonStore.LoadAsync(
+        bool future = false;
+        var result = await ResilientJsonStore.LoadWithResultAsync(
             _storePath,
             json => ResilientJsonStore.DeserializeWithFutureSchemaFallback(
                 _storePath,
@@ -71,17 +80,37 @@ public sealed class QuickCaptureStore
                 CurrentVersion,
                 raw => JsonSerializer.Deserialize(raw, QuickCaptureJsonContext.Default.StoreData),
                 static d => d.Version,
-                d => Normalize(d, inferredDataDir),
+                d =>
+                {
+                    future = d is { Version: > CurrentVersion };
+                    return Normalize(d, inferredDataDir);
+                },
                 static ver => new QuickCaptureStoreData { Version = ver },
                 out unparseableFuture),
             () => new QuickCaptureStoreData(),
             nameof(QuickCaptureStore));
+        // The service caches the returned document for edits, mirror sync and
+        // attachment cleanup. A temporary fallback cannot authorize any of them.
+        _requiresReload = result.ReadIncomplete ||
+            (result.Source == ResilientJsonLoadSource.DefaultAfterFailure &&
+             (File.Exists(_storePath) || File.Exists(ResilientJsonStore.GetBackupPath(_storePath))));
+        RequireCompleteRead();
         _hasUnparseableFutureSchema = unparseableFuture;
-        return loaded;
+        RequiresExplicitAttachmentRelease = future || unparseableFuture ||
+            result.Source is ResilientJsonLoadSource.Backup or ResilientJsonLoadSource.DefaultAfterFailure ||
+            AttachmentRecoveryGuard.RequiresExplicitRelease(_storePath);
+        return result.Value;
+    }
+
+    private void RequireCompleteRead()
+    {
+        if (_requiresReload)
+            throw new IOException("Quick Capture data could not be read. Reload before saving.");
     }
 
     public Task SaveAsync(QuickCaptureStoreData data)
     {
+        RequireCompleteRead();
         if (_hasUnparseableFutureSchema)
         {
             App.Log($"[QuickCaptureStore] Skipping write to preserve unparseable newer schema document '{_storePath}'.");
@@ -123,13 +152,10 @@ public sealed class QuickCaptureStore
         NormalizeItems(data.Items, isRecent: false, currentDataDirectory);
         NormalizeItems(data.RecentItems, isRecent: true, currentDataDirectory);
 
-        data.Items = PruneTombstones(data.Items
-            .Where(IsValidItem)
-            .GroupBy(item => item.Id, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.UpdatedAt)
-            .ToList());
+        if (!IsOrderedSnapshot(data.Items))
+            data.Items = data.Items.Where(IsValidItem).DistinctBy(item => item.Id, StringComparer.Ordinal)
+                .OrderBy(item => item.SortOrder).ThenByDescending(item => item.UpdatedAt).ToList();
+        data.Items = PruneTombstones(data.Items);
         NormalizePinnedSortOrders(data.Items);
 
         // Live entries fill the recent window on their own; tombstones ride
@@ -204,20 +230,28 @@ public sealed class QuickCaptureStore
                     AddedAt = item.CreatedAt == default ? DateTimeOffset.UtcNow : item.CreatedAt
                 });
             }
-            AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
-            item.ImagePath ??= item.Attachments
-                .FirstOrDefault(attachment => string.Equals(attachment.Type, "image", StringComparison.OrdinalIgnoreCase))
-                ?.FilePath;
+            if (item.Attachments.Count != 0)
+                AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
+            if (item.Attachments.Count > 0)
+                item.ImagePath ??= item.Attachments
+                    .FirstOrDefault(attachment => string.Equals(attachment.Type, "image", StringComparison.OrdinalIgnoreCase))
+                    ?.FilePath;
             if (!string.IsNullOrWhiteSpace(item.ImagePath))
             {
                 item.Type = QuickCaptureItemType.Image;
             }
             item.IsRecent = isRecent;
-            item.Tags = (item.Tags ?? [])
-                .Where(tag => !string.IsNullOrWhiteSpace(tag))
-                .Select(tag => tag.Trim())
-                .Distinct(StringComparer.CurrentCultureIgnoreCase)
-                .ToList();
+            item.Tags ??= [];
+            if (item.Tags.Count == 1)
+            {
+                if (string.IsNullOrWhiteSpace(item.Tags[0])) item.Tags.Clear();
+                else item.Tags[0] = item.Tags[0].Trim();
+            }
+            else if (item.Tags.Count > 1)
+            {
+                item.Tags = item.Tags.Where(tag => !string.IsNullOrWhiteSpace(tag))
+                    .Select(tag => tag.Trim()).Distinct(StringComparer.CurrentCultureIgnoreCase).ToList();
+            }
             if (isRecent)
             {
                 item.ContentFormat = TextContentFormat.PlainText;
@@ -246,6 +280,17 @@ public sealed class QuickCaptureStore
 
             sortOrder++;
         }
+    }
+
+    private static bool IsOrderedSnapshot(List<QuickCaptureItem> items)
+    {
+        var ids = new HashSet<string>(items.Count, StringComparer.Ordinal);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var row = items[i];
+            if (!IsValidItem(row) || row.SortOrder != i || !ids.Add(row.Id)) return false;
+        }
+        return true;
     }
 
     private static bool IsValidItem(QuickCaptureItem? item)

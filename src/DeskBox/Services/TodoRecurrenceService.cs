@@ -54,11 +54,25 @@ public static class TodoRecurrenceService
             return string.Format(culture, translate("Todo.Schedule.Interval"), recurrence.IntervalDays);
         }
 
-        if (recurrence.Mode == TodoRecurrenceMode.Weekly && recurrence.WeekdayMask != 0)
+        if (recurrence.Mode == TodoRecurrenceMode.Weekdays && recurrence.ChinaWorkdays)
+            return translate("Todo.Repeat.China");
+        if (recurrence.Mode == TodoRecurrenceMode.Monthly && (recurrence.MonthDays != 0 || recurrence.Period > 1))
         {
-            return string.Join(" · ", Enumerable.Range(1, 7)
+            string label = recurrence.Period > 1
+                ? string.Format(culture,translate("Todo.Repeat.Months"),recurrence.Period)
+                : translate("Todo.Recurrence.Monthly");
+            return recurrence.MonthDays == 0 ? label : label + " · " +
+                string.Join(", ",Enumerable.Range(1,31).Where(day => (recurrence.MonthDays & (1 << (day-1))) != 0));
+        }
+        if (recurrence.Mode == TodoRecurrenceMode.Weekly && (recurrence.WeekdayMask != 0 || recurrence.Period > 1))
+        {
+            string interval = recurrence.Period > 1
+                ? string.Format(culture, translate("Todo.Repeat.Weeks"), recurrence.Period)
+                : string.Empty;
+            string names = string.Join(" · ", Enumerable.Range(1, 7)
                 .Where(i => (recurrence.WeekdayMask & (1 << (i % 7))) != 0)
                 .Select(i => culture.DateTimeFormat.GetAbbreviatedDayName((DayOfWeek)(i % 7))));
+            return interval.Length == 0 ? names : names.Length == 0 ? interval : interval + " · " + names;
         }
 
         return translate(GetLocalizationKey(recurrence.Mode));
@@ -186,9 +200,15 @@ public static class TodoRecurrenceService
         {
             TodoRecurrenceMode.Daily => AdvanceDaily(localDueDate, ScheduleDate(item, completedAt), hasDueTime ? localCompletedAt : null,
                 item.Recurrence.IntervalDays is >= 2 and <= 365 ? item.Recurrence.IntervalDays : 1),
+            TodoRecurrenceMode.Weekly when item.Recurrence.Period > 1 =>
+                AdvanceCalendarWeek(localDueDate,anchorDueDate,localCompletedAt,item.Recurrence),
             TodoRecurrenceMode.Weekly when (item.Recurrence.WeekdayMask & 127) != 0 =>
                 AdvanceWeekdays(localDueDate, localCompletedAt, hasDueTime, item.Recurrence.WeekdayMask),
             TodoRecurrenceMode.Weekly => AdvanceByFixedDays(localDueDate, localCompletedAt, 7, hasDueTime),
+            TodoRecurrenceMode.Monthly when item.Recurrence.MonthDays != 0 || item.Recurrence.Period > 1 =>
+                AdvanceCalendarMonth(localDueDate,anchorDueDate,localCompletedAt,item.Recurrence),
+            TodoRecurrenceMode.Weekdays when item.Recurrence.ChinaWorkdays =>
+                AdvanceOfficialWorkday(localDueDate,localCompletedAt),
             TodoRecurrenceMode.Monthly => AdvanceMonthly(localDueDate, anchorDueDate, localCompletedAt, hasDueTime),
             TodoRecurrenceMode.Weekdays => AdvanceWeekdays(localDueDate, localCompletedAt, hasDueTime),
             _ => default
@@ -272,6 +292,8 @@ public static class TodoRecurrenceService
         return left?.IntervalDays == right?.IntervalDays &&
                left?.DayStartHour == right?.DayStartHour &&
                left?.WeekdayMask == right?.WeekdayMask &&
+               left?.Period == right?.Period && left?.MonthDays == right?.MonthDays &&
+               left?.ChinaWorkdays == right?.ChinaWorkdays &&
                Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
     }
 
@@ -317,6 +339,68 @@ public static class TodoRecurrenceService
         while (HasCandidatePassed(candidate, completedAt, hasDueTime) || (mask & (1 << (int)candidate.DayOfWeek)) == 0);
 
         return candidate;
+    }
+
+    private static DateTimeOffset AdvanceCalendarMonth(
+        DateTimeOffset due, DateTimeOffset anchor, DateTimeOffset completed, TodoRecurrence rule)
+    {
+        DateTime after = due.Date > completed.Date ? due.Date : completed.Date;
+        int interval = Math.Clamp(rule.Period, 1,52);
+        int diff = (after.Year-anchor.Year)*12 + after.Month-anchor.Month;
+        int start = Math.Max(0,diff);
+        int months = ((start+interval-1)/interval)*interval;
+        for (int attempt = 0; attempt < 2; attempt++, months+=interval)
+        {
+            if (months > (9999-anchor.Year)*12 + 12-anchor.Month) break;
+            var first = new DateTime(anchor.Year,anchor.Month,1).AddMonths(months);
+            int last = DateTime.DaysInMonth(first.Year,first.Month);
+            for (int n=1;n<=31;n++)
+            {
+                if (rule.MonthDays == 0 ? n != anchor.Day : (rule.MonthDays & (1 << (n-1))) == 0) continue;
+                var candidate = first.AddDays(Math.Min(n,last)-1);
+                if (candidate > after) return AtLocalTime(candidate,due);
+            }
+        }
+        return default;
+    }
+
+    private static DateTimeOffset AdvanceCalendarWeek(
+        DateTimeOffset due, DateTimeOffset anchor, DateTimeOffset completed, TodoRecurrence rule)
+    {
+        int interval = Math.Clamp(rule.Period,1,52);
+        int mask = rule.WeekdayMask & 127;
+        if (mask == 0) mask = 1 << (int)anchor.DayOfWeek;
+        var firstWeek = anchor.Date.AddDays(-(((int)anchor.DayOfWeek+6)%7));
+        DateTime after = due.Date > completed.Date ? due.Date : completed.Date;
+        for (int i=1;i<=interval*7+7 && (DateTime.MaxValue.Date-after).Days>=i;i++)
+        {
+            var day = after.AddDays(i);
+            if (day >= firstWeek && ((day-firstWeek).Days / 7) % interval == 0 &&
+                (mask & (1 << (int)day.DayOfWeek)) != 0) return AtLocalTime(day,due);
+        }
+        return default;
+    }
+
+    private static DateTimeOffset AdvanceOfficialWorkday(DateTimeOffset due, DateTimeOffset completed)
+    {
+        DateTime after = due.Date > completed.Date ? due.Date : completed.Date;
+        for (int i=1;i<=45 && (DateTime.MaxValue.Date-after).Days>=i;i++)
+        {
+            var date = DateOnly.FromDateTime(after.AddDays(i));
+            bool work = CustomWidgetHolidaySchedule.IsYearOfficial(date.Year)
+                ? CustomWidgetHolidaySchedule.GetDayType(date) is CustomWidgetHolidayDayType.Ordinary or CustomWidgetHolidayDayType.SwapWorkday
+                : date.DayOfWeek is not (DayOfWeek.Sunday or DayOfWeek.Saturday);
+            if (work) return AtLocalTime(date.ToDateTime(TimeOnly.MinValue),due);
+        }
+        return default;
+    }
+
+    private static DateTimeOffset AtLocalTime(DateTime day, DateTimeOffset original)
+    {
+        var next = DateTime.SpecifyKind(day.Date + original.TimeOfDay, DateTimeKind.Unspecified);
+        var zone = TimeZoneInfo.Local;
+        if (zone.IsInvalidTime(next)) next = next.AddHours(1);
+        return new DateTimeOffset(next,zone.GetUtcOffset(next));
     }
 
     private static DateTimeOffset AdvanceMonthly(

@@ -10,6 +10,7 @@ namespace DeskBox.Core.Persistence;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
     WriteIndented = true)]
+[JsonSerializable(typeof(LayeredPlacementBackup[]), TypeInfoPropertyName = "LayeredPlacements")]
 [JsonSerializable(
     typeof(WidgetLayoutDocument),
     TypeInfoPropertyName = "WidgetLayoutDocument")]
@@ -29,6 +30,9 @@ internal sealed partial class WidgetLayoutJsonContext : JsonSerializerContext
 /// </summary>
 internal sealed class WidgetLayoutDocument
 {
+    [JsonIgnore]
+    internal bool PredatesAdaptiveLayout { get; set; }
+
     public int SchemaVersion { get; set; } = WidgetLayoutStore.CurrentSchemaVersion;
 
     // required, not defaulted: a document without a `layout` key must fail
@@ -49,6 +53,9 @@ public sealed class WidgetLayoutLoadResult
     /// <inheritdoc cref="WidgetLayoutStore.IsAuthoritative"/>
     public required bool Authoritative { get; init; }
 
+    /// <summary>A temporary fallback is available for display only. Reload before editing.</summary>
+    internal bool ReadIncomplete { get; init; }
+
     /// <summary>
     /// File data needed structural fix-ups (null-filled collections, a stale
     /// schema stamp) — the caller should persist once it finishes adopting.
@@ -66,12 +73,13 @@ public sealed class WidgetLayoutLoadResult
 /// reports <see cref="IsAuthoritative"/>, so an interrupted migration loses
 /// nothing and the next launch retries.
 /// </summary>
-public sealed class WidgetLayoutStore
+public sealed partial class WidgetLayoutStore
 {
     internal const int CurrentSchemaVersion = 3;
 
     private readonly string _layoutPath;
     private int _loadedSchemaVersion = CurrentSchemaVersion;
+    private bool _readIncomplete;
 
     public WidgetLayoutStore(string? layoutPath = null)
     {
@@ -89,13 +97,10 @@ public sealed class WidgetLayoutStore
     public bool IsAuthoritative { get; private set; }
 
     /// <summary>
-    /// False when the loaded file was stamped by a schema NEWER than this
-    /// build understands. The typed slice round-trips only the fields it
-    /// knows, so writing it back would silently discard the newer fields —
-    /// the store refuses to overwrite and the pristine file remains the
-    /// authority for a future build that can read it.
+    /// Writing a partial read could overwrite a newer primary with its backup.
+    /// A future schema also stays read-only to preserve its unknown fields.
     /// </summary>
-    internal bool CanWrite => _loadedSchemaVersion <= CurrentSchemaVersion;
+    internal bool CanWrite => !_readIncomplete && _loadedSchemaVersion <= CurrentSchemaVersion;
 
     /// <summary>The schema version stamped on the loaded file, for diagnostics.</summary>
     internal int LoadedSchemaVersion => _loadedSchemaVersion;
@@ -117,6 +122,10 @@ public sealed class WidgetLayoutStore
                 WidgetLayoutJsonContext.Default.WidgetLayoutDocument);
             if (document?.Layout is { })
             {
+                // Older writers omit the preference entirely. An explicit false
+                // in a modern document must never be interpreted as a rollback.
+                document.PredatesAdaptiveLayout = !document.Layout.AdaptiveDisplayLayout &&
+                    !json.Contains("\"adaptiveDisplayLayout\"", StringComparison.OrdinalIgnoreCase);
                 return document;
             }
 
@@ -185,6 +194,22 @@ public sealed class WidgetLayoutStore
                 static () => new WidgetLayoutDocument { Layout = new WidgetLayoutSettingsSlice() },
                 "WidgetLayout");
 
+        _readIncomplete = result.ReadIncomplete;
+        if (_readIncomplete)
+        {
+            // Never run adoption or rollback recovery on a backup seen while
+            // the current file is inaccessible, even if it looks like v1.
+            IsAuthoritative = false;
+            var fallback = result.Source == ResilientJsonLoadSource.Backup ? result.Value.Layout : legacySeed;
+            if (result.Source == ResilientJsonLoadSource.Backup) NormalizeStructure(fallback);
+            return new WidgetLayoutLoadResult
+            {
+                Data = fallback,
+                Authoritative = false,
+                ReadIncomplete = true
+            };
+        }
+
         if (result.Source is ResilientJsonLoadSource.Primary or ResilientJsonLoadSource.Backup)
         {
             WidgetLayoutSettingsSlice layout = result.Value.Layout ?? new WidgetLayoutSettingsSlice();
@@ -220,13 +245,17 @@ public sealed class WidgetLayoutStore
 
             _loadedSchemaVersion = result.Value.SchemaVersion;
             IsAuthoritative = true;
+            bool normalizedLayout = NormalizeStructure(layout);
+            if (result.Source == ResilientJsonLoadSource.Primary && CanWrite &&
+                result.Value.PredatesAdaptiveLayout && _loadedSchemaVersion == CurrentSchemaVersion)
+                normalizedLayout |= await TryRestoreLayeredPlacementsAsync(layout);
             return new WidgetLayoutLoadResult
             {
                 Data = layout,
                 Authoritative = true,
                 // An older stamp is lifted to current on the next save; a
                 // NEWER one is left alone entirely (see CanWrite).
-                NeedsPersist = NormalizeStructure(layout) ||
+                NeedsPersist = normalizedLayout ||
                                result.Value.SchemaVersion < CurrentSchemaVersion
             };
         }
@@ -357,7 +386,9 @@ public sealed class WidgetLayoutStore
     /// files.
     /// </summary>
     public Task SaveAsync(Func<string, Task> writeTempFileAsync) =>
-        ResilientJsonStore.SaveAsync(_layoutPath, writeTempFileAsync);
+        CanWrite
+            ? ResilientJsonStore.SaveAsync(_layoutPath, writeTempFileAsync)
+            : Task.FromException(new InvalidOperationException("The widget layout is read-only."));
 
     /// <summary>
     /// Same load-bearing semantics as <c>SettingsService.SaveCheckedAsync</c>:
@@ -368,8 +399,9 @@ public sealed class WidgetLayoutStore
     {
         if (!CanWrite)
         {
-            App.Log(
-                $"[WidgetLayout] Refusing to overwrite a schema " +
+            App.Log(_readIncomplete
+                ? "[WidgetLayout] Reload the complete layout before saving."
+                : $"[WidgetLayout] Refusing to overwrite a schema " +
                 $"{_loadedSchemaVersion} file (this build understands " +
                 $"{CurrentSchemaVersion}); leaving it pristine.");
             // Honest answer: nothing was committed, so the caller must not

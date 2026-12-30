@@ -54,11 +54,13 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     private object[]? _cachedVisibleItemsSource;
     private readonly Dictionary<string, QuickCaptureItemViewModel> _itemViewModelCache = new(StringComparer.Ordinal);
 
-    public ObservableCollection<QuickCaptureItemViewModel> Items { get; } = [];
+    private readonly ContentListProjection<QuickCaptureItemViewModel> _visibleRows = [];
+    public ObservableCollection<QuickCaptureItemViewModel> Items => _visibleRows;
 
-    // ItemsControl.ItemsSource is object-valued at the WinRT ABI boundary.
-    // Keep the typed collection for product logic and project a concrete
-    // object array for runtime Binding in Native AOT builds.
+    public object PresentedRows => _visibleRows.Presentation;
+
+    // Keep an independent, memoized array for snapshot callers and for the
+    // native fallback on systems that cannot project collection notifications.
     public object[] VisibleItemsSource => _cachedVisibleItemsSource ??= Items.Cast<object>().ToArray();
 
     public WidgetConfig Config { get; }
@@ -246,7 +248,8 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-    public string SearchScopeText => _localizationService.T("QuickCapture.SearchScope");
+    public string SearchScopeText => ShowArchived ? _localizationService.T("QuickCapture.ArchivedFilter")
+        : IsPinnedView ? PinnedTabLabelText : RecordsTabLabelText;
 
     public Visibility SearchScopeVisibility => HasSearchText ? Visibility.Visible : Visibility.Collapsed;
 
@@ -260,11 +263,13 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
                 return;
             }
 
+            if (value == QuickCaptureViewMode.Pinned && ShowArchived) ShowArchived = false;
             if (!SetProperty(ref _selectedView, value))
             {
                 return;
             }
 
+            OnPropertyChanged(nameof(SearchScopeText));
             ScheduleCurrentViewSave();
             OnPropertyChanged(nameof(IsRecordsView));
             OnPropertyChanged(nameof(IsPinnedView));
@@ -510,6 +515,11 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
         ? _localizationService.Format("QuickCapture.Tab.Pinned", PinnedCount)
         : PinnedTabLabelText;
 
+    public string EmptyStateHint => _localizationService.T(
+        HasSearchText ? "QuickCapture.Empty.SearchText" :
+        HasActiveFilter ? "Content.Empty.Filter" :
+        IsPinnedView ? "QuickCapture.Empty.PinnedText" : "QuickCapture.Empty.RecordsText");
+
     public string EmptyStateTitle
     {
         get => _emptyStateTitle;
@@ -559,6 +569,7 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
 
     internal void ReleaseAttachmentThumbnails()
     {
+        _noteIndex = null;
         _cachedData = null;
         _lastProjectedData = null;
         _lastProjectedView = null;

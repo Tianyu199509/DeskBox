@@ -18,7 +18,7 @@ public partial class App
 
         if (_searchPopupWindow?.IsPopupVisible == true)
         {
-            _searchPopupWindow.HidePopup();
+            _searchPopupWindow.TogglePopup();
             return Task.CompletedTask;
         }
 
@@ -203,7 +203,7 @@ public partial class App
             NotifyMemoryCleanupActivity();
             ScheduleBackgroundMemoryCleanup("search-popup-closed");
         });
-        viewModel.HidePopupCallback = () => popup.HidePopup();
+        viewModel.HidePopupCallback = popup.AutoHidePopup;
         stopwatch.Stop();
         Log($"[Search] Popup shell created in {stopwatch.ElapsedMilliseconds} ms");
         PerformanceLogger.SampleMemory("search-popup-created");
@@ -348,11 +348,17 @@ public partial class App
             OpenSearchPopupCore(query);
             return;
         }
-        try { await OpenWidgetSearchResultAsync(item); }
+        try
+        {
+            var history = SettingsService.Settings.Search.SearchSaveHistory ? EnsureSearchHistoryService() : null;
+            var generation = history?.ResultGeneration;
+            if (await OpenWidgetSearchResultAsync(item) && SettingsService.Settings.Search.SearchSaveHistory)
+                history?.RecordResult(item, generation);
+        }
         catch (Exception ex) { Log($"[Search] Recent item open failed ({ex.GetType().Name})."); }
     }
 
-    private async Task OpenWidgetSearchResultAsync(Models.SearchResultItem item)
+    private async Task<bool> OpenWidgetSearchResultAsync(Models.SearchResultItem item)
     {
         // Leave the input callback before launching a file or changing windows.
         await Task.Yield();
@@ -362,15 +368,11 @@ public partial class App
             case Models.SearchResultKind.QuickCapture:
             case Models.SearchResultKind.CustomWidget:
                 await HandleSearchContentAsync(item);
-                if (SettingsService.Settings.Search.SearchSaveHistory)
-                {
-                    EnsureSearchHistoryService()?.RecordResult(item);
-                }
-                break;
+                return true;
 
             case Models.SearchResultKind.Action when !string.IsNullOrWhiteSpace(item.ActionId):
                 await HandleSearchActionAsync(item.ActionId);
-                break;
+                return true;
 
             case Models.SearchResultKind.PackagedApp:
             case Models.SearchResultKind.File:
@@ -383,14 +385,11 @@ public partial class App
                         DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
                             "search-open-unconfirmed", LocalizationService.T("Widget.OpenItemUnconfirmed"),
                             DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), SettingsService);
-                        break;
+                        return false;
                     }
                     if (opened != DeskBox.Services.FileService.OpenItemResult.OpenedOrHandled)
                         throw new InvalidOperationException($"Search result open failed ({opened}).");
-                    if (SettingsService.Settings.Search.SearchSaveHistory)
-                    {
-                        EnsureSearchHistoryService()?.RecordResult(item);
-                    }
+                    return true;
                 }
                 else if (!string.IsNullOrWhiteSpace(item.Title))
                 {
@@ -400,8 +399,9 @@ public partial class App
 
             case Models.SearchResultKind.Clipboard when !string.IsNullOrWhiteSpace(item.ClipboardItemId):
                 await HandleSearchActionAsync("clipboard-copy:" + item.ClipboardItemId);
-                break;
+                return true;
         }
+        return false;
     }
 
     // Both widget callbacks and popup teardown run on the UI thread. Idle popup
@@ -573,7 +573,7 @@ public partial class App
                 }
                 else
                 {
-                    settingsService.Settings.Search.SearchDesktopPrivacyMask = masked;
+                    settingsService.EditSearchSettings(search => search.SearchDesktopPrivacyMask = masked);
                     settingsService.SaveDebounced();
                 }
             },

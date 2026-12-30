@@ -173,15 +173,27 @@ public sealed class GlanceWidgetContentAdapter :
         }
 
         string? path = ViewModel.CurrentImagePath;
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        if (string.IsNullOrWhiteSpace(path))
         {
             ClearCompactBackgroundCache();
             return null;
         }
 
-        GlanceCompactBackgroundRequest? pendingRequest = _compactBackgroundState.BeginRequest(
-            path,
-            decodePixelWidth);
+        GlanceCompactBackgroundRequest? pendingRequest;
+        try
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists)
+            {
+                ClearCompactBackgroundCache();
+                return null;
+            }
+            pendingRequest = _compactBackgroundState.BeginRequest(path, decodePixelWidth, file.LastWriteTimeUtc.Ticks);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return _compactBackgroundState.ActiveImage as ImageSource;
+        }
         if (pendingRequest is not { } request)
         {
             return _compactBackgroundState.ActiveImage as ImageSource;
@@ -210,7 +222,6 @@ public sealed class GlanceWidgetContentAdapter :
                         ViewModel.NotifyCompactBackgroundReady();
                     }
                 };
-                bitmap.ImageFailed += (_, _) => _compactBackgroundState.OnFailed(request.Token);
             }
             else
             {
@@ -222,16 +233,34 @@ public sealed class GlanceWidgetContentAdapter :
             // capsule has shown. On subsequent image switches we keep returning
             // the previous decoded bitmap until ImageOpened promotes the new
             // frame, avoiding blank flashes mid-decode.
-            _ = GlanceImageStreamLoader.LoadAsync(bitmap, path);
+            _ = StartCompactImageAsync(bitmap, path, request.Token);
             PerformanceLogger.RecordGlanceCompactBackgroundDecode();
         }
         catch (Exception ex)
         {
-            _compactBackgroundState.OnFailed(request.Token);
+            OnCompactImageFailed(request.Token);
             App.LogVerbose($"[GlanceWidget] Compact background failed for '{path}': {ex.Message}");
         }
 
         return _compactBackgroundState.ActiveImage as ImageSource;
+    }
+
+    private async Task StartCompactImageAsync(BitmapImage bitmap, string path, int token)
+    {
+        // A failed stream can still use the URI fallback. Retire the request
+        // only when both attempts fail, including an asynchronous URI error.
+        bitmap.ImageFailed += (_, _) =>
+        {
+            if (bitmap.UriSource is not null) OnCompactImageFailed(token);
+        };
+        if (!await GlanceImageStreamLoader.LoadAsync(bitmap, path)) OnCompactImageFailed(token);
+    }
+
+    private void OnCompactImageFailed(int token)
+    {
+        if (!_compactBackgroundState.OnFailed(token)) return;
+        SetCompactBackgroundEstimatedBytes(0);
+        if (_isCompactCollapsed && _isWindowVisible) ViewModel.NotifyCompactBackgroundReady();
     }
 
     private void SetCompactBackgroundEstimatedBytes(long estimatedBytes)

@@ -1,4 +1,3 @@
-using System.Numerics;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
@@ -7,7 +6,6 @@ using DeskBox.ViewModels;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
@@ -17,6 +15,27 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class QuickCaptureSurfaceContent
 {
+    private Func<bool> CaptureInlineAttachmentTarget()
+    {
+        var editor = InlineComposerTextBox;
+        var model = ViewModel;
+        long session = _inlinePasteSession;
+        return () => !_isDisposed && IsLoaded && model == ViewModel && session == _inlinePasteSession &&
+            _isInlineComposerOpen && !IsInlineSubmissionActive && !_inlineCreation.HasReceipt && editor == InlineComposerTextBox;
+    }
+
+    private Func<bool> CaptureDetailAttachmentTarget()
+    {
+        var editor = DetailMarkdownEditor;
+        long? session = editor?.PasteSession;
+        var model = ViewModel;
+        var id = _detailItem?.Id;
+        bool editing = _isDetailEditing, draft = _isCreatingDetail;
+        return () => !_isDisposed && IsLoaded && model == ViewModel && editor == DetailMarkdownEditor &&
+            editor?.PasteSession == session && _isDetailEditing == editing && _isCreatingDetail == draft &&
+            _detailItem?.Id == id && !(draft && (_isSavingDetail || _detailCreation.HasClaim));
+    }
+
     private void WireDetailEditorOptimizationEvents(MarkdownSourceEditor editor)
     {
         editor.CancelRequested += DetailMarkdownEditor_CancelRequested;
@@ -46,160 +65,92 @@ public sealed partial class QuickCaptureSurfaceContent
     }
 
     private async void DetailMarkdownEditor_RichPasteRequested(
-        object? sender,
-        MarkdownClipboardPasteEventArgs e)
+        object? sender, MarkdownClipboardPasteEventArgs e)
     {
-        if (_isDisposed || !_isDetailEditing)
-        {
-            return;
-        }
+        if (_isDisposed || !_isDetailEditing || sender is not MarkdownSourceEditor editor) return;
+        var target = _detailItem;
+        bool draft = _isCreatingDetail;
+        if (!draft && target is null) return;
+        var Current = CaptureDetailAttachmentTarget();
+        if (editor != DetailMarkdownEditor || !Current()) return;
 
         var deferral = e.GetDeferral();
         try
         {
-            if (DeskBoxDragData.HasDroppedFiles(e.DataView))
+            using var paste = await QuickCapturePaste.ReadAttachmentsAsync(e.DataView);
+            if (!Current() || paste.IsEmpty) return;
+            if (draft)
             {
-                using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
-                if (batch.Files.Count > 0)
+                if (await paste.AppendToDraftAsync(_pendingDetailAttachments, Current))
                 {
-                    if (_isCreatingDetail || _detailItem is null)
-                    {
-                        foreach (DroppedFilePath file in batch.Files)
-                        {
-                            if (!_pendingDetailAttachments.Any(existing =>
-                                    string.Equals(existing.Path, file.Path, StringComparison.OrdinalIgnoreCase)))
-                            {
-                                _pendingDetailAttachments.Add(file);
-                            }
-                        }
-
-                        MarkDetailDirty();
-                    }
-                    else
-                    {
-                        _detailItem = await ViewModel.AddAttachmentsAsync(_detailItem, batch.Files) ?? _detailItem;
-                    }
-
+                    MarkDetailDirty();
                     RefreshDetailAttachments();
                     e.Handled = true;
-                    return;
                 }
+                return;
             }
 
-            byte[]? pngBytes = await QuickCaptureService.TryExtractClipboardPngBytesAsync(e.DataView);
-            if (pngBytes is { Length: > 0 })
-            {
-                if (_isCreatingDetail || _detailItem is null)
-                {
-                    DroppedFilePath? tempFile =
-                        await QuickCaptureWidgetViewModel.SaveClipboardImageBytesToTempFileAsync(pngBytes);
-                    if (tempFile is not null)
-                    {
-                        _pendingDetailAttachments.Add(tempFile);
-                        MarkDetailDirty();
-                        RefreshDetailAttachments();
-                        e.Handled = true;
-                    }
-                }
-                else
-                {
-                    QuickCaptureItemViewModel? updated =
-                        await ViewModel.AddClipboardImageBytesAttachmentAsync(_detailItem, pngBytes);
-                    if (updated is not null)
-                    {
-                        _detailItem = updated;
-                        RefreshDetailAttachments();
-                        RaiseFeedback(
-                            T("QuickCapture.PastedScreenshot"),
-                            WidgetFeedbackSeverity.Success,
-                            "quick-paste-screenshot");
-                        e.Handled = true;
-                    }
-                }
-            }
+            var updated = paste.Image is { } png
+                ? await ViewModel.AddClipboardImageBytesAttachmentAsync(target!, png)
+                : await ViewModel.AddAttachmentsAsync(target!, paste.Files);
+            if (!Current() || updated is null || updated.Id != target!.Id) return;
+            _detailItem = updated;
+            RefreshDetailAttachments();
+            if (paste.Image is not null)
+                RaiseFeedback(T("QuickCapture.PastedScreenshot"), WidgetFeedbackSeverity.Success, "quick-paste-screenshot");
+            e.Handled = true;
         }
         catch (Exception ex)
         {
-            App.Log($"[QuickCaptureSurface] Rich paste failed: {ex.Message}");
-            RaiseFeedback(
-                T("Common.OperationFailedRetry"),
-                WidgetFeedbackSeverity.Error,
-                "quick-paste-error");
+            App.Log($"[QuickCaptureSurface] Rich paste failed hr=0x{ex.HResult:X8}");
+            if (Current()) RaiseFeedback(T("Common.OperationFailedRetry"), WidgetFeedbackSeverity.Error, "quick-paste-error");
         }
-        finally
-        {
-            deferral.Complete();
-        }
+        finally { deferral.Complete(); }
     }
 
     private async Task<bool> TryPasteIntoListAsync()
     {
-        var dataView = Platform.ClipboardAccess.TryGetContent();
-
-        if (dataView is null)
-        {
-            return false;
-        }
-
+        var dataView = ClipboardAccess.TryGetContent();
+        if (dataView is null) return false;
+        var model = ViewModel;
+        var view = model.SelectedView;
+        bool Current() => !_isDisposed && IsLoaded && model == ViewModel && model.SelectedView == view &&
+            ListPage.Visibility == Visibility.Visible;
         try
         {
-            if (DeskBoxDragData.HasDroppedFiles(dataView))
+            if (QuickCapturePaste.PreferText(dataView))
             {
-                using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(dataView);
-                if (batch.Files.Count > 0)
+                var text = (await ClipboardAccess.ReadTextAsync(dataView))?.Trim();
+                if (!Current() || string.IsNullOrEmpty(text)) return false;
+                var result = await model.AddDetailedItemWithResultAsync(null, text,
+                    QuickCaptureAppearancePreset.Default, model.EditorContentFormat);
+                if (Current())
                 {
-                    return await ImportNativeDroppedFilesAsync(batch.Files, targetItem: null);
+                    ReportBodyTruncation(result);
+                    if (result.Saved) RaiseFeedback(T("QuickCapture.Saved"), WidgetFeedbackSeverity.Success, "quick-paste-text");
                 }
+                return result.Saved;
             }
 
-            if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
-            {
-                string text = (await Platform.ClipboardAccess.ReadTextAsync(dataView))?.Trim() ?? string.Empty;
-                if (!string.IsNullOrWhiteSpace(text))
-                {
-                    QuickCaptureWriteResult res = await ViewModel.AddDetailedItemWithResultAsync(
-                        null,
-                        text,
-                        QuickCaptureAppearancePreset.Default,
-                        ViewModel.EditorContentFormat);
-                    ReportBodyTruncation(res);
-                    if (res.Saved)
-                    {
-                        RaiseFeedback(
-                            T("QuickCapture.Saved"),
-                            WidgetFeedbackSeverity.Success,
-                            "quick-paste-text");
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-
-            byte[]? pngBytes = await QuickCaptureService.TryExtractClipboardPngBytesAsync(dataView);
-            if (pngBytes is { Length: > 0 })
-            {
-                QuickCaptureItemViewModel? created = await ViewModel.AddClipboardImageBytesAsync(pngBytes);
-                if (created is not null)
-                {
-                    RaiseFeedback(
-                        T("QuickCapture.PastedScreenshot"),
-                        WidgetFeedbackSeverity.Success,
-                        "quick-paste-screenshot");
-                    return true;
-                }
-            }
+            // Ctrl+V on the list always creates a list entry. The active
+            // editor may change during clipboard access, so do not reroute
+            // through drag/drop hit testing on completion.
+            using var paste = await QuickCapturePaste.ReadAttachmentsAsync(dataView);
+            if (!Current() || paste.IsEmpty) return false;
+            var created = paste.Image is { } png
+                ? await model.AddClipboardImageBytesAsync(png)
+                : await model.AddItemWithAttachmentsAsync(paste.Files);
+            if (Current() && created is not null)
+                RaiseFeedback(T(paste.Image is null ? "QuickCapture.Saved" : "QuickCapture.PastedScreenshot"),
+                    WidgetFeedbackSeverity.Success, "quick-list-paste");
+            return created is not null;
         }
         catch (Exception ex)
         {
-            App.Log($"[QuickCaptureSurface] List paste failed: {ex.Message}");
-            RaiseFeedback(
-                T("Common.OperationFailedRetry"),
-                WidgetFeedbackSeverity.Error,
-                "quick-list-paste-error");
+            App.Log($"[QuickCaptureSurface] List paste failed hr=0x{ex.HResult:X8}");
+            if (Current()) RaiseFeedback(T("Common.OperationFailedRetry"), WidgetFeedbackSeverity.Error, "quick-list-paste-error");
+            return false;
         }
-
-        return false;
     }
 
     private void ResponsiveContentGrid_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -371,10 +322,11 @@ public sealed partial class QuickCaptureSurfaceContent
             return;
         }
 
+        if (ItemsList.ItemsPanelRoot is not Panel panel) return;
         bool hasKeyboardFocus = HasOwnerKeyboardFocus();
-        foreach (QuickCaptureItemViewModel item in ViewModel.Items)
+        foreach (UIElement child in panel.Children)
         {
-            if (ItemsList.ContainerFromItem(item) is ListViewItem container)
+            if (child is ListViewItem container)
             {
                 if (FindQuickCaptureVisualChild<FrameworkElement>(container, "SelectionIndicator") is { } indicator)
                 {
@@ -404,87 +356,11 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private void PlaySinglePaneNavigationTransition(bool enteringDetail)
     {
-        if (_isDisposed ||
-            _isDualPane ||
-            !IsLoaded ||
-            _isCompactCollapsed ||
-            _isResponsiveLayoutTransitionActive)
-        {
-            return;
-        }
+        if (_isDisposed || _isDualPane || !IsLoaded || _isCompactCollapsed ||
+            _isResponsiveLayoutTransitionActive || _isInteractiveResizeActive) return;
 
-        UIElement target = enteringDetail ? DetailPage : ListPage;
-        UIElement other = enteringDetail ? ListPage : DetailPage;
-        DetailPageTransitionHelper.Reset(other);
-        if (!WindowsCompatibilityService.AreAnimationsEnabled)
-        {
-            DetailPageTransitionHelper.Reset(target);
-            return;
-        }
-
-        ElementCompositionPreview.SetIsTranslationEnabled(target, true);
-        var visual = ElementCompositionPreview.GetElementVisual(target);
-        var compositor = visual.Compositor;
-        visual.StopAnimation("Opacity");
-        visual.StopAnimation("Translation");
-
-        var easing = compositor.CreateCubicBezierEasingFunction(
-            new Vector2(0.16f, 1f),
-            new Vector2(0.3f, 1f));
-        var opacityAnimation = compositor.CreateScalarKeyFrameAnimation();
-        opacityAnimation.Duration = TimeSpan.FromMilliseconds(160);
-        opacityAnimation.InsertKeyFrame(0f, 0.32f);
-        opacityAnimation.InsertKeyFrame(1f, 1f, easing);
-
-        var translationAnimation = compositor.CreateVector3KeyFrameAnimation();
-        translationAnimation.Duration = TimeSpan.FromMilliseconds(160);
-        translationAnimation.InsertKeyFrame(0f, new Vector3(enteringDetail ? 14f : -14f, 0f, 0f));
-        translationAnimation.InsertKeyFrame(1f, Vector3.Zero, easing);
-
-        target.Opacity = 1;
-        target.Translation = Vector3.Zero;
-        visual.Opacity = 1f;
-        visual.StartAnimation("Opacity", opacityAnimation);
-        visual.StartAnimation("Translation", translationAnimation);
-    }
-
-    private static void PlayExpandEntranceAnimation(UIElement? element)
-    {
-        if (element is null)
-        {
-            return;
-        }
-
-        if (!WindowsCompatibilityService.AreAnimationsEnabled)
-        {
-            DetailPageTransitionHelper.Reset(element);
-            return;
-        }
-
-        ElementCompositionPreview.SetIsTranslationEnabled(element, true);
-        var visual = ElementCompositionPreview.GetElementVisual(element);
-        var compositor = visual.Compositor;
-        visual.StopAnimation("Opacity");
-        visual.StopAnimation("Translation");
-
-        var easing = compositor.CreateCubicBezierEasingFunction(
-            new Vector2(0.16f, 1f),
-            new Vector2(0.3f, 1f));
-        var opacityAnimation = compositor.CreateScalarKeyFrameAnimation();
-        opacityAnimation.Duration = TimeSpan.FromMilliseconds(140);
-        opacityAnimation.InsertKeyFrame(0f, 0f);
-        opacityAnimation.InsertKeyFrame(1f, 1f, easing);
-
-        var translationAnimation = compositor.CreateVector3KeyFrameAnimation();
-        translationAnimation.Duration = TimeSpan.FromMilliseconds(140);
-        translationAnimation.InsertKeyFrame(0f, new Vector3(0f, -6f, 0f));
-        translationAnimation.InsertKeyFrame(1f, Vector3.Zero, easing);
-
-        element.Opacity = 1;
-        element.Translation = Vector3.Zero;
-        visual.Opacity = 1f;
-        visual.StartAnimation("Opacity", opacityAnimation);
-        visual.StartAnimation("Translation", translationAnimation);
+        WidgetEditorMotion.Reset(enteringDetail ? ListPage : DetailPage);
+        WidgetEditorMotion.Navigate(enteringDetail ? DetailPage : ListPage, enteringDetail);
     }
 
     private static T? FindFirstDescendantOfType<T>(DependencyObject root)

@@ -24,13 +24,20 @@ public sealed partial class MarkdownSourceEditor : UserControl
     private const double FormattingButtonSpacing = 1;
 
     private bool _isSynchronizingText;
-    private bool _isApplyingTextLimit;
     private bool _isTextLimitUpdateQueued;
     private EditorViewportSnapshot? _lastEditorViewport;
     private EditorViewportSnapshot? _pendingCommandViewport;
     private Func<string, string>? _textResolver;
     private int _textRevision;
-    private bool _isTextCompositionActive;
+    private readonly EditorCompositionSession _composition = new();
+    internal long PasteSession { get; private set; }
+
+    internal void ResetPasteTarget()
+    {
+        PasteSession++;
+        _composition.Reset();
+        _isEditorPointerActive = false;
+    }
     private bool _isEditorPointerActive;
     private bool _visualHandlersReleased;
     private readonly PointerEventHandler _toolbarPointerPressedHandler;
@@ -78,25 +85,15 @@ public sealed partial class MarkdownSourceEditor : UserControl
             KeyUpEvent,
             _editorKeyUpHandler,
             handledEventsToo: true);
-        EditorTextBox.TextCompositionStarted += EditorTextBox_TextCompositionStarted;
-        EditorTextBox.TextCompositionEnded += EditorTextBox_TextCompositionEnded;
+        EditorTextBox.PointerCanceled += EditorPointerInterrupted;
+        EditorTextBox.PointerCaptureLost += EditorPointerInterrupted;
+        _composition.Attach(EditorTextBox, _ => QueueEditorViewportCapture());
         InitializeSmartEditing();
         ApplyToolbarVisibility();
         ApplyLocalizedText();
     }
 
-    private void EditorTextBox_TextCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args)
-    {
-        _isTextCompositionActive = true;
-        DeskBox.Helpers.ImeCompositionGuard.NotifyCompositionStarted(sender);
-    }
-
-    private void EditorTextBox_TextCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
-    {
-        _isTextCompositionActive = false;
-        DeskBox.Helpers.ImeCompositionGuard.NotifyCompositionEnded(sender, recordGrace: true);
-        QueueEditorViewportCapture();
-    }
+    private void EditorPointerInterrupted(object sender, PointerRoutedEventArgs e) => _isEditorPointerActive = false;
 
     internal void ReleaseVisualHandlers()
     {
@@ -120,8 +117,9 @@ public sealed partial class MarkdownSourceEditor : UserControl
         EditorTextBox.SelectionChanged -= EditorTextBox_SelectionChanged;
         EditorTextBox.BeforeTextChanging -= EditorTextBox_BeforeTextChanging;
         EditorTextBox.TextChanged -= EditorTextBox_TextChanged;
-        EditorTextBox.TextCompositionStarted -= EditorTextBox_TextCompositionStarted;
-        EditorTextBox.TextCompositionEnded -= EditorTextBox_TextCompositionEnded;
+        EditorTextBox.PointerCanceled -= EditorPointerInterrupted;
+        EditorTextBox.PointerCaptureLost -= EditorPointerInterrupted;
+        _composition.Detach();
         Bindings.StopTracking();
         Content = null;
     }
@@ -167,6 +165,12 @@ public sealed partial class MarkdownSourceEditor : UserControl
         typeof(bool),
         typeof(MarkdownSourceEditor),
         new PropertyMetadata(false));
+
+    // UIA, paste, or a commit gesture may arrive before the queued
+    // TextChanged notification has propagated to the dependency property.
+    internal string TextAtCommit => EditorTextBox?.Text ?? Text;
+
+    internal string ReadForSave(string? original) => DeskBox.Helpers.EditorLineBreaks.Restore(TextAtCommit, original);
 
     public string Text
     {
@@ -550,15 +554,18 @@ public sealed partial class MarkdownSourceEditor : UserControl
 
     private void EditorTextBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        UpdateLargeDocumentBehavior(EditorTextBox.Text.Length);
+        string current = EditorTextBox.Text;
+        UpdateLargeDocumentBehavior(current.Length);
         HideSelectionBubble();
-        if (_isSynchronizingText)
+        // WinUI can deliver TextChanged after the property setter and the
+        // surrounding editor load have returned. That echo is not a new edit.
+        if (_isSynchronizingText || EditorLineBreaks.MatchesProjection(current, Text))
         {
             return;
         }
 
         _textRevision++;
-        SetValue(TextProperty, EditorTextBox.Text);
+        SetValue(TextProperty, current);
         EditorTextChanged?.Invoke(this, EventArgs.Empty);
         QueueEditorViewportCapture();
     }
@@ -567,54 +574,22 @@ public sealed partial class MarkdownSourceEditor : UserControl
         TextBox sender,
         TextBoxBeforeTextChangingEventArgs args)
     {
-        if (_isApplyingTextLimit ||
-            _isTextCompositionActive ||
+        if (_isSynchronizingText || _composition.Active ||
             args.NewText.Length <= MarkdownDocumentService.MaxCharacters ||
-            ContainsInlineDataImage(args.NewText))
-        {
-            return;
-        }
+            ContainsInlineDataImage(args.NewText)) return;
 
+        // Never replace the previous note with a prefix. BeforeTextChanging
+        // keeps the existing text/selection intact while the caller offers a copy.
         args.Cancel = true;
-        if (_isTextLimitUpdateQueued)
-        {
-            return;
-        }
-
+        if (_isTextLimitUpdateQueued) return;
         _isTextLimitUpdateQueued = true;
-        string truncated = TruncateText(args.NewText);
-        DispatcherQueue.TryEnqueue(() =>
+        string attempted = args.NewText;
+        if (!DispatcherQueue.TryEnqueue(() =>
         {
             _isTextLimitUpdateQueued = false;
-            if (_visualHandlersReleased)
-            {
-                return;
-            }
-
-            _isApplyingTextLimit = true;
-            try
-            {
-                EditorTextBox.Text = truncated;
-                EditorTextBox.Select(truncated.Length, 0);
-            }
-            finally
-            {
-                _isApplyingTextLimit = false;
-            }
-
-            TextTruncated?.Invoke(this, EventArgs.Empty);
-        });
-    }
-
-    private static string TruncateText(string text)
-    {
-        int length = MarkdownDocumentService.MaxCharacters;
-        if (char.IsHighSurrogate(text[length - 1]) && char.IsLowSurrogate(text[length]))
-        {
-            length--;
-        }
-
-        return text[..length];
+            if (!_visualHandlersReleased)
+                TextTruncated?.Invoke(this, new MarkdownOverflowEventArgs(attempted));
+        })) _isTextLimitUpdateQueued = false;
     }
 
     private static bool ContainsInlineDataImage(string text) =>
@@ -727,8 +702,7 @@ public sealed partial class MarkdownSourceEditor : UserControl
     {
         bool control = IsKeyDown(VirtualKey.Control);
         bool shift = IsKeyDown(VirtualKey.Shift);
-        if (_isTextCompositionActive ||
-            DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
+        if (_composition.Ignores(e))
         {
             return;
         }
@@ -1004,4 +978,9 @@ public sealed partial class MarkdownSourceEditor : UserControl
         double HorizontalOffset,
         double VerticalOffset,
         int TextRevision);
+}
+
+internal sealed class MarkdownOverflowEventArgs(string fullText) : EventArgs
+{
+    internal string FullText { get; } = fullText;
 }

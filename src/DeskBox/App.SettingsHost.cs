@@ -315,7 +315,7 @@ public partial class App
         // to the single writer. The payload carries the live widget-layout
         // slice inside the AppSettings graph.
         (bool snapshotOk, string? snapshotJson, string? snapshotError) =
-            await client.RequestAsync(SettingsIpcMethods.SettingsSnapshot);
+            await client.RequestAsync(SettingsIpcMethods.SettingsSnapshot, HostPreferenceCommit.Protocol);
         if (!snapshotOk || string.IsNullOrEmpty(snapshotJson))
         {
             throw new InvalidOperationException(
@@ -323,6 +323,12 @@ public partial class App
         }
 
         settings.AdoptExternalSnapshot(snapshotJson);
+        // A previous writer can treat even a preview as a recording or
+        // desktop permission change. Exit before registering the mirror
+        // for flush or previews. The resident process handles a pre-boot
+        // exit by opening its own matching in-process settings window.
+        if (!settings.SupportsHostPreferenceCommits)
+            throw new InvalidOperationException("Settings writer lacks protected preference commits.");
         Log("[SettingsHost] Settings adopted from main-process snapshot");
 
         try
@@ -429,28 +435,23 @@ public partial class App
                 return;
             }
 
-            if (SettingsIpcReloadPayload.TryParse(payload, out _, out long? hostCommitId) &&
-                hostCommitId is { } hostId &&
-                settings.IsLatestOutboundCommit(hostId))
-            {
-                return;
-            }
+            if (!settings.IsHostReloadEcho(payload)) PostSettingsReload();
+        };
 
+        void PostSettingsReload()
+        {
             UiDispatcherQueue.TryEnqueue(async () =>
             {
+                if (_settingsHostExitStarted) return;
                 try
                 {
                     string beforeTheme = settings.Settings.Theme;
                     string beforeAccent = settings.Settings.AccentColorMode;
                     string beforeCustomAccent = settings.Settings.CustomAccentColor;
                     string beforeLanguage = settings.Settings.Language;
-                    // Skip the reload while a debounced save is pending: the
-                    // in-memory graph holds newer user edits, and a whole-graph
-                    // reload would roll them back AND let the pending save
-                    // persist the rollback (batch R7). Convergence comes from
-                    // the pending commit itself (or the next push).
-                    if (!settings.HasPendingSave &&
-                        await settings.TryReloadFromDiskAsync())
+                    // A local appearance commit may preserve a resident
+                    // pause/resume without carrying that choice in its reply.
+                    if (await settings.TryReloadFromPushAsync(PostSettingsReload) && !_settingsHostExitStarted)
                     {
                         if (!string.Equals(beforeTheme, settings.Settings.Theme, StringComparison.Ordinal) ||
                             !string.Equals(beforeAccent, settings.Settings.AccentColorMode, StringComparison.Ordinal) ||
@@ -470,7 +471,7 @@ public partial class App
                     Log($"[SettingsHost] SettingsReloaded dispatch failed: {ex.Message}");
                 }
             });
-        };
+        }
 
         // Appearance sliders stream previews through the host-side preview
         // channel (66ms debounce): forward each preview tick over the pipe;
@@ -884,10 +885,13 @@ public partial class App
 
             try
             {
-                if (SettingsHostSettingsService is { } pendingService &&
-                    !Task.Run(() => pendingService.FlushPendingSaveAsync()).Wait(TimeSpan.FromSeconds(2)))
+                if (SettingsHostSettingsService is { } pendingService)
                 {
-                    Log("[SettingsHost] Pending save flush timed out after 2s; last edit may be lost");
+                    var flush = Task.Run(() => pendingService.FlushPendingSaveAsync());
+                    if (!flush.Wait(TimeSpan.FromSeconds(2)))
+                        Log("[SettingsHost] Pending save flush timed out after 2s; last edit may be lost");
+                    else if (!flush.Result)
+                        Log("[SettingsHost] Pending save flush was rejected by the main process");
                 }
             }
             catch (Exception ex)

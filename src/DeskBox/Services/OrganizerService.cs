@@ -54,7 +54,8 @@ public sealed class OrganizerService
 
     private sealed record DropPreparation(
         string RootPath,
-        IReadOnlyList<string> SourcePaths);
+        IReadOnlyList<string> SourcePaths,
+        FileTransferSources Sources);
 
     public OrganizerService(
         SettingsService settingsService,
@@ -106,6 +107,14 @@ public sealed class OrganizerService
     internal DesktopIconPositionService? DesktopIconPositions =>
         _desktopIconPositions;
 
+    internal DesktopOrganizationTransaction CreateSilentPublicTransaction(Func<bool> isCurrent) =>
+        new(_settingsService, _fileService, _sharedRecoveryStore, new DesktopOrganizationTransfer(_fileService, interactive: false))
+        {
+            IsAutomaticMoveCurrent = isCurrent,
+            AutoOrganizationSuppressions = _autoOrganizationSuppressions,
+            DesktopIconPositions = _desktopIconPositions
+        };
+
     public DesktopShortcutAutoUpdateService ShortcutAutoUpdate =>
         _shortcutAutoUpdate;
 
@@ -136,8 +145,10 @@ public sealed class OrganizerService
         IntPtr ownerWindowHandle = default,
         IProgress<FileService.FileTransferProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        string? destinationFolderPath = null)
+        string? destinationFolderPath = null,
+        FileTransferSources? capturedSources = null)
     {
+        _settingsService.RequireWritableProfile();
         if (string.IsNullOrWhiteSpace(widget.MappedFolderPath))
         {
             throw new InvalidOperationException("This widget does not have a managed folder path.");
@@ -150,7 +161,7 @@ public sealed class OrganizerService
             () => PrepareDrop(
                 widget.MappedFolderPath,
                 destinationFolderPath,
-                sourcePathSnapshot),
+                sourcePathSnapshot, capturedSources, cancellationToken),
             cancellationToken);
         string rootPath = preparation.RootPath;
         IReadOnlyList<string> normalizedSourcePaths = preparation.SourcePaths;
@@ -167,7 +178,8 @@ public sealed class OrganizerService
         {
             IReadOnlyList<FileService.FileTransferPlan> plans = await Task.Run(
                 () => CreateTransferPlans(rootPath, normalizedSourcePaths,
-                    useShellProgress ? FileService.FileTransferConflictPolicy.AskUser : FileService.FileTransferConflictPolicy.KeepBoth),
+                    useShellProgress ? FileService.FileTransferConflictPolicy.AskUser : FileService.FileTransferConflictPolicy.KeepBoth,
+                    preparation.Sources),
                 cancellationToken);
 
             if (plans.Count == 0)
@@ -368,7 +380,9 @@ public sealed class OrganizerService
     private static DropPreparation PrepareDrop(
         string mappedFolderPath,
         string? destinationFolderPath,
-        IReadOnlyList<string> sourcePaths)
+        IReadOnlyList<string> sourcePaths,
+        FileTransferSources? capturedSources,
+        CancellationToken cancellationToken)
     {
         string mappedRootPath = Path.GetFullPath(mappedFolderPath);
         string rootPath = string.IsNullOrWhiteSpace(destinationFolderPath)
@@ -391,16 +405,18 @@ public sealed class OrganizerService
         string[] normalizedSourcePaths = sourcePaths
             .Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(path => File.Exists(path) || Directory.Exists(path))
             .ToArray();
-        return new DropPreparation(rootPath, normalizedSourcePaths);
+        return new DropPreparation(rootPath, normalizedSourcePaths,
+            capturedSources ?? FileTransferSources.Capture(normalizedSourcePaths, cancellationToken));
     }
 
     internal static IReadOnlyList<FileService.FileTransferPlan> CreateTransferPlans(
         string rootPath,
         IReadOnlyList<string> sourcePaths,
-        FileService.FileTransferConflictPolicy conflictPolicy = FileService.FileTransferConflictPolicy.KeepBoth)
+        FileService.FileTransferConflictPolicy conflictPolicy = FileService.FileTransferConflictPolicy.KeepBoth,
+        FileTransferSources? capturedSources = null)
     {
+        var sources = capturedSources ?? FileTransferSources.Capture(sourcePaths);
         var reservedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var reservedFilePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return sourcePaths
@@ -415,7 +431,7 @@ public sealed class OrganizerService
                     reservedPaths,
                     reservedFilePaths,
                     conflictPolicy);
-                return new FileService.FileTransferPlan(path, destinationPath);
+                return new FileService.FileTransferPlan(path, destinationPath) { OriginalSource = sources.Get(path) };
             })
             .ToArray();
     }
@@ -648,6 +664,7 @@ public sealed class OrganizerService
 
     public async Task UndoAsync(string historyEntryId, IntPtr ownerWindowHandle = default)
     {
+        _settingsService.RequireWritableProfile();
         var historyEntry = _settingsService.OrganizationHistory.Entries
             .FirstOrDefault(entry => string.Equals(entry.Id, historyEntryId, StringComparison.Ordinal));
 
@@ -658,7 +675,7 @@ public sealed class OrganizerService
 
         if (historyEntry.ActionType == OrganizationActionType.DesktopOrganization)
         {
-            var transaction = new DesktopOrganizationTransaction(_settingsService, _fileService)
+            var transaction = new DesktopOrganizationTransaction(_settingsService, _fileService, _sharedRecoveryStore)
             {
                 AutoOrganizationSuppressions = _autoOrganizationSuppressions,
                 DesktopIconPositions = _desktopIconPositions,
@@ -669,7 +686,7 @@ public sealed class OrganizerService
 
         if (historyEntry.ActionType == OrganizationActionType.ShortcutAutoUpdate)
         {
-            await _shortcutAutoUpdate.UndoAsync(historyEntry);
+            await _shortcutAutoUpdate.UndoAsync(historyEntry, _fileService, ownerWindowHandle);
             return;
         }
 
@@ -1110,7 +1127,12 @@ public sealed class OrganizerService
         // Checked-but-ignored: a receipt persistence failure must not turn a
         // physically completed file operation into a reported failure (the
         // pre-split settings save had the same best-effort semantics).
-        await _settingsService.OrganizationHistory.SaveCheckedAsync();
+        if (!await _settingsService.OrganizationHistory.SaveCheckedAsync() &&
+            entry.ActionType == OrganizationActionType.ShortcutAutoUpdate)
+        {
+            history.Remove(entry);
+            throw new IOException("Shortcut update history could not be persisted.");
+        }
         await _settingsService.SaveAsync(notifySubscribers: false);
     }
 

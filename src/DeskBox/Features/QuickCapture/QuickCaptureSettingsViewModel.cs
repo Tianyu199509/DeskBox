@@ -6,11 +6,10 @@ namespace DeskBox.Features.QuickCapture;
 
 /// <summary>
 /// Quick Capture-section settings editor. Owns the section's XAML binding
-/// surface (the feature switch, wide layout/open mode, the tab group incl. the
-/// visibility flyout state machine, default view, tab style, content editor
-/// preferences, preview line count, created-time visibility, remote images,
-/// and the pushed image-cache text). This class references neither App nor
-/// WinUI nor the settings adapter; localization and logging arrive as delegates.
+/// surface (the feature switch, wide layout/open mode, tab visibility,
+/// default view, tab style, content editor preferences, preview line count,
+/// created-time visibility, remote images and image-cache information).
+/// Localization and logging arrive as delegates.
 /// </summary>
 public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
 {
@@ -69,6 +68,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
     private bool _hasCustomTextSizeOverride;
     private string _imageCacheText;
     private bool _canClearImageCache;
+    private bool _hasNotesToClear;
     private string? _mirrorFolderPath;
     private string[]? _cachedDefaultViewNames;
     private string[]? _cachedWideLayoutNames;
@@ -265,6 +265,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
                 return;
             }
 
+            OnPropertyChanged(nameof(ListSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -285,6 +286,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
             }
 
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -309,6 +311,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowRemoteImages));
             OnPropertyChanged(nameof(CanConfigureRemoteImages));
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -330,6 +333,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
             }
 
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -396,6 +400,8 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
                 return;
             }
 
+            OnPropertyChanged(nameof(ShowRemoteImages));
+            OnPropertyChanged(nameof(CanConfigureRemoteImages));
             if (_isSyncingPresentation)
             {
                 return;
@@ -489,8 +495,9 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
 
     public string ContentTextSizeValueText => $"{ContentTextSize:0.#}px";
 
-    public string TextSizeSummaryText =>
-        $"{ListTextSizeValueText} · {ContentTextSizeValueText}";
+    public string TextSizeSummaryText => HasCustomTextSizeOverride
+        ? _format("Settings.Content.TextSizes", [ListTextSizeValueText, ContentTextSizeValueText])
+        : _format("Settings.Content.InheritedSize", [ListTextSizeValueText]);
 
     public bool HasCustomTextSizeOverride => _hasCustomTextSizeOverride;
 
@@ -530,8 +537,10 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
     public bool ShowWideOptions =>
         WideLayout != QuickCaptureOptionKinds.WideLayoutSinglePane;
 
+    // A previously granted permission must remain revocable when switching
+    // to plain text, since older Markdown notes may still display images.
     public bool ShowRemoteImages =>
-        EditorFormat == QuickCaptureOptionKinds.FormatMarkdown;
+        EditorFormat == QuickCaptureOptionKinds.FormatMarkdown || AllowRemoteImages;
 
     public string TabsSummaryText => ShowTabBar
         ? VisibleTabsText
@@ -628,6 +637,10 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
         }
     }
 
+    public string ListSummaryText => ShowCreatedTime
+        ? $"{GetPreviewLineDisplayName(ItemPreviewLineCount)} · {_localize("Settings.QuickCapture.ShowCreatedTime.Title")}"
+        : GetPreviewLineDisplayName(ItemPreviewLineCount);
+
     public string ContentSummaryText => string.Join(
         " · ",
         GetPreviewLineDisplayName(ItemPreviewLineCount),
@@ -640,13 +653,16 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
         private set => SetProperty(ref _imageCacheText, value);
     }
 
+    public bool HasNotesToClear => _hasNotesToClear;
+
+    public void UpdateNoteCount(int notes, int legacyItems) =>
+        SetProperty(ref _hasNotesToClear, notes > 0 || legacyItems > 0, nameof(HasNotesToClear));
+
     public bool CanClearImageCache
     {
         get => _canClearImageCache;
         private set => SetProperty(ref _canClearImageCache, value);
     }
-
-    public string[] AvailableDefaultViews => DefaultViewValues;
 
     public bool CanConfigureWideOpenMode => Enabled && ShowWideOptions;
 
@@ -750,25 +766,6 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
     public bool CanToggleTab(string view) =>
         !IsTabSelected(view) || CountSelectedTabs() > 1;
 
-    public void ToggleTab(string view)
-    {
-        bool selected = IsTabSelected(view);
-        if (selected && !CanToggleTab(view))
-        {
-            return;
-        }
-
-        switch (QuickCaptureOptionKinds.NormalizeDefaultView(view))
-        {
-            case QuickCaptureOptionKinds.DefaultViewPinned:
-                ShowPinnedTab = !selected;
-                break;
-            default:
-                ShowRecordsTab = !selected;
-                break;
-        }
-    }
-
     public void SetFeatureEnabled(bool enabled)
     {
         _isSyncingPresentation = true;
@@ -825,6 +822,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(CanConfigureWideOpenMode));
         OnPropertyChanged(nameof(WideOpenModeIndex));
         OnPropertyChanged(nameof(ContentSummaryText));
+        OnPropertyChanged(nameof(ListSummaryText));
         OnPropertyChanged(nameof(ShowRemoteImages));
         OnPropertyChanged(nameof(CanConfigureRemoteImages));
         OnPropertyChanged(nameof(EditorFormatIndex));
@@ -866,6 +864,7 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(LayoutSummaryText));
         OnPropertyChanged(nameof(WideLayoutSummaryText));
         OnPropertyChanged(nameof(ContentSummaryText));
+        OnPropertyChanged(nameof(ListSummaryText));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(ListTextSizeValueText));
         OnPropertyChanged(nameof(ContentTextSizeValueText));
@@ -939,7 +938,8 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
                 : _settings.TrySetContentTextSize(normalized, scheduleSave: false);
             if (committed)
             {
-                SetProperty(ref _hasCustomTextSizeOverride, _settings.HasCustomTextSizeOverride, nameof(HasCustomTextSizeOverride));
+                if (SetProperty(ref _hasCustomTextSizeOverride, _settings.HasCustomTextSizeOverride, nameof(HasCustomTextSizeOverride)))
+                    OnPropertyChanged(nameof(TextSizeSummaryText));
             }
 
             return true;

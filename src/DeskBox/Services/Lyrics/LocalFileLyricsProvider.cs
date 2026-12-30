@@ -118,6 +118,8 @@ public static class LocalFileLyricsProvider
         string NormArtist,
         string NormPrimaryArtist)
     {
+        public string Version { get; } = MusicTrackMetadata.Version(Query.Title);
+
         public static PreparedLyricsQuery Create(LyricsQuery query)
         {
             string cleanTitle = LyricTrackMatcher.CleanTitle(query.Title);
@@ -573,6 +575,14 @@ public static class LocalFileLyricsProvider
                 return Encoding.UTF8.GetString(bytes);
             }
         }
+    }
+
+    internal static Task<LrcDocument?> ReadSelectedFileAsync(string path, LyricsQuery query,
+        int offset, CancellationToken cancellationToken)
+    {
+        if (!Path.IsPathFullyQualified(path) || !SupportedExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+            return Task.FromResult<LrcDocument?>(null);
+        return TryDecodeDocumentWithCompanionAsync(path, query.Duration, null, offset, cancellationToken);
     }
 
     private static async Task<LrcDocument?> TryDecodeDocumentWithCompanionAsync(
@@ -1222,9 +1232,13 @@ public static class LocalFileLyricsProvider
         }
 
         AddCandidateNames(candidates, rawArtist, rawTitle);
-        AddCandidateNames(candidates, primaryArtist, cleanTitle);
+        AddCandidateNames(candidates, primaryArtist, rawTitle);
         AddSingleName(candidates, rawTitle);
-        AddSingleName(candidates, cleanTitle);
+        if (MusicTrackMetadata.Version(query.Title).Length == 0 || query.Duration <= TimeSpan.Zero)
+        {
+            AddCandidateNames(candidates, primaryArtist, cleanTitle);
+            AddSingleName(candidates, cleanTitle);
+        }
         return candidates;
     }
 
@@ -1270,6 +1284,9 @@ public static class LocalFileLyricsProvider
 
     private static double ScoreParsedStem(ParsedLocalStem stem, in PreparedLyricsQuery prepared)
     {
+        if (stem.DurationSeconds is int duration && MusicTrackMetadata.ConflictingDurations(prepared.Query.Duration, duration))
+            return 0;
+        if (MusicTrackMetadata.Version(stem.Title ?? stem.RawStem) != prepared.Version) return 0;
         if (!string.IsNullOrWhiteSpace(stem.Title))
         {
             return ScoreArtistTitlePair(stem.Artist, stem.Title, stem.DurationSeconds, in prepared);

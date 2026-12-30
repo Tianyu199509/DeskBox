@@ -38,9 +38,20 @@ public sealed class SearchPopupFocusPolicyTests
         Assert.Equal(SearchPopupFocusAction.Hide, Evaluate(popup.Handle, 0, waited: true));
     }
 
+    [Fact]
+    public void DisablingAutoHideStopsPendingChecksEvenDuringFocusTransfer()
+    {
+        using var popup = new HiddenWindow();
+        using var other = new HiddenWindow();
+        Assert.Equal(SearchPopupFocusAction.Stop, Evaluate(popup.Handle, other.Handle, autoHide: false));
+        Assert.Equal(SearchPopupFocusAction.Stop, Evaluate(popup.Handle, 0, waited: true, autoHide: false));
+        Assert.Equal(SearchPopupFocusAction.Stop, Evaluate(popup.Handle, other.Handle, interacting: true, autoHide: false));
+        Assert.Equal(SearchPopupFocusAction.Hide, Evaluate(popup.Handle, other.Handle, autoHide: true));
+    }
+
     private static SearchPopupFocusAction Evaluate(nint popup, nint foreground,
-        bool active = false, bool draggingOut = false, bool interacting = false, bool waited = false) =>
-        SearchPopupFocusPolicy.Evaluate(popup, foreground, active, draggingOut, interacting, waited);
+        bool active = false, bool draggingOut = false, bool interacting = false, bool waited = false, bool autoHide = true) =>
+        SearchPopupFocusPolicy.Evaluate(popup, foreground, active, draggingOut, interacting, waited, autoHide);
 
     private sealed class HiddenWindow : IDisposable
     {

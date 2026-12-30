@@ -199,7 +199,7 @@ public sealed partial class TodoWidgetViewModel
             item.ReleaseAttachmentThumbnails();
             item.Item.IsDeleted = true;
             item.Item.UpdatedAt = clearedAt;
-            TodoWidgetStore.StripTombstonePayload(item.Item);
+            _store.StripDeletedItem(item.Item);
             _tombstones.Add(item.Item);
         }
 
@@ -457,7 +457,7 @@ public sealed partial class TodoWidgetViewModel
     public async Task<int> RescheduleOverdueToTodayAsync()
     {
         var targets = Items
-            .Where(item => IsOverdueFromPreviousDays(item) && MatchesActiveColorFilter(item))
+            .Where(IsInOverdueSection)
             .ToList();
         if (targets.Count == 0)
         {
@@ -541,6 +541,8 @@ public sealed partial class TodoWidgetViewModel
         {
             return false;
         }
+        if (_undoSnapshot.StepPromotion is { } promotion)
+            return await UndoStepPromotionAsync(promotion);
 
         bool retractedItems = false;
         if (_undoSnapshot.AddedItemIdsToRetract is { Count: > 0 } retractIds)
@@ -698,16 +700,10 @@ public sealed partial class TodoWidgetViewModel
             }
         }
 
-        var knownTombstoneIds = _tombstones
-            .Select(stub => stub.Id)
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        return await AttachmentStorageService.RecycleUnreferencedManagedCopiesAsync(
-            _store.AttachmentDirectory,
+        return await _store.RecycleUnreferencedAttachmentsAsync(
             referencedPaths,
             _recycleAttachmentFileAsync,
-            knownTombstoneIds,
+            _tombstones,
             startupSweep ? TimeSpan.Zero : TimeSpan.FromMinutes(2));
     }
 
@@ -718,7 +714,7 @@ public sealed partial class TodoWidgetViewModel
         item.ReleaseAttachmentThumbnails();
         item.Item.IsDeleted = true;
         item.Item.UpdatedAt = DateTimeOffset.UtcNow;
-        TodoWidgetStore.StripTombstonePayload(item.Item);
+        _store.StripDeletedItem(item.Item);
         Items.Remove(item);
         _tombstones.Add(item.Item);
     }
@@ -811,14 +807,7 @@ public sealed partial class TodoWidgetViewModel
             item.Item.SnoozeLastNotifiedAt = null;
             item.Item.GeneratedNextItemId = null;
 
-            if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                nextItem is not null)
-            {
-                item.Item.GeneratedNextItemId = nextItem.Id;
-                int currentIndex = Items.IndexOf(item);
-                TodoItemViewModel nextViewModel = CreateItemViewModel(nextItem);
-                Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), nextViewModel);
-            }
+            AddNextOccurrence(item, now);
 
             item.CompletedAt = now;
             item.IsCompleted = true;

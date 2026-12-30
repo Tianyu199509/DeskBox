@@ -838,18 +838,17 @@ public static class CustomWidgetAgentConnectorService
             }
             if (!string.IsNullOrWhiteSpace(manifestFilePath))
             {
-                sb.AppendLine($"   （备选：工坊工作区路径为 `{manifestFilePath}`；草稿工作区保存后只刷新预览舞台。若该路径属于已放置的格子实例，请优先使用上面的暂存流程。）");
+                sb.AppendLine($"   （工作区文件 `{manifestFilePath}` 仅供参考，直接保存可能立即改动桌面格子。）");
             }
             sb.AppendLine();
             sb.AppendLine("重要提示：优先直接调用 `deskbox_*`（或 `mcp__deskbox__deskbox_*`）MCP 工具（若工具被延迟加载，先用 ToolSearch 搜索 `mcp__deskbox` 或 `deskbox`；也可通过 Skill 工具加载 `deskbox-widget`）。切勿在当前代码仓库中搜索无关源码或运行目录扫描。");
             if (!string.IsNullOrWhiteSpace(manifestFilePath))
             {
                 string wsDir = Path.GetDirectoryName(manifestFilePath) ?? string.Empty;
-                sb.AppendLine("若当前会话未加载 `deskbox_*` 工具，可使用以下零扫描回退方案（工坊草稿工作区预览模式）完成任务：");
+                sb.AppendLine("若当前会话未加载 `deskbox_*` 工具，可使用以下零扫描回退方案。");
                 sb.AppendLine($"- 规范参考（已包含全部组件与表达式白名单）：调用 Skill 工具加载 `deskbox-widget`，或读取 `{Path.Combine(wsDir, "SKILL.md")}`");
-                sb.AppendLine($"- 在草稿工作区编辑并保存 `{manifestFilePath}`，工坊会在约 200ms 内完成校验并刷新预览舞台；这一步不会写入桌面（若需命令行离线校验也可参考 `\"{ResolveMcpCommandExecutable()}\" widget validate --file \"{manifestFilePath}\"`）。");
-                sb.AppendLine($"- 例外：若 `{manifestFilePath}` 位于已放到桌面的 `<widgetId>` 实例目录（工坊编辑态），直接保存属于手动本地编辑，也可能同步刷新该桌面实例；需要「先审阅再生效」时请改用 MCP 暂存流程。");
-                sb.AppendLine("- 保存完成后在回复中告知我即可，我会在工坊预览舞台确认并点击「放到桌面 / 保存」；草稿工作区下只有这一步才会真正改动桌面。");
+                sb.AppendLine($"- 将修改保存在工作区外的临时副本，运行 `\"{ResolveMcpCommandExecutable()}\" widget validate --file \"<copy>\"` 校验。");
+                sb.AppendLine("- 使用 `widget apply --file <copy>` 暂存提案，修改现有格子时带上 `--id <widgetId>`。收到用户确认后才能提交该 stageId。");
             }
 
             if (!string.IsNullOrWhiteSpace(currentManifestJson))
@@ -939,18 +938,17 @@ public static class CustomWidgetAgentConnectorService
         }
         if (!string.IsNullOrWhiteSpace(manifestFilePath))
         {
-            sb.AppendLine($"   (Optional workspace path: `{manifestFilePath}` — in a draft workspace saving it refreshes the preview only. Prefer the staged flow above if this is a live widget folder.)");
+            sb.AppendLine($"   (Workspace file for reference only, `{manifestFilePath}`. Saving there can change a desktop widget immediately.)");
         }
         sb.AppendLine();
         sb.AppendLine("IMPORTANT: Prefer the `deskbox_*` (or `mcp__deskbox__deskbox_*`) MCP tools directly (if tools are deferred, ToolSearch for `mcp__deskbox` or `deskbox` first, or load the `deskbox-widget` Skill). Do NOT search or scan unrelated source files in the current repository.");
         if (!string.IsNullOrWhiteSpace(manifestFilePath))
         {
             string wsDir = Path.GetDirectoryName(manifestFilePath) ?? string.Empty;
-            sb.AppendLine("If `deskbox_*` tools are not loaded in this session, use the built-in Widget Workshop draft-preview mode:");
+            sb.AppendLine("If `deskbox_*` tools are unavailable, use the DeskBox CLI.");
             sb.AppendLine($"- Spec reference (full component/expression whitelist): load the `deskbox-widget` Skill or read `{Path.Combine(wsDir, "SKILL.md")}`");
-            sb.AppendLine($"- Edit and save `{manifestFilePath}` in the draft workspace; Widget Workshop validates it and refreshes the preview within ~200ms. This does NOT write the desktop (no extra command required; optional CLI check: `\"{ResolveMcpCommandExecutable()}\" widget validate --file \"{manifestFilePath}\"`).");
-            sb.AppendLine($"- Exception: if `{manifestFilePath}` lives inside an already-placed `<widgetId>` folder (Workshop edit mode), a direct save is a manual local edit and can also refresh that live desktop instance; use the MCP staged flow when review-before-apply is required.");
-            sb.AppendLine("- Then let me know so I can confirm and click `Place on desktop` / `Save changes`; in a draft workspace only that user action writes to the desktop.");
+            sb.AppendLine($"- Edit a temporary copy outside the workspace and validate it with `\"{ResolveMcpCommandExecutable()}\" widget validate --file \"<copy>\"`.");
+            sb.AppendLine("- Stage the proposal with `widget apply --file <copy>`. Include `--id <widgetId>` for an existing widget. Commit the returned stageId only after user confirmation.");
         }
 
         if (!string.IsNullOrWhiteSpace(currentManifestJson))
@@ -1054,116 +1052,62 @@ public static class CustomWidgetAgentConnectorService
         }
     }
 
-    public static bool TryOpenWorkspaceInEditor(string workspaceDirectory, string preferredEditor = "auto")
+    public static bool TryOpenWorkspaceInEditor(string workspaceDirectory) =>
+        TryOpenWorkspaceInEditor(workspaceDirectory, null, DetectInstalledCodeEditors(), StartProcess);
+
+    internal static bool TryOpenWorkspaceInEditor(
+        string workspaceDirectory,
+        string? preferencesPath,
+        IReadOnlyList<DetectedCodeEditorInfo> editors,
+        Func<ProcessStartInfo, bool> launch)
     {
-        if (string.IsNullOrWhiteSpace(workspaceDirectory))
+        if (string.IsNullOrWhiteSpace(workspaceDirectory) || !Directory.Exists(workspaceDirectory))
         {
             return false;
         }
 
-        Directory.CreateDirectory(workspaceDirectory);
-        string manifestFile = Path.Combine(workspaceDirectory, "manifest.json");
-        string editor = preferredEditor.Trim().ToLowerInvariant();
+        // Settings and Workshop run in separate processes. Read the current file on each
+        // explicit open, even if two preference writes had identical timestamps.
+        using var preferences = new CustomWidgetStudioPreferencesStore(preferencesPath);
+        string preferred = preferences.PreferredCodeEditor;
+        string manifest = Path.Combine(workspaceDirectory, "manifest.json");
 
-        try
+        // Stable ordering keeps the detection order as the fallback. A missing or
+        // broken preferred executable must not prevent opening the workspace.
+        foreach (var editor in editors.OrderByDescending(e => e.Id == preferred))
         {
-            if (editor is "cursor" or "auto")
+            var start = new ProcessStartInfo(editor.ExecutablePath)
             {
-                string? cursorExe = TryFindCursorExecutable();
-                if (cursorExe is not null)
-                {
-                    StartEditorProcess(cursorExe, workspaceDirectory, manifestFile);
-                    return true;
-                }
-                if (editor == "cursor")
-                {
-                    return false;
-                }
-            }
-
-            if (editor is "antigravity" or "auto")
-            {
-                string? agyExe = TryFindAntigravityExecutable();
-                if (agyExe is not null)
-                {
-                    StartEditorProcess(agyExe, workspaceDirectory, manifestFile);
-                    return true;
-                }
-                if (editor == "antigravity")
-                {
-                    return false;
-                }
-            }
-
-            if (editor is "trae" or "auto")
-            {
-                string? traeExe = TryFindTraeExecutable();
-                if (traeExe is not null)
-                {
-                    StartEditorProcess(traeExe, workspaceDirectory, manifestFile);
-                    return true;
-                }
-                if (editor == "trae")
-                {
-                    return false;
-                }
-            }
-
-            if (editor is "windsurf" or "auto")
-            {
-                string? windsurfExe = TryFindWindsurfExecutable();
-                if (windsurfExe is not null)
-                {
-                    StartEditorProcess(windsurfExe, workspaceDirectory, manifestFile);
-                    return true;
-                }
-                if (editor == "windsurf")
-                {
-                    return false;
-                }
-            }
-
-            if (editor is "vscode" or "auto")
-            {
-                string? codeExe = TryFindVsCodeExecutable();
-                if (codeExe is not null)
-                {
-                    StartEditorProcess(codeExe, workspaceDirectory, manifestFile);
-                    return true;
-                }
-                if (editor == "vscode")
-                {
-                    return false;
-                }
-            }
-
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "explorer.exe",
-                Arguments = $"\"{workspaceDirectory}\"",
-                UseShellExecute = true
-            });
-            return true;
+                WorkingDirectory = workspaceDirectory,
+                UseShellExecute = false
+            };
+            start.ArgumentList.Add(workspaceDirectory);
+            if (File.Exists(manifest)) start.ArgumentList.Add(manifest);
+            if (TryLaunch(start)) return true;
         }
-        catch
+
+        var explorer = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
+        explorer.ArgumentList.Add(workspaceDirectory);
+        return TryLaunch(explorer);
+
+        bool TryLaunch(ProcessStartInfo info)
         {
-            return false;
+            try
+            {
+                return launch(info);
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or
+                                       UnauthorizedAccessException or InvalidOperationException)
+            {
+                return false;
+            }
         }
     }
 
-    private static void StartEditorProcess(string exePath, string workspaceDirectory, string manifestFile)
+    private static bool StartProcess(ProcessStartInfo start)
     {
-        string args = File.Exists(manifestFile)
-            ? $"\"{workspaceDirectory}\" \"{manifestFile}\""
-            : $"\"{workspaceDirectory}\"";
-        var start = new ProcessStartInfo
-        {
-            FileName = exePath,
-            Arguments = args,
-            WorkingDirectory = Directory.Exists(workspaceDirectory) ? workspaceDirectory : string.Empty,
-            UseShellExecute = false
-        };
-        ProcessEnvironmentSyncService.Apply(start);
+        if (!start.UseShellExecute) ProcessEnvironmentSyncService.Apply(start);
         using var process = Process.Start(start);
+        return process is not null || start.UseShellExecute;
     }
 }

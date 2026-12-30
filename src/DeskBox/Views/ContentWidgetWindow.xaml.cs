@@ -400,7 +400,8 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         GlanceWidgetContentAdapter glance)
     {
         GlanceWidgetViewModel viewModel = glance.ViewModel;
-        string title = viewModel.ShowTime && !string.IsNullOrWhiteSpace(viewModel.TimeText)
+        bool isClockCaption = viewModel.ShowTime && !string.IsNullOrWhiteSpace(viewModel.TimeText);
+        string title = isClockCaption
             ? viewModel.TimeText
             : viewModel.ShowDate && !string.IsNullOrWhiteSpace(viewModel.DateText)
                 ? viewModel.DateText
@@ -462,7 +463,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             UseFullBleedBackground: backgroundImage is not null,
             LiveStateKey: string.Join(
                 "|",
-                viewModel.TimeText,
+                viewModel.Config.Id,
                 viewModel.DateText,
                 viewModel.WeekdayText,
                 viewModel.TraditionalCalendarTitle,
@@ -475,7 +476,8 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             UseLightForeground: useLightForeground,
             FullBleedOverlayOpacity: hasText ? viewModel.ReadabilityStrengthOpacity : 0,
             UseUniformFullBleedOverlay: true,
-            FullBleedBackgroundOpacity: viewModel.BackgroundImageOpacity);
+            FullBleedBackgroundOpacity: viewModel.BackgroundImageOpacity,
+            IsClockCaption: isClockCaption);
     }
 
     /// <summary>
@@ -516,7 +518,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
                 ? music.ViewModel.StatusText
                 : music.ViewModel.HasSession &&
                   music.ViewModel.ShowLyrics &&
-                  music.ViewModel.ShowCapsuleLyrics &&
+                  music.ViewModel.ShowCapsuleLyrics && !music.ViewModel.IsAnnouncingTrack &&
                   !string.IsNullOrWhiteSpace(music.ViewModel.CurrentLyricLine)
                     ? music.ViewModel.CurrentLyricLine
                     : music.ViewModel.Artist;
@@ -1328,7 +1330,8 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
         if (Visible &&
             !IsHideAnimationRunning &&
             !IsDragging &&
-            !IsResizing)
+            !IsResizing && !ShouldDeferDesktopLayerRestore() &&
+            LayerManager is not { WidgetsRaisedFromTray: true })
         {
             RestoreDesktopLayer(force: true);
         }
@@ -1452,8 +1455,7 @@ IsHideAnimationRunning = true;
             ResumeContentFromMonitorOcclusion();
         }
 
-        AppWindow.Show(false);
-        Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
+        ShowNativeWindowWithoutActivation();
         WidgetLayerService.BringToFront(HWnd);
         HoldTemporaryTopMost();
     }
@@ -1715,6 +1717,12 @@ IsHideAnimationRunning = true;
         object? sender,
         WidgetFeedbackRequestedEventArgs e)
     {
+        if (e.IsDismissal)
+        {
+            ContentWidgetShell.ClearFeedback(e.Request.DeduplicationKey);
+            return;
+        }
+
         if (!e.PresentedInline || IsWidgetCollapsed)
             ContentWidgetShell.ShowFeedback(e.Request);
     }
@@ -1857,6 +1865,7 @@ IsHideAnimationRunning = true;
                 nameof(MusicWidgetViewModel.Title) or
                 nameof(MusicWidgetViewModel.Artist) or
                 nameof(MusicWidgetViewModel.CurrentLyricLine) or
+                nameof(MusicWidgetViewModel.IsAnnouncingTrack) or
                 nameof(MusicWidgetViewModel.ShowLyrics) or
                 nameof(MusicWidgetViewModel.ShowCapsuleLyrics) or
                 nameof(MusicWidgetViewModel.StatusText) or

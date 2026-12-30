@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using DeskBox.Contracts;
 using DeskBox.Helpers;
 using DeskBox.Models;
@@ -120,6 +121,85 @@ public sealed partial class QuickCaptureSurfaceContent
         if (_isInternalQuickCaptureDrag)
         {
             ClearQuickCaptureReorderDropState();
+        }
+    }
+
+    private async void QuickCaptureItem_Drop(
+        object sender,
+        DragEventArgs e)
+    {
+        if (sender is not Border
+            {
+                DataContext: QuickCaptureItemViewModel item
+            } border)
+        {
+            return;
+        }
+
+        if (_isInternalQuickCaptureDrag)
+        {
+            await DropQuickCaptureItemAtRowAsync(border, item, e);
+            return;
+        }
+
+        if (!DeskBoxDragData.HasDroppedFiles(e.DataView))
+        {
+            return;
+        }
+
+        e.Handled = true;
+        ApplyQuickCaptureItemDropState(border, active: false);
+        var sourceModel = ViewModel;
+        if (NativeFileOleSession.Current != null)
+        {
+            var model = ViewModel;
+            string rowId = item.Id;
+            NativeFileOleSession.TryReceive(e, WidgetId, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && border.IsLoaded && ReferenceEquals(model, ViewModel) &&
+                    ReferenceEquals(border.DataContext, item) && item.Id == rowId,
+                batch => ImportNativeDroppedFilesAsync(batch.Files, item));
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
+        DataPackageOperation allowedOperations = e.AllowedOperations;
+        var deferral = e.GetDeferral();
+        try
+        {
+            using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
+            if (_isDisposed || !IsLoaded || !border.IsLoaded || !ReferenceEquals(border.DataContext, item) ||
+                sourceModel != ViewModel || batch.SkippedCount > 0 || batch.Files.Count == 0)
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                return;
+            }
+            QuickCaptureItemViewModel? updated = await ViewModel.AddAttachmentsAsync(item, batch.Files);
+            e.AcceptedOperation = updated is null
+                ? DataPackageOperation.None
+                : DeskBoxDragData.GetFileAssociationDropCompletionOperation(e.DataView, allowedOperations, WidgetId);
+            if (updated is not null && !_isDisposed && sourceModel == ViewModel)
+            {
+                RefreshOpenDetailIfMatchingTarget(updated);
+                RaiseFeedback(
+                    T("QuickCapture.Dropped"),
+                    WidgetFeedbackSeverity.Success,
+                    "quick-attach");
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log(
+                $"[WidgetSurface] Quick Capture item drop failed " +
+                $"id={WidgetId}: {ex}");
+            e.AcceptedOperation = DataPackageOperation.None;
+            RaiseFeedback(
+                T("Common.OperationFailedRetry"),
+                WidgetFeedbackSeverity.Error,
+                "quick-attach-error");
+        }
+        finally
+        {
+            ApplyQuickCaptureItemDropState(border, active: false);
+            deferral.Complete();
         }
     }
 
@@ -320,150 +400,70 @@ public sealed partial class QuickCaptureSurfaceContent
         return null;
     }
 
-    private async Task<bool> TryRouteDroppedFilesToActiveSurfaceAsync(
-        IReadOnlyList<DroppedFilePath> files,
-        Point? dropPointInControl)
+    private enum DropSurface { List, Inline, Detail }
+    private readonly record struct DropTarget(DropSurface Surface, Func<bool> Current);
+
+    private DropTarget CaptureDropTarget(Point? point)
     {
-        if (files.Count == 0 || _isDisposed)
+        DropSurface Resolve()
         {
-            return false;
+            if (_isInlineComposerOpen && point is { } inline && IsPointWithinElement(InlineComposerCard, this, inline))
+                return DropSurface.Inline;
+            return (_isCreatingDetail || _detailItem is not null) &&
+                ((!_isDualPane && _showDetailInSinglePane) ||
+                 point is { } detail && IsPointWithinElement(DetailPage, this, detail))
+                    ? DropSurface.Detail : DropSurface.List;
         }
 
-        bool overInlineComposer = _isInlineComposerOpen &&
-            dropPointInControl is { } inlinePt &&
-            IsPointWithinElement(InlineComposerCard, this, inlinePt);
-        if (overInlineComposer)
+        var model = ViewModel;
+        var view = model.SelectedView;
+        var surface = Resolve();
+        Func<bool>? current = surface switch
         {
-            int added = 0;
-            foreach (DroppedFilePath file in files)
-            {
-                if (await TryAddPendingDropAttachmentAsync(_pendingInlineAttachments, file))
-                {
-                    added++;
-                }
-            }
+            DropSurface.Inline => CaptureInlineAttachmentTarget(),
+            DropSurface.Detail => CaptureDetailAttachmentTarget(),
+            _ => null
+        };
+        return new(surface, () => !_isDisposed && model == ViewModel && model.SelectedView == view &&
+            (current is null || current()) && surface == Resolve());
+    }
 
-            if (added > 0)
-            {
-                RefreshInlineComposerAttachments();
-                RaiseFeedback(
-                    T("QuickCapture.Dropped"),
-                    WidgetFeedbackSeverity.Success,
-                    "quick-inline-attach");
-                return true;
-            }
-
-            return false;
-        }
-
-        bool overDetailSurface =
-            (!_isDualPane && _showDetailInSinglePane) ||
-            (dropPointInControl is { } detailPt && IsPointWithinElement(DetailPage, this, detailPt));
-        if (!overDetailSurface)
+    // null denotes a list drop. A stale or rejected draft cannot silently
+    // become a new standalone note.
+    private async Task<bool?> TryRouteDroppedFilesToActiveSurfaceAsync(
+        IReadOnlyList<DroppedFilePath> files, DropTarget target)
+    {
+        if (files.Count == 0 || !target.Current()) return false;
+        if (target.Surface == DropSurface.List) return null;
+        if (target.Surface == DropSurface.Inline)
         {
-            return false;
-        }
-
-        if (_isCreatingDetail || _detailItem is null)
-        {
-            if (!_isCreatingDetail)
-            {
+            if (!await QuickCapturePaste.AppendToDraftAsync(_pendingInlineAttachments, files, null, target.Current))
                 return false;
-            }
-
-            int staged = 0;
-            foreach (DroppedFilePath file in files)
-            {
-                if (await TryAddPendingDropAttachmentAsync(_pendingDetailAttachments, file))
-                {
-                    staged++;
-                }
-            }
-
-            if (staged > 0)
-            {
-                MarkDetailDirty();
-                RefreshDetailAttachments();
-                RefreshDetailPresentation();
-                RaiseFeedback(
-                    T("QuickCapture.Dropped"),
-                    WidgetFeedbackSeverity.Success,
-                    "quick-detail-draft-attach");
-                return true;
-            }
-
-            return false;
+            RefreshInlineComposerAttachments();
+            RaiseFeedback(T("QuickCapture.Dropped"), WidgetFeedbackSeverity.Success, "quick-inline-attach");
+            return true;
         }
 
-        QuickCaptureItemViewModel? updated = await ViewModel.AddAttachmentsAsync(_detailItem, files);
-        if (updated is null)
+        if (_isCreatingDetail)
         {
-            return false;
+            if (!await QuickCapturePaste.AppendToDraftAsync(_pendingDetailAttachments, files, null, target.Current))
+                return false;
+            MarkDetailDirty();
+            RefreshDetailAttachments();
+            RefreshDetailPresentation();
+            RaiseFeedback(T("QuickCapture.Dropped"), WidgetFeedbackSeverity.Success, "quick-detail-draft-attach");
+            return true;
         }
 
-        _detailItem = updated;
-        RefreshDetailAttachments();
-        RefreshDetailPresentation();
-        RecordRenderedDetailSignature(_detailItem);
-        RaiseFeedback(
-            T("QuickCapture.Dropped"),
-            WidgetFeedbackSeverity.Success,
-            "quick-detail-attach");
+        if (_detailItem is not { } item) return false;
+        var updated = await ViewModel.AddAttachmentsAsync(item, files);
+        if (updated is null) return false;
+        if (target.Current())
+        {
+            RefreshOpenDetailIfMatchingTarget(updated);
+            RaiseFeedback(T("QuickCapture.Dropped"), WidgetFeedbackSeverity.Success, "quick-detail-attach");
+        }
         return true;
-    }
-
-    private static async Task<bool> TryAddPendingDropAttachmentAsync(
-        List<DroppedFilePath> pending,
-        DroppedFilePath file)
-    {
-        DroppedFilePath staged = await StageDropFileForPendingAttachmentAsync(file);
-        if (pending.Any(existing =>
-                string.Equals(existing.Path, staged.Path, StringComparison.OrdinalIgnoreCase)))
-        {
-            return false;
-        }
-
-        pending.Add(staged);
-        return true;
-    }
-
-    /// <summary>
-    /// A drop batch owns the staging directory behind provider-temporary files
-    /// (materialized streams, archive/cache staging) and deletes it as soon as
-    /// the batch is disposed. A file that is only staged for a later save must be
-    /// re-staged into the Quick Capture paste temp directory first: pending
-    /// attachments live there until the view model copies them into managed
-    /// storage and removes them on save.
-    /// </summary>
-    internal static async Task<DroppedFilePath> StageDropFileForPendingAttachmentAsync(
-        DroppedFilePath file)
-    {
-        if (!file.IsProviderTemporary ||
-            string.IsNullOrWhiteSpace(file.Path))
-        {
-            return file;
-        }
-
-        try
-        {
-            string stagedPath = await Task.Run(() =>
-            {
-                string destination = FileService.GetAvailablePath(
-                    Path.Combine(
-                        QuickCaptureWidgetViewModel.GetQuickCapturePasteTempDirectory(),
-                        Path.GetFileName(file.Path)));
-                ClipboardStorageFileOps.CopyFileOverwrite(file.Path, destination);
-                return destination;
-            });
-            return new DroppedFilePath(stagedPath, file.DisplayName, ForceManagedCopy: true);
-        }
-        catch (Exception ex)
-        {
-            // Staging failed: hand on the original entry so the save path sees
-            // the same input it would have seen without re-staging.
-            App.Log($"[WidgetSurface] Quick Capture pending attachment staging failed: {ex.Message}");
-            return file;
-        }
     }
 
     private void RefreshOpenDetailIfMatchingTarget(QuickCaptureItemViewModel? updatedItem)
@@ -518,6 +518,7 @@ public sealed partial class QuickCaptureSurfaceContent
         DataPackageOperation allowedOperations,
         Point? dropPointInControl)
     {
+        var target = CaptureDropTarget(dropPointInControl);
         if (DeskBoxDragData.TryGetTodoDragItems(dataView) is { Count: > 0 } todoItems)
         {
             int imported = await ViewModel.ImportTodoItemsAsync(todoItems);
@@ -539,9 +540,11 @@ public sealed partial class QuickCaptureSurfaceContent
         {
             using DroppedFileBatch batch =
                 await DeskBoxDragData.TryGetDroppedFilesAsync(dataView);
-            if (await TryRouteDroppedFilesToActiveSurfaceAsync(batch.Files, dropPointInControl))
+            if (batch.SkippedCount > 0) return DataPackageOperation.None;
+            if (await TryRouteDroppedFilesToActiveSurfaceAsync(batch.Files, target) is { } routed)
             {
-                return DeskBoxDragData.GetFileAssociationDropCompletionOperation(dataView, allowedOperations, WidgetId);
+                return routed ? DeskBoxDragData.GetFileAssociationDropCompletionOperation(dataView, allowedOperations, WidgetId)
+                    : DataPackageOperation.None;
             }
 
             QuickCaptureItemViewModel? created =
@@ -559,7 +562,7 @@ public sealed partial class QuickCaptureSurfaceContent
         }
 
         string? text = await DeskBoxDragData.TryGetTextAsync(dataView);
-        if (!string.IsNullOrWhiteSpace(text))
+        if (target.Current() && !string.IsNullOrWhiteSpace(text))
         {
             QuickCaptureWriteResult result = await ViewModel.AddTextAsync(text);
             ReportBodyTruncation(result);
@@ -630,6 +633,21 @@ public sealed partial class QuickCaptureSurfaceContent
 
         e.Handled = true;
         Point dropPoint = e.GetPosition(this);
+        if (NativeFileOleSession.Current != null)
+        {
+            var model = ViewModel;
+            var item = _detailItem;
+            bool composing = _isInlineComposerOpen, creating = _isCreatingDetail;
+            bool detail = _showDetailInSinglePane, dual = _isDualPane;
+            var target = CaptureDropTarget(dropPoint);
+            NativeFileOleSession.TryReceive(e, WidgetId, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && ReferenceEquals(model, ViewModel) && target.Current() &&
+                    ReferenceEquals(item, _detailItem) && composing == _isInlineComposerOpen &&
+                    creating == _isCreatingDetail && detail == _showDetailInSinglePane && dual == _isDualPane,
+                batch => ImportNativeDroppedFilesCoreAsync(batch.Files, null, dropPoint));
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         var deferral = e.GetDeferral();
         try
         {

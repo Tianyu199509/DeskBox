@@ -8,6 +8,28 @@ public sealed class WidgetGlobalBackgroundTests
 {
     // ── Panorama mapping math ────────────────────────────────────
 
+    [Theory]
+    [InlineData(-1920, 0, 0, 0, -48, 0, 1.25)]
+    [InlineData(0, -1080, 40, 0, 0, -38, 1.5)]
+    [InlineData(0, 0, 1520, 100, 45, 0, 1.0)]
+    [InlineData(0, 0, 720, 880, 0, 50, 2.0)]
+    public void Panorama_DecodeDuringTraySlideUsesTheSameSliceAsTheFinalFrame(
+        int mx, int my, int x, int y, int dx, int dy, double scale)
+    {
+        var resting = new Windows.Foundation.Rect(mx + x, my + y, 400, 200);
+        var during = WidgetBackgroundPanoramaCalculator.PositionOnMonitor(3840, 2160, mx, my, 1920, 1080,
+            mx + x + dx, my + y + dy, scale, resting);
+        var final = WidgetBackgroundPanoramaCalculator.PositionOnMonitor(3840, 2160, mx, my, 1920, 1080,
+            mx + x, my + y, scale, null);
+        Assert.Equal(final, during);
+        Assert.True(during.Left <= 0 && during.Top <= 0);
+        Assert.True(during.Width + during.Left >= 400 / scale - 0.001);
+        Assert.True(during.Height + during.Top >= 200 / scale - 0.001);
+        var drag = WidgetBackgroundPanoramaCalculator.PositionOnMonitor(3840, 2160, mx, my, 1920, 1080,
+            mx + x + dx, my + y + dy, scale, null);
+        Assert.NotEqual(final, drag);
+    }
+
     [Fact]
     public void Panorama_MonitorFit_CoversTheMonitorAndCentersTheOverflow()
     {
@@ -230,7 +252,7 @@ public sealed class WidgetGlobalBackgroundTests
     public void GlobalBackground_IsWiredAcrossSchemaSettingsAndShell()
     {
         Assert.Contains(
-            "CurrentSchemaVersion = 22",
+            "CurrentSchemaVersion = 24",
             File.ReadAllText(TestPaths.FromRepository(
                 "src/DeskBox/Services/SettingsMigrationService.cs")),
             StringComparison.Ordinal);

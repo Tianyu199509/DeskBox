@@ -45,7 +45,7 @@ internal readonly record struct DesktopOrganizationPreviewSummary(
         }
         var sources = plan.SourceItems.Count > 0 ? plan.SourceItems
             : plan.Targets.SelectMany(target => target.Items).Concat(plan.ExcludedItems);
-        int total = sources.Where(item => IncludesSource(plan, item))
+        int total = sources.Where(item => !string.Equals(item.Name, "desktop.ini", StringComparison.OrdinalIgnoreCase))
             .Select(item => item.SourcePath).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         return new(total, selectedPaths.Count, destinations.Count, newDestinations.Count, selectedBytes);
     }

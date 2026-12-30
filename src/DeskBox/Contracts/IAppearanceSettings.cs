@@ -455,7 +455,8 @@ public readonly record struct AppearanceWidgetBackgroundSettings(
     string? UnifiedImageFileName,
     string? PanoramaImageFileName,
     double DimPercent,
-    string UnifiedFit);
+    string UnifiedFit,
+    double ImageTransparency = 0);
 
 /// <summary>
 /// Settings-page writes for the appearance section: material, density,
@@ -525,6 +526,7 @@ public interface IAppearanceSettings
     void SetWidgetBackgroundPanoramaImage(string? fileName);
     void SetWidgetBackgroundUnifiedFit(string? fit);
     AppearanceValueUpdate UpdateWidgetBackgroundDim(double percent);
+    void SetWidgetBackgroundImageTransparency(double percent);
     int ClearPerWidgetBackgrounds();
     int CountPerWidgetBackgroundOverrides();
 

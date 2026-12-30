@@ -314,6 +314,21 @@ function Test-PathEqualOrInside {
             [System.StringComparison]::OrdinalIgnoreCase)
 }
 
+# The app replaces Running with its final result atomically. Keep the file
+# open only while reading and allow replacement even during that short read.
+function Read-DeskBoxSmokeResult {
+    param([Parameter(Mandatory)][string]$Path)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true)
+        try { $json = $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
+    }
+    finally { $stream.Dispose() }
+    $json | ConvertFrom-Json
+}
+
 function Get-ExactPreviewProcesses {
     param(
         [Parameter(Mandatory)]
@@ -1474,7 +1489,7 @@ function Invoke-PersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -1675,7 +1690,7 @@ function Invoke-QuickCapturePersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -1904,7 +1919,7 @@ function Invoke-TodoPersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -2144,7 +2159,7 @@ function Invoke-TodoStepsPersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -2386,7 +2401,7 @@ function Invoke-TodoAttachmentsPersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -2568,7 +2583,7 @@ function Invoke-GlancePersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -2748,7 +2763,7 @@ function Invoke-WeatherSettingsPersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -2921,7 +2936,7 @@ function Invoke-WeatherSurfacePersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -3100,7 +3115,7 @@ function Invoke-LocalFilePersistencePhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -3323,7 +3338,7 @@ function Invoke-RecycleBinPhase {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $ResultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $ResultPath
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     $phaseResult = $candidate
                     break
@@ -6702,7 +6717,7 @@ try {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
             try {
-                $candidate = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+                $candidate = Read-DeskBoxSmokeResult -Path $resultPath
                 $smokeResult = $candidate
                 if ($candidate.state -eq "Completed" -or $candidate.state -eq "Failed") {
                     break
@@ -6852,38 +6867,38 @@ try {
     }
     else {
         $deepSettings = $smokeResult.deepSettings
+        # Same ordered route walk as SettingsWindow.AotDeepSmoke. The expected
+        # parent and selected sidebar entry are independent of the renderer.
         $deepRouteExpectations = [ordered]@{
+            Appearance = @{ parent = $null; nav = "Appearance" }
+            Interaction = @{ parent = $null; nav = "Interaction" }
+            WidgetGroups = @{ parent = "Interaction"; nav = "Interaction" }
+            Displays = @{ parent = "Interaction"; nav = "Interaction" }
             AppearanceDetail = @{ parent = $null; nav = "AppearanceDetail" }
-            CapsuleMode = @{ parent = $null; nav = "CapsuleMode" }
-            WidgetGroups = @{ parent = "Appearance"; nav = "Appearance" }
-            FileDisplaySettings = @{ parent = "AppearanceDetail"; nav = "AppearanceDetail" }
-            ManagedStorage = @{ parent = "AppearanceDetail"; nav = "AppearanceDetail" }
             FileStackSettings = @{ parent = "AppearanceDetail"; nav = "AppearanceDetail" }
-            DesktopOrganizationSettings = @{ parent = "AppearanceDetail"; nav = "AppearanceDetail" }
+            FeatureWidgets = @{ parent = $null; nav = "FeatureWidgets" }
+            CustomWidgetSettings = @{ parent = $null; nav = "FeatureWidgets" }
             QuickCaptureSettings = @{ parent = "FeatureWidgets"; nav = "FeatureWidgets" }
             TodoSettings = @{ parent = "FeatureWidgets"; nav = "FeatureWidgets" }
             MusicSettings = @{ parent = "FeatureWidgets"; nav = "FeatureWidgets" }
             WeatherSettings = @{ parent = "FeatureWidgets"; nav = "FeatureWidgets" }
             GlanceSettings = @{ parent = "FeatureWidgets"; nav = "FeatureWidgets" }
-            SearchSettings = @{ parent = $null; nav = "SearchSettings" }
-            AppearanceMaterialSettings = @{ parent = "Appearance"; nav = "Appearance" }
-            CapsuleOverridesSettings = @{ parent = "CapsuleMode"; nav = "CapsuleMode" }
-            BackupRestoreSettings = @{ parent = "Maintenance"; nav = "Maintenance" }
-            PerformanceSettings = @{ parent = "General"; nav = "General" }
-            CustomWidgetSettings = @{ parent = $null; nav = "CustomWidgetSettings" }
             ClipboardSettings = @{ parent = "FeatureWidgets"; nav = "FeatureWidgets" }
-            AiSettings = @{ parent = $null; nav = "AiSettings" }
+            SearchSettings = @{ parent = $null; nav = "SearchSettings" }
+            Maintenance = @{ parent = $null; nav = "Maintenance" }
+            About = @{ parent = $null; nav = "About" }
+            AiSettings = @{ parent = "FeatureWidgets"; nav = "FeatureWidgets" }
         }
         $pageTransitions = @($deepSettings.pageTransitions)
         $searchSuggestions = @($deepSettings.searchSuggestions)
         if ([string]::IsNullOrWhiteSpace([string]$deepSettings.searchQuery) -or
-            [string]$deepSettings.searchActivatedSection -cne "BackupRestoreSettings" -or
+            [string]$deepSettings.searchActivatedSection -cne "FileStackSettings" -or
             -not [bool]$deepSettings.breadcrumbParentReturned -or
             [int]$deepSettings.fileStackRuleCount -ne 1 -or
             [int]$deepSettings.backupSnapshotCount -le 0 -or
             $searchSuggestions.Count -le 0 -or
             @($searchSuggestions | Where-Object {
-                [string]$_.sectionTag -ceq "BackupRestoreSettings" -and [bool]$_.isPage
+                [string]$_.sectionTag -ceq "FileStackSettings" -and [bool]$_.isPage
             }).Count -ne 1 -or
             $pageTransitions.Count -ne $deepRouteExpectations.Count) {
             throw "Deep settings search or page evidence is incomplete."

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using DeskBox.Models;
 
@@ -8,6 +9,7 @@ namespace DeskBox.Services;
     GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
+    DefaultBufferSize = 65536,
     WriteIndented = true)]
 [JsonSerializable(
     typeof(TodoWidgetData),
@@ -15,17 +17,32 @@ namespace DeskBox.Services;
 [JsonSerializable(
     typeof(TodoItem),
     TypeInfoPropertyName = "TodoItem")]
+[JsonSerializable(typeof(TodoNoteOrigins), TypeInfoPropertyName = "NoteOrigins")]
 internal sealed partial class TodoJsonContext : JsonSerializerContext
 {
 }
 
-public sealed class TodoWidgetStore
+public sealed partial class TodoWidgetStore
 {
+    private readonly record struct FileStamp(DateTime LastWriteTimeUtc, long Length);
     private sealed record CachedTodoStoreSnapshot(
-        DateTime LastWriteTimeUtc,
-        long FileLength,
+        FileStamp Primary,
+        FileStamp? Origins,
         TodoWidgetData Snapshot,
-        bool HasUnparseableFutureSchema);
+        bool HasFutureSchema,
+        bool EditingReady);
+
+    // Multiple readers and editors can construct independent stores. Serialize
+    // the primary commit, companion maintenance and cache publication together.
+    // Bounded stripes avoid retaining paths from temporary backup/staging roots.
+    private static readonly SemaphoreSlim[] s_storeGates =
+        Enumerable.Range(0, 32).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+    private static int GateIndex(string storePath) =>
+        (int)((uint)StringComparer.OrdinalIgnoreCase.GetHashCode(
+            NormalizeStoreCacheKey(storePath)) % (uint)s_storeGates.Length);
+
+    private static SemaphoreSlim GateFor(string storePath) => s_storeGates[GateIndex(storePath)];
 
     private static readonly object s_snapshotCacheLock = new();
     private static readonly Dictionary<string, CachedTodoStoreSnapshot> s_snapshotCache =
@@ -65,74 +82,182 @@ public sealed class TodoWidgetStore
 
     public async Task<TodoWidgetData> LoadAsync()
     {
-        TodoWidgetData snapshot = await LoadReadOnlySnapshotAsync().ConfigureAwait(false);
+        TodoWidgetData snapshot = await LoadSnapshotAsync(forEditing: false).ConfigureAwait(false);
         return CloneData(snapshot);
     }
 
-    internal async Task<TodoWidgetData> LoadReadOnlySnapshotAsync()
+    internal async Task<TodoWidgetData> LoadForEditingAsync() =>
+        CloneData(await LoadSnapshotAsync(forEditing: true).ConfigureAwait(false));
+
+    internal Task<TodoWidgetData> LoadReadOnlySnapshotAsync() =>
+        LoadSnapshotAsync(forEditing: false, allowFallback: true);
+
+    private async Task<TodoWidgetData> LoadSnapshotAsync(bool forEditing, bool allowFallback = false)
+    {
+        var gate = GateFor(_storePath);
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _requiresReload = false;
+            TodoWidgetData snapshot = await LoadUnderGateAsync(forEditing).ConfigureAwait(false);
+            if (!allowFallback) RequireCurrentSnapshot();
+            return snapshot;
+        }
+        catch
+        {
+            _requiresReload = true;
+            throw;
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<TodoWidgetData> LoadUnderGateAsync(bool forEditing, bool retryRestoredPrimary = true)
     {
         string cacheKey = NormalizeStoreCacheKey(_storePath);
-        var primaryInfo = new FileInfo(_storePath);
-        if (primaryInfo.Exists)
+        FileStamp? primary = ReadStamp(_storePath);
+        FileStamp? origins = ReadStamp(NoteOriginsPath);
+        if (primary.HasValue)
         {
             lock (s_snapshotCacheLock)
             {
                 if (s_snapshotCache.TryGetValue(cacheKey, out CachedTodoStoreSnapshot? cached) &&
-                    cached.LastWriteTimeUtc == primaryInfo.LastWriteTimeUtc &&
-                    cached.FileLength == primaryInfo.Length)
+                    cached.Primary == primary && cached.Origins == origins &&
+                    (!forEditing || cached.EditingReady))
                 {
                     // The write guard is a per-instance field while this cache is
                     // static: a later store for the same path must inherit the
                     // read-only state here, or its SaveAsync would overwrite the
                     // newer-schema document the cached snapshot stands in for.
-                    _hasUnparseableFutureSchema = cached.HasUnparseableFutureSchema;
+                    _hasFutureSchema = cached.HasFutureSchema;
                     return cached.Snapshot;
                 }
             }
         }
-        else if (!File.Exists(ResilientJsonStore.GetBackupPath(_storePath)))
+        else
         {
-            InvalidateSnapshotCache(_storePath);
-            return Normalize(new TodoWidgetData());
+            AttachmentRecoveryGuard.BeforeMissingList(_storePath, AttachmentDirectory);
+            if (!File.Exists(ResilientJsonStore.GetBackupPath(_storePath)))
+            {
+                InvalidateSnapshotCache(_storePath);
+                _hasFutureSchema = false;
+                return Normalize(new TodoWidgetData());
+            }
         }
 
         string? inferredDataDirectory = TryInferDataDirectoryFromStorePath(_storePath);
         bool unparseableFuture = false;
-        TodoWidgetData loaded = await ResilientJsonStore.LoadAsync(
+        List<TodoItem>? originalRows = null;
+        bool isV4 = false;
+        var result = await ResilientJsonStore.LoadWithResultAsync(
             _storePath,
             json => ResilientJsonStore.DeserializeWithFutureSchemaFallback(
                 _storePath,
                 json,
                 currentVersion: 4,
-                raw => JsonSerializer.Deserialize(raw, TodoJsonContext.Default.StoreData),
+                raw => JsonSerializer.Deserialize(ResolveAdoptionPaths(raw, _storePath), TodoJsonContext.Default.StoreData),
                 static d => d.Version,
-                parsed => Normalize(
-                    parsed,
-                    forceDowngradeDueTimeRecovery: parsed is { Version: >= 4 } && !HasPersistedHasDueTimeProperty(json),
-                    currentDataDirectory: inferredDataDirectory),
+                parsed =>
+                {
+                    var fields = parsed is { Version: >= 4 }
+                        ? InspectStoredItems(json, origins.HasValue) : default;
+                    isV4 = fields.IsV4;
+                    // Keep the pre-repair list to detect ambiguous task IDs.
+                    // An old writer strips the field from the entire document.
+                    originalRows = isV4 && origins.HasValue && !fields.HasOrigins
+                        ? parsed?.Items : null;
+                    return Normalize(
+                        parsed,
+                        forceDowngradeDueTimeRecovery: fields.RecoverDueTime,
+                        currentDataDirectory: inferredDataDirectory);
+                },
                 static ver => new TodoWidgetData { Version = ver },
                 out unparseableFuture),
             () => Normalize(new TodoWidgetData(), currentDataDirectory: inferredDataDirectory),
             nameof(TodoWidgetStore)).ConfigureAwait(false);
-        _hasUnparseableFutureSchema = unparseableFuture;
+        TodoWidgetData loaded = result.Value;
+        // Even an additive future schema can reference managed attachments
+        // through fields unknown to this editor. Never save or sweep from it.
+        _hasFutureSchema = unparseableFuture || loaded.Version > 4;
+        if (retryRestoredPrimary && result.Source == ResilientJsonLoadSource.Backup &&
+            ReadStamp(_storePath) is { } restored && restored != primary)
+        {
+            // A successful recovery may itself restore an old v4 writer's
+            // document. Re-read the committed primary before trusting its IDs.
+            InvalidateSnapshotCache(_storePath);
+            return await LoadUnderGateAsync(forEditing, retryRestoredPrimary: false)
+                .ConfigureAwait(false);
+        }
+        if (result.Source != ResilientJsonLoadSource.Primary || primary is null ||
+            primary != ReadStamp(_storePath))
+        {
+            // Never reconcile a temporary fallback snapshot against the live
+            // index or cache a backup under an unreadable primary's stamp.
+            InvalidateSnapshotCache(_storePath);
+            // Corrupt files already quarantined by the resilient store leave
+            // no live bytes. A still-present primary or backup is different:
+            // the editor must not overwrite it or sweep its attachments.
+            _requiresReload = result.Source is ResilientJsonLoadSource.Primary or ResilientJsonLoadSource.Backup ||
+                File.Exists(_storePath) || File.Exists(ResilientJsonStore.GetBackupPath(_storePath));
+            return loaded;
+        }
 
-        UpdateSnapshotCacheAfterLoad(_storePath, loaded, unparseableFuture);
+        if (isV4 && !_hasFutureSchema &&
+            !await ReconcileNoteOriginsAsync(
+                loaded, originalRows, forEditing, primary.Value, origins).ConfigureAwait(false))
+        {
+            // A transient lock on the companion must not cache a missing
+            // association for the lifetime of an unchanged primary.
+            InvalidateSnapshotCache(_storePath);
+            return loaded;
+        }
+
+        UpdateSnapshotCacheAfterLoad(primary, loaded, _hasFutureSchema, forEditing);
         return loaded;
     }
 
-    private bool _hasUnparseableFutureSchema;
-    internal bool IsReadOnly => _hasUnparseableFutureSchema;
+    private bool _hasFutureSchema;
+    private bool _requiresReload;
+    internal bool RequiresReload => _requiresReload;
+    internal bool IsReadOnly => _hasFutureSchema || _requiresReload;
 
-    public async Task SaveAsync(TodoWidgetData data)
+    private void RequireCurrentSnapshot()
     {
-        if (_hasUnparseableFutureSchema)
-        {
-            App.Log($"[TodoWidgetStore] Skipping write to preserve unparseable newer schema document '{_storePath}'.");
-            return;
-        }
+        if (_requiresReload)
+            throw new IOException("The current task list could not be read. Reload it before editing.");
+    }
 
+    public Task SaveAsync(TodoWidgetData data) => SaveCoreAsync(data, owned: false);
+
+    // Only for callers transferring exclusive ownership of a deep copy. The
+    // deserialized read-only cache can adopt it, avoiding a second full graph.
+    internal Task SaveOwnedSnapshotAsync(TodoWidgetData snapshot) =>
+        Task.Run(() => SaveCoreAsync(snapshot, owned: true));
+
+    private async Task SaveCoreAsync(TodoWidgetData data, bool owned)
+    {
+        var gate = GateFor(_storePath);
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            RequireCurrentSnapshot();
+            if (_hasFutureSchema || data.Version > 4)
+            {
+                App.Log($"[TodoWidgetStore] Skipping write to preserve newer schema document '{_storePath}'.");
+                return;
+            }
+            await SaveUnderGateAsync(data, owned).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+
+        try { StoreChanged?.Invoke(_storePath, _widgetId); }
+        catch (Exception error) { App.Log($"[Todo] Post-commit notification failed hr=0x{error.HResult:X8}"); }
+    }
+
+    private async Task SaveUnderGateAsync(TodoWidgetData data, bool owned)
+    {
         data = Normalize(data, currentDataDirectory: TryInferDataDirectoryFromStorePath(_storePath));
         data.Version = 4;
+        var document = ForLegacyReaders(data);
         // Stream the UTF-8 directly into the temp file instead of paying the
         // transient whole-document string on every save.
         await ResilientJsonStore.SaveAsync(
@@ -146,15 +271,42 @@ public sealed class TodoWidgetStore
                     FileShare.None);
                 await JsonSerializer.SerializeAsync(
                     stream,
-                    data,
+                    document,
                     TodoJsonContext.Default.StoreData);
             }).ConfigureAwait(false);
 
-        UpdateSnapshotCacheAfterLoad(_storePath, CloneData(data));
-        StoreChanged?.Invoke(_storePath, _widgetId);
+        FileStamp? primary = ReadStamp(_storePath);
+        if (primary.HasValue &&
+            !await ReconcileNoteOriginsAsync(
+                data, null, true, primary.Value, ReadStamp(NoteOriginsPath)).ConfigureAwait(false))
+        {
+            InvalidateSnapshotCache(_storePath);
+            return;
+        }
+        UpdateSnapshotCacheAfterLoad(primary, owned ? data : CloneData(data), false, true);
     }
 
-    private static bool HasPersistedHasDueTimeProperty(string json)
+    // v3 (1.5.9) removes every empty title before checking isDeleted. Put a
+    // constant, content-free marker on disk only so a downgrade cannot discard
+    // deletion history. v4 strips the marker on read and caches empty stubs.
+    private static TodoWidgetData ForLegacyReaders(TodoWidgetData data)
+    {
+        List<TodoItem>? rows = null;
+        for (int i = 0; i < data.Items.Count; i++)
+        {
+            TodoItem row = data.Items[i];
+            if (!row.IsDeleted) continue;
+            rows ??= new List<TodoItem>(data.Items);
+            var marker = CloneItem(row);
+            StripTombstonePayload(marker);
+            marker.Text = "[deleted]";
+            rows[i] = marker;
+        }
+        return rows is null ? data : new TodoWidgetData { Version = data.Version, Items = rows };
+    }
+
+    private static (bool IsV4, bool HasOrigins, bool RecoverDueTime) InspectStoredItems(
+        string json, bool checkOrigins)
     {
         try
         {
@@ -163,10 +315,14 @@ public sealed class TodoWidgetStore
                 !doc.RootElement.TryGetProperty("items", out JsonElement items) ||
                 items.ValueKind != JsonValueKind.Array)
             {
-                return true;
+                return default;
             }
 
+            bool isV4 = doc.RootElement.TryGetProperty("version", out JsonElement version) &&
+                version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out int number) && number == 4;
             bool hasAnyDueDateItem = false;
+            bool hasDueTime = false;
+            bool hasOrigins = false;
             foreach (JsonElement item in items.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object)
@@ -174,23 +330,22 @@ public sealed class TodoWidgetStore
                     continue;
                 }
 
-                if (item.TryGetProperty("hasDueTime", out _))
-                {
-                    return true;
-                }
+                if (checkOrigins) hasOrigins |= item.TryGetProperty("convertedFromNoteId", out _);
+                hasDueTime |= item.TryGetProperty("hasDueTime", out _);
+                if (hasDueTime && (!checkOrigins || hasOrigins)) break;
 
-                if (item.TryGetProperty("dueDate", out JsonElement dueDate) &&
+                if (!hasDueTime && item.TryGetProperty("dueDate", out JsonElement dueDate) &&
                     dueDate.ValueKind == JsonValueKind.String)
                 {
                     hasAnyDueDateItem = true;
                 }
             }
 
-            return !hasAnyDueDateItem;
+            return (isV4, hasOrigins, hasAnyDueDateItem && !hasDueTime);
         }
         catch
         {
-            return true;
+            return default;
         }
     }
 
@@ -254,8 +409,9 @@ public sealed class TodoWidgetStore
             item.Notes = string.IsNullOrWhiteSpace(item.Notes) ? null : item.Notes;
             item.Steps ??= [];
             item.Attachments ??= [];
-            NormalizeSteps(item.Steps);
-            AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
+            if (item.Steps.Count != 0) NormalizeSteps(item.Steps);
+            if (item.Attachments.Count != 0)
+                AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
             item.ReminderOffsetMinutes = TodoReminderOptions.NormalizeOffsetMinutes(item.ReminderOffsetMinutes);
             item.GeneratedNextItemId = string.IsNullOrWhiteSpace(item.GeneratedNextItemId)
                 ? null
@@ -322,13 +478,15 @@ public sealed class TodoWidgetStore
             fallbackSortOrder++;
         }
 
-        data.Items = data.Items
-            .Where(item => item is not null && (item.IsDeleted || !string.IsNullOrWhiteSpace(item.Text)))
-            .GroupBy(item => item.Id, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.UpdatedAt)
-            .ToList();
+        // The editor already emits a dense, ordered snapshot. Keep the full
+        // repair path for legacy ordering, duplicate IDs and invalid records.
+        if (!IsOrderedSnapshot(data.Items))
+            data.Items = data.Items
+                .Where(item => item is not null && (item.IsDeleted || !string.IsNullOrWhiteSpace(item.Text)))
+                .DistinctBy(item => item.Id, StringComparer.Ordinal)
+                .OrderBy(item => item.SortOrder)
+                .ThenByDescending(item => item.UpdatedAt)
+                .ToList();
 
         BackfillGeneratedOccurrenceFlags(data.Items);
         NormalizeRecurrenceSeriesIds(data.Items);
@@ -356,19 +514,25 @@ public sealed class TodoWidgetStore
                 "widgets"),
             widgetId);
 
-    internal static Task DeleteForWidgetAsync(string widgetsDataRoot, string widgetId)
+    internal static async Task DeleteForWidgetAsync(string widgetsDataRoot, string widgetId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(widgetId);
         string safeWidgetId = SanitizeWidgetId(widgetId);
         string dataDir = Path.Combine(widgetsDataRoot, safeWidgetId);
         string storePath = Path.Combine(dataDir, "todo.json");
-        InvalidateSnapshotCache(storePath);
-        TryDeleteFile(storePath);
-        TryDeleteFile(ResilientJsonStore.GetBackupPath(storePath));
-        TryDeleteDirectory(Path.Combine(dataDir, "attachments"));
-        TryDeleteDirectoryIfEmpty(dataDir);
+        var gate = GateFor(storePath);
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            InvalidateSnapshotCache(storePath);
+            TryDeleteFile(storePath);
+            TryDeleteFile(ResilientJsonStore.GetBackupPath(storePath));
+            TryDeleteFile(Path.Combine(dataDir, NoteOriginsFileName));
+            TryDeleteDirectory(Path.Combine(dataDir, "attachments"));
+            TryDeleteDirectoryIfEmpty(dataDir);
+        }
+        finally { gate.Release(); }
         StoreChanged?.Invoke(storePath, safeWidgetId);
-        return Task.CompletedTask;
     }
 
     private static void TryDeleteFile(string path)
@@ -547,6 +711,12 @@ public sealed class TodoWidgetStore
         }
 
         var itemsById = recurringItems.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        // Traverse each edge in both directions without scanning every
+        // occurrence for each node. Lookup preserves original predecessor
+        // order, including in older lists with more than one predecessor.
+        var predecessors = recurringItems
+            .Where(item => !string.IsNullOrWhiteSpace(item.GeneratedNextItemId))
+            .ToLookup(item => item.GeneratedNextItemId!, StringComparer.Ordinal);
         var visitedIds = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var item in recurringItems)
@@ -572,8 +742,7 @@ public sealed class TodoWidgetStore
                     queue.Enqueue(nextItem);
                 }
 
-                foreach (var previousItem in recurringItems.Where(entry =>
-                             string.Equals(entry.GeneratedNextItemId, current.Id, StringComparison.Ordinal)))
+                foreach (var previousItem in predecessors[current.Id])
                 {
                     if (visitedIds.Add(previousItem.Id))
                     {
@@ -592,6 +761,18 @@ public sealed class TodoWidgetStore
                 componentItem.RecurrenceSeriesId = seriesId;
             }
         }
+    }
+
+    private static bool IsOrderedSnapshot(List<TodoItem> items)
+    {
+        var ids = new HashSet<string>(items.Count, StringComparer.Ordinal);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var row = items[i];
+            if (row is null || (!row.IsDeleted && string.IsNullOrWhiteSpace(row.Text)) ||
+                row.SortOrder != i || !ids.Add(row.Id)) return false;
+        }
+        return true;
     }
 
     private static void NormalizeSortOrders(List<TodoItem> items)
@@ -648,11 +829,11 @@ public sealed class TodoWidgetStore
             }
 
             string targetId = SanitizeWidgetId(targetWidgetId);
-            string? candidateDir = null;
-            DateTime candidateWriteUtc = DateTime.MinValue;
+            var candidates = new List<(string Directory, DateTime LastWriteUtc)>();
 
             foreach (string dir in Directory.EnumerateDirectories(widgetsDataRoot))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 string dirId = Path.GetFileName(dir);
                 if (string.IsNullOrWhiteSpace(dirId) ||
                     string.Equals(dirId, targetId, StringComparison.OrdinalIgnoreCase) ||
@@ -667,50 +848,38 @@ public sealed class TodoWidgetStore
                     continue;
                 }
 
-                // Only stores holding at least one live item are worth
-                // resurrecting; an empty or all-deleted orphan stays put.
-                if (!await OrphanedStoreHasLiveItemAsync(storePath, cancellationToken))
-                {
-                    continue;
-                }
-
-                DateTime writeUtc = File.GetLastWriteTimeUtc(storePath);
-                if (candidateDir is null || writeUtc > candidateWriteUtc)
-                {
-                    candidateDir = dir;
-                    candidateWriteUtc = writeUtc;
-                }
-            }
-
-            if (candidateDir is null)
-            {
-                return null;
+                candidates.Add((dir, File.GetLastWriteTimeUtc(storePath)));
             }
 
             string targetDir = Path.Combine(widgetsDataRoot, targetId);
-            if (Directory.Exists(targetDir))
+            // Validate each primary under the same gates as publication. An
+            // incompatible or permanently damaged list cannot hide older ones.
+            foreach (var (candidateDir, _) in candidates
+                .OrderBy(c => Path.GetFileName(c.Directory).Equals(
+                    CustomWidgetHostSnapshotService.FallbackTodoWidgetId, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(c => c.LastWriteUtc))
             {
-                // A fresh widget id should have no directory yet; only an
-                // already-empty shell may be replaced — never merge into or
-                // overwrite a directory that carries anything.
-                if (Directory.EnumerateFileSystemEntries(targetDir).Any())
+                if (!await AdoptUnderGatesAsync(candidateDir, targetDir, cancellationToken, () =>
                 {
-                    return null;
-                }
+                    // A concurrently populated destination must fail closed.
+                    bool hadEmptyTarget = Directory.Exists(targetDir);
+                    if (hadEmptyTarget) Directory.Delete(targetDir);
+                    try { Directory.Move(candidateDir, targetDir); }
+                    catch
+                    {
+                        if (hadEmptyTarget && !Directory.Exists(targetDir)) Directory.CreateDirectory(targetDir);
+                        throw;
+                    }
+                }).ConfigureAwait(false)) continue;
 
-                Directory.Delete(targetDir);
+                string adoptedId = Path.GetFileName(candidateDir);
+                try { StoreChanged?.Invoke(Path.Combine(targetDir, "todo.json"), targetId); }
+                catch (Exception ex) { App.Log($"[Todo] Post-adoption notification failed hr=0x{ex.HResult:X8}"); }
+                App.Log(
+                    $"[TodoWidgetStore] Adopted orphaned todo store '{adoptedId}' for new widget '{targetId}'.");
+                return adoptedId;
             }
-
-            string adoptedId = Path.GetFileName(candidateDir);
-            InvalidateSnapshotCache(Path.Combine(candidateDir, "todo.json"));
-            InvalidateSnapshotCache(Path.Combine(targetDir, "todo.json"));
-            Directory.Move(candidateDir, targetDir);
-            await RebaseManagedAttachmentPathsAsync(
-                widgetsDataRoot, adoptedId, targetDir, cancellationToken);
-            StoreChanged?.Invoke(Path.Combine(targetDir, "todo.json"), targetId);
-            App.Log(
-                $"[TodoWidgetStore] Adopted orphaned todo store '{adoptedId}' for new widget '{targetId}'.");
-            return adoptedId;
+            return null;
         }
         catch (Exception ex)
         {
@@ -719,59 +888,12 @@ public sealed class TodoWidgetStore
         }
     }
 
-    private static async Task<bool> OrphanedStoreHasLiveItemAsync(
-        string storePath,
-        CancellationToken cancellationToken)
+    private static TodoWidgetData ReadAdoptionData(JsonObject document)
     {
-        try
-        {
-            TodoWidgetData? data = JsonSerializer.Deserialize(
-                await File.ReadAllTextAsync(storePath, cancellationToken),
-                TodoJsonContext.Default.StoreData);
-            return data?.Items?.Any(item => item is not null && !item.IsDeleted) == true;
-        }
-        catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException)
-        {
-            App.Log($"[TodoWidgetStore] Skipped unreadable orphaned store '{storePath}': {ex.Message}");
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// After the directory move, managed attachment FilePaths still carry
-    /// the source widget id — rewrite the widgets/&lt;old&gt;/ prefix onto
-    /// the new one. Unmanaged/external paths are never touched.
-    /// </summary>
-    private static async Task RebaseManagedAttachmentPathsAsync(
-        string widgetsDataRoot,
-        string sourceWidgetId,
-        string targetDir,
-        CancellationToken cancellationToken)
-    {
-        string oldPrefix = Path.GetFullPath(
-                               Path.Combine(widgetsDataRoot, sourceWidgetId)) +
-                           Path.DirectorySeparatorChar;
-        string newPrefix = Path.GetFullPath(targetDir) + Path.DirectorySeparatorChar;
-
-        var store = new TodoWidgetStore(widgetsDataRoot, Path.GetFileName(targetDir));
-        TodoWidgetData data = await store.LoadAsync();
-        bool changed = false;
-        foreach (TodoAttachment attachment in (data.Items ?? [])
-                     .SelectMany(item => item.Attachments ?? [])
-                     .Where(attachment => attachment is not null && attachment.IsManagedCopy))
-        {
-            if (!string.IsNullOrWhiteSpace(attachment.FilePath) &&
-                attachment.FilePath.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                attachment.FilePath = newPrefix + attachment.FilePath[oldPrefix.Length..];
-                changed = true;
-            }
-        }
-
-        if (changed)
-        {
-            await store.SaveAsync(data);
-        }
+        if (document["items"] is not JsonArray)
+            throw new InvalidDataException("A task list requires an items array.");
+        return JsonSerializer.Deserialize(document, TodoJsonContext.Default.StoreData)
+            ?? throw new InvalidDataException("Empty task list.");
     }
 
     internal static void StripTombstonePayload(TodoItem item)
@@ -789,6 +911,8 @@ public sealed class TodoWidgetStore
         item.Steps = [];
         item.Notes = null;
         item.LinkedNoteIds = null;
+        item.ConvertedFromNoteId = null;
+        item.ChecklistSourceFingerprint = null;
         item.Attachments = [];
         item.CompletedAt = null;
         item.ReminderOffsetMinutes = null;
@@ -807,66 +931,36 @@ public sealed class TodoWidgetStore
         };
     }
 
-    internal static TodoItem CloneItem(TodoItem item)
-    {
-        return new TodoItem
-        {
-            Id = item.Id,
-            ExternalId = item.ExternalId,
-            ExternalSource = item.ExternalSource,
-            Text = item.Text,
-            IsCompleted = item.IsCompleted,
-            IsImportant = item.IsImportant,
-            ColorMarker = item.ColorMarker,
-            DueDate = item.DueDate,
-            HasDueTime = item.HasDueTime,
-            Recurrence = item.Recurrence?.Clone(),
-            Steps = (item.Steps ?? []).Select(step => new TodoStep
-            {
-                Id = step.Id,
-                Text = step.Text,
-                IsCompleted = step.IsCompleted,
-                SortOrder = step.SortOrder
-            }).ToList(),
-            Notes = item.Notes,
-            LinkedNoteIds = item.LinkedNoteIds?.ToList(),
-            Attachments = (item.Attachments ?? []).Select(attachment => attachment.Clone()).ToList(),
-            CompletedAt = item.CompletedAt,
-            ReminderLastNotifiedAt = item.ReminderLastNotifiedAt,
-            ReminderDismissedForDueDate = item.ReminderDismissedForDueDate,
-            ReminderOffsetMinutes = item.ReminderOffsetMinutes,
-            SnoozedUntil = item.SnoozedUntil,
-            SnoozeLastNotifiedAt = item.SnoozeLastNotifiedAt,
-            RecurrenceSeriesId = item.RecurrenceSeriesId,
-            GeneratedNextItemId = item.GeneratedNextItemId,
-            IsGeneratedOccurrence = item.IsGeneratedOccurrence,
-            SortOrder = item.SortOrder,
-            CreatedAt = item.CreatedAt,
-            UpdatedAt = item.UpdatedAt,
-            DeviceId = item.DeviceId,
-            IsDeleted = item.IsDeleted
-        };
-    }
+    internal static TodoItem CloneItem(TodoItem item) => item.CloneForStorage();
 
     private static string NormalizeStoreCacheKey(string storePath) =>
         Path.GetFullPath(storePath);
 
-    private static void UpdateSnapshotCacheAfterLoad(
-        string storePath,
-        TodoWidgetData immutableSnapshot,
-        bool hasUnparseableFutureSchema = false)
+    private static FileStamp? ReadStamp(string path)
     {
-        string cacheKey = NormalizeStoreCacheKey(storePath);
-        var info = new FileInfo(storePath);
+        var file = new FileInfo(path);
+        return file.Exists ? new(file.LastWriteTimeUtc, file.Length) : null;
+    }
+
+    private void UpdateSnapshotCacheAfterLoad(
+        FileStamp? primary,
+        TodoWidgetData immutableSnapshot,
+        bool hasFutureSchema,
+        bool editingReady)
+    {
+        string cacheKey = NormalizeStoreCacheKey(_storePath);
+        FileStamp? origins = ReadStamp(NoteOriginsPath);
+        FileStamp? current = ReadStamp(_storePath);
         lock (s_snapshotCacheLock)
         {
-            if (info.Exists)
+            if (primary.HasValue && primary == current)
             {
                 s_snapshotCache[cacheKey] = new CachedTodoStoreSnapshot(
-                    info.LastWriteTimeUtc,
-                    info.Length,
+                    primary.Value,
+                    origins,
                     immutableSnapshot,
-                    hasUnparseableFutureSchema);
+                    hasFutureSchema,
+                    editingReady);
             }
             else
             {

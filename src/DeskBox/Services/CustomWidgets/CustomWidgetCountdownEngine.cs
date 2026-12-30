@@ -106,7 +106,7 @@ public sealed record CustomWidgetCountdownSnapshot(
     double CapsuleProgress);
 
 /// <summary>
-/// Deterministic solar + Chinese lunisolar (1901–2100) countdown &amp; anniversary engine
+/// Deterministic solar + Chinese lunisolar (1902–2099) countdown &amp; anniversary engine
 /// for the official <c>deskbox.countdown</c> Custom Widget preset.
 /// </summary>
 public static class CustomWidgetCountdownEngine
@@ -679,7 +679,9 @@ public static class CustomWidgetCountdownEngine
         IReadOnlyDictionary<string, List<CustomWidgetRecord>> collections,
         DateTimeOffset now,
         string? cultureName = null) =>
-        ResolveToken(path, ComputeSnapshot(state, settings, collections, now, cultureName), cultureName);
+        path.StartsWith("draft.", StringComparison.Ordinal)
+            ? ResolveDraftToken(path, state, now)
+            : ResolveToken(path, ComputeSnapshot(state, settings, collections, now, cultureName), cultureName);
 
     public static string ResolveToken(
         string path,
@@ -716,6 +718,7 @@ public static class CustomWidgetCountdownEngine
             "hero.days" or "daysLeft" or "days" => (snap.HeroEvent?.DisplayDays ?? 0).ToString(CultureInfo.InvariantCulture),
             "hero.statusWord" => snap.HeroEvent?.StatusWord ?? string.Empty,
             "hero.subtitle" or "subtitle" => snap.HeroEvent?.HeroSubtitle ?? string.Empty,
+            "hero.baseSubtitle" => snap.HeroEvent?.HeroBaseSubtitle ?? string.Empty,
             "hero.badge" => snap.HeroEvent?.BadgeText ?? string.Empty,
             "hero.deltaText" or "deltaText" => snap.HeroEvent?.DeltaText ?? string.Empty,
             "hero.progress" => (snap.HeroEvent?.ProgressPercent ?? 0).ToString("0.0", CultureInfo.InvariantCulture),
@@ -1295,7 +1298,7 @@ public static class CustomWidgetCountdownEngine
     private static string MinutesToClock(int minutes) =>
         FormattableString.Invariant($"{minutes / 60:D2}:{minutes % 60:D2}");
 
-    public static bool TryParseYmd(string? raw, out int year, out int month, out int day)
+    private static bool TryReadDateParts(string? raw, out int year, out int month, out int day)
     {
         year = 2026;
         month = 1;
@@ -1318,10 +1321,92 @@ public static class CustomWidgetCountdownEngine
             return false;
         }
 
+        return true;
+    }
+
+    public static bool TryParseYmd(string? raw, out int year, out int month, out int day)
+    {
+        if (!TryReadDateParts(raw, out year, out month, out day)) return false;
         year = Math.Clamp(year, 1902, 2099);
         month = Math.Clamp(month, 1, 12);
         day = Math.Clamp(day, 1, 31);
         return true;
+    }
+
+    /// <summary>
+    /// Validate an entered base date without the clamping used for legacy and recurring
+    /// dates. A missing leap month or day 30 in a short lunar month must stay editable.
+    /// </summary>
+    public static bool TryResolveExactEventDate(
+        string? date, string? calendar, bool isLunarLeap, out DateOnly solarDate)
+    {
+        solarDate = default;
+        if (!TryReadDateParts(date, out int year, out int month, out int day) ||
+            year is < 1902 or > 2099 || month is < 1 or > 12 || day is < 1 or > 31)
+        {
+            return false;
+        }
+
+        if (NormalizeCalendar(calendar) != CalendarLunar)
+        {
+            if (day > DateTime.DaysInMonth(year, month)) return false;
+            solarDate = new DateOnly(year, month, day);
+            return true;
+        }
+
+        if (!TryLunarToSolar(year, month, day, isLunarLeap, out DateOnly candidate) ||
+            !TrySolarToLunar(candidate, out int y, out int m, out int d, out bool leap) ||
+            (y, m, d, leap) != (year, month, day, isLunarLeap))
+        {
+            return false;
+        }
+        solarDate = candidate;
+        return true;
+    }
+
+    internal static string ResolveDraftToken(
+        string path, IReadOnlyDictionary<string, string> state, DateTimeOffset now)
+    {
+        string Read(string key) => state.TryGetValue(key, out string? text) ? text.Trim() : string.Empty;
+        string date = Read("draftDate");
+        if (path is "draft.lunarYear" or "draft.lunarMonth" or "draft.lunarDay" or "draft.isLunarLeap")
+        {
+            DateOnly source = TryResolveExactEventDate(date, CalendarSolar, false, out DateOnly entered)
+                ? entered
+                : DateOnly.FromDateTime(now.ToLocalTime().DateTime);
+            if (!TrySolarToLunar(source, out int year, out int month, out int day, out bool leap)) return string.Empty;
+            return path switch
+            {
+                "draft.lunarYear" => year.ToString("D4", CultureInfo.InvariantCulture),
+                "draft.lunarMonth" => month.ToString("D2", CultureInfo.InvariantCulture),
+                "draft.lunarDay" => day.ToString("D2", CultureInfo.InvariantCulture),
+                _ => leap ? "true" : "false"
+            };
+        }
+
+        bool lunar = path == "draft.lunarSolarDate" || NormalizeCalendar(Read("draftCalendar")) == CalendarLunar;
+        bool leapMonth = lunar && CustomWidgetExpressionEvaluator.IsTruthy(Read("draftLunarLeap"));
+        if (lunar)
+        {
+            date = string.Join("-", Read("draftLunarYear"), Read("draftLunarMonth"), Read("draftLunarDay"));
+        }
+        bool valid = TryResolveExactEventDate(date, lunar ? CalendarLunar : CalendarSolar, leapMonth, out DateOnly solar);
+        if (path == "draft.validDate") return valid ? "true" : "false";
+        if (!valid) return string.Empty;
+        if (path == "draft.nextDate")
+        {
+            TryReadDateParts(date, out int year, out int month, out int day);
+            DateOnly next = ResolveNextOrBaseDate(
+                DateOnly.FromDateTime(now.ToLocalTime().DateTime), year, month, day, solar,
+                lunar, leapMonth, NormalizeRepeat(Read("draftRepeat")), Read("draftWeekendRule"), out _);
+            return next.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+        return path switch
+        {
+            "draft.rawDate" => date,
+            "draft.solarDate" or "draft.lunarSolarDate" => solar.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            _ => string.Empty
+        };
     }
 
     private static int GetSortBucket(CustomWidgetCountdownEventView ev)
@@ -1880,23 +1965,19 @@ public static class CustomWidgetCountdownEngine
                 bool applyWeekendRule = !isLunar && NormalizeWeekendRule(weekendRule) != WeekendRuleNone;
                 if (applyWeekendRule)
                 {
-                    DateOnly adjustedCur = AdjustForWeekendRule(curMonthDate, weekendRule);
-                    DateOnly monthAfterCur = new DateOnly(today.Year, today.Month, 1).AddMonths(1);
-                    int dayNext = Math.Min(baseD, DateTime.DaysInMonth(monthAfterCur.Year, monthAfterCur.Month));
-                    DateOnly adjustedNext = AdjustForWeekendRule(
-                        new DateOnly(monthAfterCur.Year, monthAfterCur.Month, dayNext),
-                        weekendRule);
-
-                    if (adjustedCur >= today)
+                    // A Sunday at month end can move to next Monday, while the
+                    // first of next month can move back to an already past Friday.
+                    DateOnly AdjustedMonth(int offset)
                     {
-                        DateOnly prevMonth = new DateOnly(today.Year, today.Month, 1).AddMonths(-1);
-                        int dayPrev = Math.Min(baseD, DateTime.DaysInMonth(prevMonth.Year, prevMonth.Month));
-                        cycleStart = AdjustForWeekendRule(new DateOnly(prevMonth.Year, prevMonth.Month, dayPrev), weekendRule);
-                        return adjustedCur;
+                        DateOnly month = new DateOnly(today.Year, today.Month, 1).AddMonths(offset);
+                        int day = Math.Min(baseD, DateTime.DaysInMonth(month.Year, month.Month));
+                        return AdjustForWeekendRule(month.AddDays(day - 1), weekendRule);
                     }
-
-                    cycleStart = adjustedCur;
-                    return adjustedNext;
+                    int offset = -1;
+                    DateOnly candidate = AdjustedMonth(offset);
+                    while (candidate < today && offset < 2) candidate = AdjustedMonth(++offset);
+                    cycleStart = AdjustedMonth(offset - 1);
+                    return candidate;
                 }
 
                 if (curMonthDate >= today)

@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using System.Numerics;
 using DeskBox.Helpers;
 using DeskBox.Platform;
@@ -38,7 +39,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
     private readonly Grid _iconStage;
     private readonly Grid _restIconLayer;
     private readonly Image _shellIconImage;
-    private readonly WinUIPath _fallbackGlyphPath;
+    private readonly FontIcon _fallbackIcon;
     private readonly Canvas _articulatedTrashCanvas;
     private readonly WinUIPath _articulatedLidPath;
     private readonly WinUIPath _articulatedBodyPath;
@@ -102,16 +103,12 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         VerticalAlignment = VerticalAlignment.Stretch;
 
         // 1. Icon Stage: Rest Shell Icon + Articulated Lid/Body Vector Trash Can
-        _fallbackGlyphPath = new WinUIPath
+        // The shell image is asynchronous. Match its 16 DIP footprint in previews
+        // and when the shell cannot supply an icon, independent of path bounds.
+        _fallbackIcon = new FontIcon
         {
-            Data = BuildTrashBodyAndLidCombinedGeometry(),
-            StrokeThickness = 1.35,
-            StrokeStartLineCap = PenLineCap.Round,
-            StrokeEndLineCap = PenLineCap.Round,
-            StrokeLineJoin = PenLineJoin.Round,
-            Width = 16,
-            Height = 16,
-            Stretch = Stretch.Uniform,
+            Glyph = "\uE74D",
+            FontSize = 16,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -132,7 +129,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        _restIconLayer.Children.Add(_fallbackGlyphPath);
+        _restIconLayer.Children.Add(_fallbackIcon);
         _restIconLayer.Children.Add(_shellIconImage);
 
         _articulatedLidPath = new WinUIPath
@@ -347,7 +344,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         Brush mutedFg = new SolidColorBrush(isDark ? Color.FromArgb(170, 255, 255, 255) : Color.FromArgb(156, 51, 65, 85));
 
         _titleTextBlock.Foreground = _dropHoverActive ? dangerFg : restFg;
-        _fallbackGlyphPath.Stroke = mutedFg;
+        _fallbackIcon.Foreground = mutedFg;
         _articulatedLidPath.Stroke = new SolidColorBrush(coralStroke);
         _articulatedBodyPath.Stroke = new SolidColorBrush(coralStroke);
         _clearButtonIcon.Foreground = mutedFg;
@@ -434,9 +431,10 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         AnimateDragHoverVisuals(active, durationMs: active ? 167 : 120);
     }
 
-    internal bool IsDragHoverActive => _dropHoverActive;
+    public Task<int> HandleDroppedPathsAsync(IReadOnlyList<string> paths) =>
+        RecyclePathsAsync(paths, null);
 
-    public async Task<int> HandleDroppedPathsAsync(IReadOnlyList<string> paths)
+    private async Task<int> RecyclePathsAsync(IReadOnlyList<string> paths, FileDragSelectionStamp? original)
     {
         SetDragHover(false);
         if (!_isInteractiveAllowed || _isDisposed || paths is not { Count: > 0 })
@@ -444,15 +442,17 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             return 0;
         }
 
+        IntPtr owner = _ownerHwndResolver();
+        if (!Win32Helper.IsWindowInCurrentProcess(owner)) return 0;
+        using var operation = WidgetManager.TrackWindowOperation(owner, "custom-recycle", WidgetInteractionKind.Shell);
+        bool CurrentTarget() => IsLoaded && !_isDisposed && _isInteractiveAllowed &&
+            operation is not { IsCurrent: false } && owner == _ownerHwndResolver();
         CustomWidgetRecycleBatchOutcome outcome = await CustomWidgetRecycleBinService.Shared
-            .RecycleDroppedFilesWithUndoAsync(
-                paths,
-                _ownerHwndResolver(),
-                _cultureResolver());
-        if (outcome.RecycledCount > 0)
-        {
+            .RecycleDroppedFilesWithUndoAsync(paths, owner, _cultureResolver(), original,
+                original == null ? null : CurrentTarget);
+        if (outcome.RecycledCount > 0 && !_isDisposed && owner == _ownerHwndResolver() &&
+            operation is not { IsCurrent: false })
             PlaySwallowAnimation();
-        }
 
         return outcome.RecycledCount;
     }
@@ -736,11 +736,11 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         if (desired is not null)
         {
             _shellIconImage.Source = desired;
-            _fallbackGlyphPath.Visibility = Visibility.Collapsed;
+            _fallbackIcon.Visibility = Visibility.Collapsed;
         }
         else
         {
-            _fallbackGlyphPath.Visibility = Visibility.Visible;
+            _fallbackIcon.Visibility = Visibility.Visible;
         }
     }
 
@@ -833,13 +833,15 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
                 RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(this)
             };
 
+            IntPtr owner = _ownerHwndResolver();
+            if (!Win32Helper.IsWindowInCurrentProcess(owner)) return;
+            using var operation = WidgetManager.TrackWindowOperation(owner, "custom-empty", WidgetInteractionKind.Choice);
             ContentDialogResult result = await dialog.ShowAsync();
-            if (result != ContentDialogResult.Primary)
-            {
-                return;
-            }
+            if (result != ContentDialogResult.Primary || _isDisposed || operation is { IsCurrent: false } ||
+                owner != _ownerHwndResolver() || !Win32Helper.IsWindowInCurrentProcess(owner)) return;
 
-            await CustomWidgetRecycleBinService.Shared.EmptyAllBinsConfirmedAsync(_ownerHwndResolver());
+            using var shell = WidgetManager.TrackWindowOperation(owner, "custom-empty-confirmed", WidgetInteractionKind.Shell);
+            await CustomWidgetRecycleBinService.Shared.EmptyAllBinsConfirmedAsync(owner);
         }
         catch
         {
@@ -859,11 +861,10 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             return;
         }
 
-        if (DeskBoxDragData.HasDroppedFiles(e.DataView))
+        if (DeskBoxDragData.HasDroppedFiles(e.DataView) &&
+            RecycleDropPolicy.AllowsXaml(e.AllowedOperations, e.Modifiers))
         {
-            e.AcceptedOperation = (e.AllowedOperations & DataPackageOperation.Copy) != 0
-                ? DataPackageOperation.Copy
-                : DataPackageOperation.Move;
+            e.AcceptedOperation = DataPackageOperation.Move;
             e.DragUIOverride.Caption = LocalizationService.TranslateForCulture(
                 _cultureResolver(),
                 "Widget.DropOnRecycleBinHint");
@@ -891,7 +892,23 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         }
 
         e.Handled = true;
-        DataPackageOperation allowedOperations = e.AllowedOperations;
+        if (!RecycleDropPolicy.AllowsXaml(e.AllowedOperations, e.Modifiers))
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            SetDragHover(false);
+            return;
+        }
+        if (NativeFileOleSession.Current is { } session)
+        {
+            var owner = _ownerHwndResolver();
+            SetDragHover(false);
+            NativeFileOleSession.TryReceive(e, "custom-recycle-bin", owner,
+                () => IsLoaded && !_isDisposed && _isInteractiveAllowed && owner == _ownerHwndResolver(),
+                async batch => await RecyclePathsAsync(batch.Files.Select(f => f.Path).ToArray(), session.Stamp) > 0,
+                recycle: true);
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DragOperationDeferral deferral = e.GetDeferral();
         try
         {
@@ -899,22 +916,19 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             var paths = new List<string>();
             if (DeskBoxDragData.GetRawInternalSourcePaths(e.DataView).Any())
             {
-                using var batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
-                paths.AddRange(batch.Files.Select(f => f.Path));
+                paths.AddRange(DeskBoxDragData.GetRawInternalSourcePaths(e.DataView));
             }
             else if (e.DataView.Contains(StandardDataFormats.StorageItems))
             {
                 IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
                 foreach (IStorageItem item in items)
                 {
-                    if (!string.IsNullOrWhiteSpace(item.Path))
-                    {
-                        paths.Add(item.Path);
-                    }
+                    if (string.IsNullOrWhiteSpace(item.Path)) return;
+                    paths.Add(item.Path);
                 }
             }
 
-            if (paths.Count == 0)
+            if (!RecycleDropPolicy.AllowsBatch(paths, null))
             {
                 SetDragHover(false);
                 e.AcceptedOperation = DataPackageOperation.None;
@@ -936,11 +950,8 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
                     string.IsNullOrWhiteSpace(matchedWidgetId) ? "custom-recycle-bin" : matchedWidgetId);
             }
 
-            int recycled = await HandleDroppedPathsAsync(paths);
-            // The bin already performed the operation. Never authorize a
-            // second deletion by the source, including on partial results.
-            e.AcceptedOperation = recycled == paths.Count && allowedOperations.HasFlag(DataPackageOperation.Copy)
-                ? DataPackageOperation.Copy : DataPackageOperation.None;
+            // The target owns deletion. Never delegate cleanup to the source.
+            await HandleDroppedPathsAsync(paths);
         }
         catch (Exception ex)
         {
@@ -950,6 +961,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         }
         finally
         {
+            SetDragHover(false);
             deferral.Complete();
         }
     }
@@ -964,14 +976,6 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         _isDisposed = true;
         _serviceSubscription?.Dispose();
         _serviceSubscription = null;
-    }
-
-    private static Geometry BuildTrashBodyAndLidCombinedGeometry()
-    {
-        var group = new GeometryGroup();
-        group.Children.Add(BuildArticulatedLidGeometry());
-        group.Children.Add(BuildArticulatedBodyGeometry());
-        return group;
     }
 
     private static PathGeometry BuildArticulatedLidGeometry()

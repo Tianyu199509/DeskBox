@@ -45,6 +45,7 @@ const
 
 var
   PurgeDeskBoxAppData: Boolean;
+  PreserveRegularProfile: Boolean;
 
 function DeskBoxMultiByteToWideChar(
   CodePage: Cardinal;
@@ -810,6 +811,33 @@ begin
     Log('DeskBox uninstall could not verify the Microsoft Store edition on an AppX-capable system; treating it as installed to protect user data.');
 end;
 
+function OtherEditionOwnsData(Root: string; RequireReceipt: Boolean): Boolean;
+var
+  RegistryPath, Json, Value, ActiveRoot: string;
+begin
+  Result := True;
+  if (Root = '') or IsPathReparsePoint(Root) or
+     FileExists(AddBackslash(Root) + '.profile-transfer.v1.json') then Exit;
+  RegistryPath := ExpandConstant('{%USERPROFILE}\.deskbox-channels\channels.json');
+  if not FileExists(RegistryPath) then
+  begin
+    Result := RequireReceipt;
+    Exit;
+  end;
+  if not LoadUtf8StringFromFile(RegistryPath, Json) then Exit;
+  if TryReadJsonStringValue(Json, 'storeRoot', Value) and (Value <> '') then
+    if IsDirectoryWithinRoot(Root, Value) or IsDirectoryWithinRoot(Value, Root) or SameInstallPath(Value, Root) then Exit;
+  if TryReadJsonStringValue(Json, 'steamRoot', Value) and (Value <> '') then
+    if IsDirectoryWithinRoot(Root, Value) or IsDirectoryWithinRoot(Value, Root) or SameInstallPath(Value, Root) then Exit;
+  if RequireReceipt then
+  begin
+    if not TryReadJsonStringValue(Json, 'directRoot', ActiveRoot) then Exit;
+    if not SameInstallPath(ActiveRoot, Root) then Exit;
+    if not FileExists(AddBackslash(Root) + '.profile-state.v1.json') then Exit;
+  end;
+  Result := False;
+end;
+
 function ChooseAppDataRemoval: Boolean;
 var
   Choice: Integer;
@@ -818,6 +846,16 @@ var
   ButtonLabels: TArrayOfString;
 begin
   Result := False;
+  if (ReadDeskBoxOwner(ExpandConstant('{app}')) = 'ROLLBACK') or
+     (ReadDeskBoxOwner(ExpandConstant('{app}')) = 'INDEPENDENT') or
+     OtherEditionOwnsData(ExpandConstant(DeskBoxAppDataRootPath), False) or
+     (TryGetCustomAppDataRootPath(CustomRootPath) and OtherEditionOwnsData(CustomRootPath, True)) then
+  begin
+    PurgeDeskBoxAppData := False;
+    Log('DeskBox retained a shared, unverified or isolated profile.');
+    Result := True;
+    Exit;
+  end;
   PurgeDeskBoxAppData := HasUninstallParameter(DeskBoxPurgeUserDataParameter);
   if PurgeDeskBoxAppData then
   begin
@@ -928,7 +966,7 @@ procedure StopDeskBoxProcess;
 begin
   Log('正在停止 DeskBox 进程。');
   if StopDeskBoxProcessesAtPath(ExpandConstant('{app}')) then
-    // The uninstaller does not run Restart Manager, so give the killed
+    // The uninstaller does not run Restart Manager, so give the closing
     // processes a beat to release their file handles before DelTree.
     Sleep(1500)
   else
@@ -1199,7 +1237,10 @@ begin
   if (CustomRootPath = '') or (not DirExists(CustomRootPath)) then
     Exit;
 
+  if OtherEditionOwnsData(CustomRootPath, True) then Exit;
   DataDir := AddBackslash(CustomRootPath) + 'data';
+  if IsPathReparsePoint(DataDir) or IsPathReparsePoint(AddBackslash(CustomRootPath) + 'backups') or
+     IsPathReparsePoint(AddBackslash(CustomRootPath) + 'cache') then Exit;
   if not FileExists(AddBackslash(DataDir) + 'settings.json') then
     Exit;
 
@@ -1477,7 +1518,19 @@ end;
 function InitializeUninstall: Boolean;
 var
   HasProfileSettings: Boolean;
+  Owner: string;
 begin
+  // Capture ownership before Inno removes the registration. An isolated
+  // build must not inspect, offer shortcuts for, or purge regular user data.
+  Owner := ReadDeskBoxOwner(ExpandConstant('{app}'));
+  PreserveRegularProfile := (Owner <> '') and (Owner <> 'DIRECT') and
+    (Owner <> 'WINGET') and (Owner <> 'SCOOP');
+  if PreserveRegularProfile then
+  begin
+    PurgeDeskBoxAppData := False;
+    Result := True;
+    Exit;
+  end;
   if IsAdminInstallMode then
   begin
     // A machine-wide uninstaller can run under a different administrator
@@ -1525,6 +1578,11 @@ begin
       OfferManagedStorageShortcut;
     if Result then
       Result := ChooseAppDataRemoval;
+  end;
+  if Result and (not StopDeskBoxProcessesAtPath(ExpandConstant('{app}'))) then
+  begin
+    Result := False;
+    Log('Close the active DeskBox session before uninstalling.');
   end;
 end;
 
@@ -1610,8 +1668,11 @@ begin
     RemoveAppCompatFlag;
     RemoveNotificationRegistration;
     RemoveDeskBoxProtocolRegistration;
-    CleanupDirectShellContextMenuState;
-    RemoveDeskBoxDataDirectories;
+    if not PreserveRegularProfile then
+    begin
+      CleanupDirectShellContextMenuState;
+      RemoveDeskBoxDataDirectories;
+    end;
     if PurgeDeskBoxAppData then
       Log('DeskBox uninstall removed local app data and recovery snapshots.')
     else

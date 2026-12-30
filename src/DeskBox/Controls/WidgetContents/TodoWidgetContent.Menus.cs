@@ -39,7 +39,16 @@ public sealed partial class TodoWidgetContent
             _copySelectionAnchorId = item.Id;
         }
 
-        CreateItemFlyout(item, element).ShowAt(
+        var menu = CreateItemFlyout(item, element);
+        if (e.OriginalSource is FrameworkElement { DataContext: TodoStepViewModel step } &&
+            item.Steps.Contains(step) && GetSelectedCopyItemsInVisibleOrder().Count == 1)
+        {
+            var promote = CreateTodoContextCommand("Todo.Detail.PromoteStep", "\uE8A7");
+            promote.Click += async (_, _) => await PromoteStepAsync(item, step);
+            menu.Items.Insert(0, new MenuFlyoutSeparator());
+            menu.Items.Insert(0, promote);
+        }
+        menu.ShowAt(
             element,
             new FlyoutShowOptions { Position = e.GetPosition(element) });
         e.Handled = true;

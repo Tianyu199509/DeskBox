@@ -1,3 +1,5 @@
+using DeskBox.Features.Search;
+
 namespace DeskBox.Tests;
 
 /// <summary>
@@ -191,15 +193,15 @@ public sealed class SearchDragOutContractTests
         Assert.Contains("catch (Exception ex)", runBody, StringComparison.Ordinal);
         Assert.Contains("ex.HResult", runBody, StringComparison.Ordinal);
 
-        Assert.True(Views.SearchPopupWindow.IsPointLeavingPopupDragBounds(
+        Assert.True(SearchRecommendationLayoutEngine.IsPointLeavingPopupDragBounds(
             new Windows.Foundation.Point(1.0, 120), 680, 500));
-        Assert.True(Views.SearchPopupWindow.IsPointLeavingPopupDragBounds(
+        Assert.True(SearchRecommendationLayoutEngine.IsPointLeavingPopupDragBounds(
             new Windows.Foundation.Point(-12, 120), 680, 500));
         // Dragging inside the 12px right padding next to the rightmost column must
         // stay in internal reorder mode instead of misfiring external drag-out.
-        Assert.False(Views.SearchPopupWindow.IsPointLeavingPopupDragBounds(
+        Assert.False(SearchRecommendationLayoutEngine.IsPointLeavingPopupDragBounds(
             new Windows.Foundation.Point(672, 180), 680, 500));
-        Assert.False(Views.SearchPopupWindow.IsPointLeavingPopupDragBounds(
+        Assert.False(SearchRecommendationLayoutEngine.IsPointLeavingPopupDragBounds(
             new Windows.Foundation.Point(120, 180), 680, 500));
     }
 

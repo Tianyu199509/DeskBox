@@ -86,6 +86,30 @@ public sealed partial class FileService
         TimeSpan.FromSeconds(60);
 
     private static long s_transferSequence;
+    internal Func<IntPtr, ShellTransferInteraction?>? BeginShellInteraction { get; set; }
+
+    // Win10 restores the drag source's activation on DropCompleted. If
+    // CopyEngine already has a conflict prompt open, that source covers it.
+    // Check only the matching local gesture on the existing preflight worker.
+    internal static Task? GetConflictSourceRelease(
+        IReadOnlyList<TransferOperation> operations, bool isWindows11OrLater,
+        IntPtr ownerWindowHandle, bool keepBoth, CancellationToken cancellationToken)
+    {
+        if (isWindows11OrLater || ownerWindowHandle == IntPtr.Zero || keepBoth ||
+            !ActiveDeskBoxDragRegistry.HasActiveDrag)
+            return null;
+
+        Task? released = ActiveDeskBoxDragRegistry.GetSourceRelease(
+            operations.Select(static operation => operation.SourcePath).ToArray());
+        if (released is null || released.IsCompleted) return null;
+        foreach (var operation in operations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Path.Exists(operation.DestinationPath)) return released;
+        }
+
+        return null;
+    }
 
     private async Task<IReadOnlyList<FileTransferResult>>
         ExecuteModernShellTransferPlanAsync(
@@ -109,6 +133,7 @@ public sealed partial class FileService
         bool leaseTransferredToSta = false;
         try
         {
+            Task? sourceRelease = null;
             await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -122,8 +147,28 @@ public sealed partial class FileService
                         Directory.CreateDirectory(destinationDirectory);
                     }
                 }
+                sourceRelease = GetConflictSourceRelease(operations,
+                    WindowsCompatibilityService.IsWindows11OrLater,
+                    ownerWindowHandle, keepBoth, cancellationToken);
             }, cancellationToken);
 
+            using var windowScope = ownerWindowHandle != IntPtr.Zero
+                ? BeginShellInteraction?.Invoke(ownerWindowHandle) : null;
+            // Never bind Win10 Shell UI to a widget HWND or wait synchronously
+            // in a drop callback. Some providers keep the source alive until
+            // the target completes, so a missing release must not stall a drop.
+            if (sourceRelease is { IsCompleted: false })
+            {
+                var handoff = Stopwatch.StartNew();
+                try
+                {
+                    await sourceRelease.WaitAsync(TimeSpan.FromSeconds(1), cancellationToken);
+                }
+                catch (TimeoutException) { }
+                cancellationToken.ThrowIfCancellationRequested();
+                App.Log($"[FileTransfer] id={transferId} stage=conflict-handoff " +
+                    $"released={sourceRelease.IsCompleted} elapsedMs={handoff.ElapsedMilliseconds}");
+            }
             progress?.Report(CreateShellProgress(
                 FileTransferPhase.DelegatedToShell,
                 operations.Count,
@@ -165,7 +210,7 @@ public sealed partial class FileService
                     move,
                     ownerWindowHandle,
                     cancellationToken, keepBoth, itemCompleted, showElevationPrompt,
-                    activeSessionLease);
+                    activeSessionLease, windowScope);
             }
             catch (OperationCanceledException)
             {
@@ -486,13 +531,14 @@ public sealed partial class FileService
         bool keepBoth,
         Action<FileTransferResult>? itemCompleted,
         bool showElevationPrompt,
-        FileTransferSessionLease? activeSessionLease = null)
+        FileTransferSessionLease? activeSessionLease = null,
+        ShellTransferInteraction? windowScope = null)
     {
         // Interactive by construction: every caller of the modern Shell
         // engine is a user-driven transfer with an owner window.
         var watchdog = new StaOperationWatchdog(
             InteractiveShellTransferInactivityTimeout,
-            startupTimeout: InteractiveShellStartupTimeout);
+            startupTimeout: InteractiveShellStartupTimeout) { WindowScope = windowScope };
         StaOperationResult<ShellTransferOutcome> result =
             await RunStaTransferWithLeaseRetentionAsync(
                 s_shellTransferRunner,
@@ -703,6 +749,8 @@ public sealed partial class FileService
             foreach (TransferOperation operation in operations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (move) operation.ValidateReplay();
+                else operation.ValidateSource(move: false);
                 IntPtr sourceItem = CreateShellItem(
                     operation.SourcePath,
                     cancellationToken);
@@ -892,7 +940,8 @@ public sealed partial class FileService
         IntPtr ownerWindowHandle,
         uint operationFlags,
         bool allowUndo,
-        ManagedFolderCloseTarget? managedFolder, Func<string, bool>? verifyBeforeRecycle)
+        ManagedFolderCloseTarget? managedFolder, Func<string, bool>? verifyBeforeRecycle,
+        FileTransferSessionRegistry? recycleSessions)
     {
         bool interactive = ownerWindowHandle != IntPtr.Zero;
         var watchdog = new StaOperationWatchdog(
@@ -904,14 +953,20 @@ public sealed partial class FileService
                 : null);
         StaOperationResult<ShellDeleteOutcome> result =
             s_shellTransferRunner.RunAsync(
-                () => ExecuteShellDeleteOnCurrentThread(
-                    existingPaths,
-                    ownerWindowHandle,
-                    operationFlags,
-                    interactive,
-                    allowUndo,
-                    watchdog,
-                    managedFolder, verifyBeforeRecycle),
+                () =>
+                {
+                    // The STA can outlive the caller when a Shell provider
+                    // stalls. Only the worker may relinquish the batch.
+                    using var lease = recycleSessions?.BeginRecycle(existingPaths);
+                    return ExecuteShellDeleteOnCurrentThread(
+                        existingPaths,
+                        ownerWindowHandle,
+                        operationFlags,
+                        interactive,
+                        allowUndo,
+                        watchdog,
+                        managedFolder, verifyBeforeRecycle);
+                },
                 CancellationToken.None,
                 watchdog).GetAwaiter().GetResult();
         if (!result.Started)
@@ -993,6 +1048,8 @@ public sealed partial class FileService
                 ValidateManagedFolder(managedFolder);
                 InteractionBreadcrumbRecorder.Record("managed-close", "perform-recycle");
             }
+            if (verifyBeforeRecycle is not null && !existingPaths.All(verifyBeforeRecycle))
+                throw new OperationCanceledException();
 
             watchdog.Pulse();
             int performResult = fileOperation.PerformOperations();
@@ -1031,6 +1088,11 @@ public sealed partial class FileService
         }
     }
 
+    private static bool IsNonTransferCopyEngineResult(int hr) =>
+        hr is CopyEngineNotHandledHResult or
+              CopyEngineUserIgnoredHResult or
+              CopyEnginePendingHResult;
+
     [GeneratedComClass]
     internal sealed partial class ShellDeleteProgressSink(
         IReadOnlyList<string> requestedPaths,
@@ -1045,6 +1107,7 @@ public sealed partial class FileService
         private readonly HashSet<string> _permanentlyDeleted = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> _failed = new(StringComparer.OrdinalIgnoreCase);
         private bool _userCanceled;
+        private bool _checkedBatch;
 
         private void Pulse()
         {
@@ -1059,30 +1122,8 @@ public sealed partial class FileService
                 performHResult == CopyEngineUserCancelledHResult ||
                 (aborted && _failed.Count == 0);
 
-            foreach (string rawPath in requestedPaths)
-            {
-                string fullPath = NormalizeExtendedPath(rawPath);
-                if (_deleted.Contains(fullPath))
-                {
-                    continue;
-                }
-
-                if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
-                {
-                    _deleted.Add(fullPath);
-                    if (!allowUndo)
-                    {
-                        _permanentlyDeleted.Add(fullPath);
-                    }
-                    else
-                    {
-                        _recycled.Add(fullPath);
-                    }
-
-                    _failed.Remove(fullPath);
-                }
-            }
-
+            // A rename, an offline provider or access denial also makes a
+            // path disappear. Only PostDeleteItem can confirm what happened.
             var failures = _failed
                 .Select(kvp => new ShellDeleteItemFailure(kvp.Key, kvp.Value))
                 .ToArray();
@@ -1126,6 +1167,15 @@ public sealed partial class FileService
             {
                 try
                 {
+                    // A confirmation may have been displayed since the batch
+                    // was queued. Check every original before the first item,
+                    // then check each subsequent item at its own handoff.
+                    if (!_checkedBatch)
+                    {
+                        if (!requestedPaths.All(verifyBeforeRecycle))
+                            return ErrorCancelledHResult;
+                        _checkedBatch = true;
+                    }
                     if (NormalizeOptionalPath(TryGetShellItemPath(item)) is not { } candidate ||
                         !verifyBeforeRecycle(candidate))
                         return ErrorCancelledHResult;
@@ -1162,6 +1212,8 @@ public sealed partial class FileService
             IntPtr newlyCreatedItem)
         {
             Pulse();
+            if (IsNonTransferCopyEngineResult(deleteResult))
+                return SuccessHResult;
             string? path = NormalizeOptionalPath(TryGetShellItemPath(item));
             if (deleteResult >= 0)
             {
@@ -1249,6 +1301,7 @@ public sealed partial class FileService
         private readonly StaOperationWatchdog? _watchdog;
         private int _receiptError;
         private readonly bool _move;
+        private readonly bool _hasSourceGuards;
         private readonly Dictionary<string, OperationSinkState> _states =
             new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _skippedSourcePaths = new(StringComparer.OrdinalIgnoreCase);
@@ -1258,6 +1311,7 @@ public sealed partial class FileService
         private sealed class OperationSinkState(TransferOperation operation)
         {
             public TransferOperation Operation { get; } = operation;
+            public string DestinationKey { get; } = NormalizeExtendedPath(operation.DestinationPath);
             public string? RealizedTopDestinationPath { get; set; }
             public bool TopCompletedCallbackSeen { get; set; }
             public HistoryStamp? WrittenStamp { get; set; }
@@ -1283,7 +1337,12 @@ public sealed partial class FileService
             _watchdog = watchdog;
             foreach (TransferOperation operation in operations)
             {
-                _states[operation.SourcePath] = new OperationSinkState(operation);
+                _hasSourceGuards |= operation.VerifyBeforeMove is not null || operation.OriginalSource.HasValue;
+                // Shell callbacks normally return a DOS or UNC path even for
+                // an extended-length source. Match the two representations
+                // without changing the path used to revalidate the file ID.
+                if (!_states.TryAdd(NormalizeExtendedPath(operation.SourcePath), new OperationSinkState(operation)))
+                    throw new IOException("The same Shell source appears more than once in the transfer.");
             }
         }
 
@@ -1362,7 +1421,7 @@ public sealed partial class FileService
             int unaccounted = 0;
             foreach (TransferOperation operation in _operations)
             {
-                if (!_states.TryGetValue(operation.SourcePath, out OperationSinkState? state))
+                if (!_states.TryGetValue(NormalizeExtendedPath(operation.SourcePath), out OperationSinkState? state))
                 {
                     continue;
                 }
@@ -1518,8 +1577,30 @@ public sealed partial class FileService
             IntPtr item,
             IntPtr destinationFolder,
             IntPtr newName)
+            => ValidateTransferItem(item);
+
+        private int ValidateTransferItem(IntPtr item)
         {
             Pulse();
+            if (!_hasSourceGuards) return CancellationResult();
+            try
+            {
+                // A conflict prompt can separate queuing from the actual copy.
+                // The Shell also reports children of a selected folder, whose
+                // timestamps can change while the merge is in progress.
+                var state = FindOwningOperationState(TryGetNormalizedItemPath(item), null, out bool nested);
+                if (state is null) return ErrorCancelledHResult;
+                if (!nested)
+                {
+                    if (_move) state.Operation.ValidateReplay();
+                    else state.Operation.ValidateSource(move: false);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[ShellTransfer] Source revalidation failed: {ex.GetType().Name}");
+                return ErrorCancelledHResult;
+            }
             return CancellationResult();
         }
 
@@ -1541,10 +1622,7 @@ public sealed partial class FileService
             IntPtr item,
             IntPtr destinationFolder,
             IntPtr newName)
-        {
-            Pulse();
-            return CancellationResult();
-        }
+            => ValidateTransferItem(item);
 
         public int PostCopyItem(
             uint flags,
@@ -1604,6 +1682,7 @@ public sealed partial class FileService
 
         public int UpdateProgress(uint totalWork, uint completedWork)
         {
+            if (completedWork > 0) _watchdog?.WindowScope?.Progress();
             Pulse();
             return CancellationResult();
         }
@@ -1617,12 +1696,14 @@ public sealed partial class FileService
         public int PauseTimer()
         {
             _watchdog?.PauseForUser();
+            _watchdog?.WindowScope?.Waiting(true);
             return SuccessHResult;
         }
 
         public int ResumeTimer()
         {
             _watchdog?.ResumeAfterUser();
+            _watchdog?.WindowScope?.Waiting(false);
             return SuccessHResult;
         }
 
@@ -1632,11 +1713,6 @@ public sealed partial class FileService
                 ? ErrorCancelledHResult
                 : SuccessHResult;
         }
-
-        private static bool IsNonTransferCopyEngineResult(int hr) =>
-            hr is CopyEngineNotHandledHResult or
-                CopyEngineUserIgnoredHResult or
-                CopyEnginePendingHResult;
 
         private static string? TryGetNormalizedItemPath(IntPtr item)
         {
@@ -1651,7 +1727,9 @@ public sealed partial class FileService
             {
                 candidate = @"\\" + candidate[8..];
             }
-            else if (candidate.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase))
+            else if (candidate.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase) &&
+                     candidate.Length >= 7 && char.IsAsciiLetter(candidate[4]) &&
+                     candidate[5] == ':' && candidate[6] == '\\')
             {
                 candidate = candidate[4..];
             }
@@ -1720,11 +1798,9 @@ public sealed partial class FileService
                     return exactState;
                 }
 
-                foreach (TransferOperation candidate in _operations)
+                foreach (var (root, nestedState) in _states)
                 {
-                    if (candidate.SourceIsDirectory &&
-                        IsStrictDescendantPath(sourcePath, candidate.SourcePath) &&
-                        _states.TryGetValue(candidate.SourcePath, out OperationSinkState? nestedState))
+                    if (nestedState.Operation.SourceIsDirectory && IsStrictDescendantPath(sourcePath, root))
                     {
                         isNestedItem = true;
                         return nestedState;
@@ -1734,10 +1810,9 @@ public sealed partial class FileService
 
             if (!string.IsNullOrWhiteSpace(destinationPath))
             {
-                foreach (TransferOperation candidate in _operations)
+                foreach (OperationSinkState destMatch in _states.Values)
                 {
-                    if (string.Equals(candidate.DestinationPath, destinationPath, StringComparison.OrdinalIgnoreCase) &&
-                        _states.TryGetValue(candidate.SourcePath, out OperationSinkState? destMatch))
+                    if (string.Equals(destMatch.DestinationKey, destinationPath, StringComparison.OrdinalIgnoreCase))
                     {
                         return destMatch;
                     }

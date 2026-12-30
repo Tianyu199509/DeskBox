@@ -57,6 +57,7 @@ public sealed partial class SearchPopupWindow
     {
         _enterRequest++;
         _searchComposition.Begin(sender.Text, _searchDebounceTimer?.IsEnabled == true);
+        InvalidateResultActions();
         _searchDebounceTimer?.Stop();
         DismissResumeBubble(animate: true);
     }
@@ -132,9 +133,13 @@ public sealed partial class SearchPopupWindow
         });
     }
 
-    private void RefreshRecentUse(SearchResultRowControl row) =>
+    private void RefreshRecentUse(SearchResultRowControl row)
+    {
+        row.SetPinIndicator(row.Item is { } result && _viewModel.ResultPins.IsPinned(result)
+            ? _localizationService.T("Search.Result.Pinned") : null);
         row.SetUsedRecently(row.Item is { Kind: SearchResultKind.File or SearchResultKind.Folder } item &&
             _viewModel.Session.WasUsed(item.DetailPath) ? _localizationService.T("Search.Resume.Used") : null);
+    }
 
     private ResumeTarget PrimaryResumeTarget()
     {
@@ -328,11 +333,11 @@ public sealed partial class SearchPopupWindow
 
             case ResumeTarget.Search when memory.Position is { } position &&
                 (!position.IsCalculation || _settingsService.Settings.Search.SearchIncludeCalculator):
-                var parsed = SearchQuerySyntaxParser.Parse(position.Query);
-                _latchedInlineScope = parsed.Scope;
+                var input = SearchPopupSurfacePolicy.RestoreInput(position.Query);
+                _latchedInlineScope = input.Scope;
                 _restoredDetails = position.ShowDetails;
                 _restoredSortHeader = position.ShowSortHeader;
-                SetInputAfterPrefix(parsed.HasScopeFilter ? parsed.EffectiveQuery : position.Query);
+                SetInputAfterPrefix(input.Text);
                 SearchTextBox.Focus(FocusState.Programmatic);
                 _ = RestoreSearchPositionAsync(position, generation);
                 break;

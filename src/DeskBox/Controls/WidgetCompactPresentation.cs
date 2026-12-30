@@ -61,4 +61,11 @@ public sealed record WidgetCompactPresentation(
     // and compact transition animations remain on independent layers.
     double FullBleedBackgroundOpacity = 1.0,
     // Bundled vector icon shown in place of the default glyph (weather).
-    ImageSource? IconImage = null);
+    ImageSource? IconImage = null,
+    // A clock changing its digits is not an event or a photo change.
+    bool IsClockCaption = false)
+{
+    internal bool IsClockTickFrom(WidgetCompactPresentation previous) =>
+        IsClockCaption && previous.IsClockCaption &&
+        this == (previous with { Title = Title });
+}

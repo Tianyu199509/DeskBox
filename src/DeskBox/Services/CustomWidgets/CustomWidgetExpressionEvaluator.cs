@@ -1633,6 +1633,11 @@ public static partial class CustomWidgetExpressionEvaluator
         if (token.StartsWith("$countdown.", StringComparison.Ordinal))
         {
             string path = token["$countdown.".Length..];
+            if (path.StartsWith("draft.", StringComparison.Ordinal))
+            {
+                return CustomWidgetCountdownEngine.ResolveDraftToken(
+                    path, context.State, context.ClockOverride ?? DateTimeOffset.Now);
+            }
             return CustomWidgetCountdownEngine.ResolveToken(
                 path,
                 context.GetOrComputeCountdownSnapshot(),
@@ -2619,12 +2624,13 @@ public static partial class CustomWidgetExpressionEvaluator
             return true;
         }
 
-        if (string.Equals(trimmed, "$ai.dailyTrend", StringComparison.OrdinalIgnoreCase))
+        bool newestFirst = string.Equals(trimmed, "$ai.recentUsage", StringComparison.OrdinalIgnoreCase);
+        if (newestFirst || string.Equals(trimmed, "$ai.dailyTrend", StringComparison.OrdinalIgnoreCase))
         {
             bool isCost = ctx.State.TryGetValue(CustomWidgetAiMonitorEngine.KeyTrendMetric, out string? metric) &&
                           string.Equals(metric, "cost", StringComparison.OrdinalIgnoreCase);
             IReadOnlyList<CustomWidgetAiDailyBucket> all28 = ctx.AiMonitor.LocalSummary.EffectiveLast28Days;
-            int startIdx = Math.Max(0, all28.Count - 14);
+            int startIdx = Math.Max(0, all28.Count - CustomWidgetAiMonitorEngine.TrendDays);
             string dayMonthFormat = ResolveShortDayMonthFormat(ctx.CultureName);
             var list = new List<CustomWidgetRecord>(all28.Count - startIdx);
             for (int i = startIdx; i < all28.Count; i++)
@@ -2632,7 +2638,7 @@ public static partial class CustomWidgetExpressionEvaluator
                 CustomWidgetAiDailyBucket b = all28[i];
                 string dateIso = b.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 string dateLabel = b.Date.ToString(dayMonthFormat, CultureInfo.InvariantCulture);
-                string tokensK = (b.TotalTokens / 1000.0).ToString("0.#", CultureInfo.InvariantCulture);
+                string tokensK = (b.TotalTokens / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
                 string costText = b.CostUsd.ToString("0.00", CultureInfo.InvariantCulture);
                 string numericVal = isCost
                     ? b.CostUsd.ToString("0.000", CultureInfo.InvariantCulture)
@@ -2651,6 +2657,7 @@ public static partial class CustomWidgetExpressionEvaluator
                     ("value", numericVal)));
             }
 
+            if (newestFirst) list.Reverse();
             records = list;
             return true;
         }

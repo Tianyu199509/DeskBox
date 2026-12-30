@@ -111,38 +111,26 @@
         <StackPanel Spacing="6">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
 
-                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <ContentControl x:Name="SourceSelectionHost" VerticalAlignment="Center"
-                                    HorizontalContentAlignment="Stretch">
-                        <DropDownButton MinWidth="0" Height="32" Padding="10,0" CornerRadius="6">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE7F8;" FontSize="12.5" VerticalAlignment="Center"
-                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock x:Name="SourceScopeText" VerticalAlignment="Center" FontSize="12.5" />
-                            </StackPanel>
-                            <DropDownButton.Flyout>
-                                <Flyout Placement="BottomEdgeAlignedLeft">
-                                    <StackPanel Spacing="12" MinWidth="220">
-                                        <CheckBox x:Name="PersonalDesktopSourceButton" MinWidth="0" MaxWidth="260"
-                                                  Style="{StaticResource NeutralSourceCheckBoxStyle}" IsChecked="True"
-                                                  Checked="SourceSelection_Changed" Unchecked="SourceSelection_Changed">
-                                            <TextBlock x:Name="PersonalSourceText" TextWrapping="Wrap" />
-                                        </CheckBox>
-                                        <CheckBox x:Name="PublicDesktopSourceButton" MinWidth="0" MaxWidth="260"
-                                                  Style="{StaticResource NeutralSourceCheckBoxStyle}" IsChecked="False"
-                                                  Checked="SourceSelection_Changed" Unchecked="SourceSelection_Changed">
-                                            <TextBlock x:Name="PublicSourceText" TextWrapping="Wrap" />
-                                        </CheckBox>
-                                    </StackPanel>
-                                </Flyout>
-                            </DropDownButton.Flyout>
-                        </DropDownButton>
+                <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8" VerticalAlignment="Center">
+                    <ContentControl x:Name="SourceSelectionHost" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <CheckBox x:Name="PersonalDesktopSourceButton" MinWidth="0" MaxWidth="170"
+                                      Style="{StaticResource NeutralSourceCheckBoxStyle}" IsChecked="True"
+                                      Click="SourceSelection_Changed">
+                                <TextBlock x:Name="PersonalSourceText" FontSize="12.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                            <CheckBox x:Name="PublicDesktopSourceButton" MinWidth="0" MaxWidth="170"
+                                      Style="{StaticResource NeutralSourceCheckBoxStyle}" IsChecked="False"
+                                      Click="SourceSelection_Changed">
+                                <TextBlock x:Name="PublicSourceText" FontSize="12.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                        </StackPanel>
                     </ContentControl>
 
-                    <FontIcon Glyph="&#xE72A;" FontSize="10" Margin="2,0" VerticalAlignment="Center"
+                    <FontIcon Grid.Column="1" Glyph="&#xE72A;" FontSize="10" Margin="2,0" VerticalAlignment="Center"
                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
 
-                    <Button x:Name="LocationsButton" VerticalAlignment="Center"
+                    <Button x:Name="LocationsButton" Grid.Column="2" HorizontalAlignment="Left" VerticalAlignment="Center"
                             Height="32" Padding="10,0" CornerRadius="6" MaxWidth="380"
                             HorizontalContentAlignment="Stretch">
                         <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="5">
@@ -186,7 +174,7 @@
                             </Flyout>
                         </Button.Flyout>
                     </Button>
-                </StackPanel>
+                </Grid>
 
                 <!-- Right: Clean Icon-Only Action Buttons -->
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" Margin="0,0,-4,0" VerticalAlignment="Center">
@@ -220,6 +208,11 @@
                 </StackPanel>
             </Grid>
 
+            <InfoBar x:Name="PublicReviewInfo" IsClosable="True" IsOpen="False">
+                <InfoBar.ActionButton>
+                    <Button x:Name="PublicReviewButton" Click="PublicReviewButton_Click" />
+                </InfoBar.ActionButton>
+            </InfoBar>
             <InfoBar x:Name="StorageWarningInfo" IsClosable="True" IsOpen="False" Severity="Warning" />
             <InfoBar x:Name="SelectionFeedbackInfo" IsClosable="True" IsOpen="False">
                 <InfoBar.ActionButton>
@@ -373,6 +366,8 @@
 
         <!-- Row 2: Execution Progress + Clean Single-Line Action Footer -->
         <StackPanel Grid.Row="2" Spacing="8">
+            <TextBlock x:Name="PublicImpactText" Visibility="Collapsed" TextWrapping="Wrap"
+                       FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <StackPanel x:Name="ExecutionProgressPanel" Spacing="6" Visibility="Collapsed">
                 <ProgressBar x:Name="ExecutionProgressBar" Maximum="1" Minimum="0" Value="0" />
                 <TextBlock x:Name="ExecutionProgressText" FontSize="12" TextWrapping="Wrap"

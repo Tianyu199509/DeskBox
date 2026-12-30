@@ -17,6 +17,7 @@ internal static partial class CustomWidgetNativeMetrics
     // OperStatus at +1156, InOctets at +1208, OutOctets at +1280.
     private const int MibIfTable2RowsOffset = 8;
     private const int MibIfRow2Size = 1352;
+    private const int MibIfRow2GuidOffset = 12; // NET_LUID (8) + NET_IFINDEX (4)
     private const int MibIfRow2TypeOffset = 1128;
     private const int MibIfRow2FlagsOffset = 1152;
     private const int MibIfRow2OperStatusOffset = 1156;
@@ -257,8 +258,10 @@ internal static partial class CustomWidgetNativeMetrics
     /// directly from the native <c>MIB_IF_TABLE2</c> buffer without allocating
     /// managed <c>NetworkInterface[]</c> graphs on every sample tick.
     /// </summary>
-    internal static bool TryReadActiveNetworkTotals(out long receivedBytes, out long sentBytes)
+    internal static unsafe bool TryReadActiveNetworkTotals(out long receivedBytes, out long sentBytes,
+        Dictionary<Guid, (ulong Received, ulong Sent)>? byAdapter = null)
     {
+        byAdapter?.Clear();
         receivedBytes = 0;
         sentBytes = 0;
 
@@ -301,6 +304,11 @@ internal static partial class CustomWidgetNativeMetrics
 
                 ulong inOctets = unchecked((ulong)Marshal.ReadInt64(rowPtr, MibIfRow2InOctetsOffset));
                 ulong outOctets = unchecked((ulong)Marshal.ReadInt64(rowPtr, MibIfRow2OutOctetsOffset));
+                if (byAdapter is not null)
+                {
+                    Guid id = Unsafe.ReadUnaligned<Guid>((void*)IntPtr.Add(rowPtr, MibIfRow2GuidOffset));
+                    if (id != Guid.Empty) byAdapter[id] = (inOctets, outOctets);
+                }
                 rx = unchecked(rx + (long)inOctets);
                 tx = unchecked(tx + (long)outOctets);
             }

@@ -2,6 +2,14 @@ namespace DeskBox.Models;
 
 public sealed class QuickCaptureItem
 {
+    internal QuickCaptureItem CloneForStorage()
+    {
+        var row = (QuickCaptureItem)MemberwiseClone();
+        row.Tags = Tags is { Count: > 0 } ? new List<string>(Tags) : [];
+        row.Attachments = Attachments is { Count: > 0 } ? Attachments.ConvertAll(a => a.Clone()) : [];
+        return row;
+    }
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

@@ -41,9 +41,9 @@ internal static class DesktopLayerBeddingPolicy
     /// desktop host is DeskBox-owned, a shell desktop window, or ignorable.
     /// Once a <see cref="DesktopLayerBeddingWindowKind.ShellDesktopWindow"/>
     /// (Progman / shell WorkerW) is reached, the walk has reached the desktop
-    /// floor: DefView-owned widgets cannot be placed below their shell owner,
-    /// so sub-Progman helper/wallpaper windows must never trigger re-bedding
-    /// storms (#1261/#1267/#1273).
+    /// floor for detecting application leaks. Helpers behind it must never
+    /// trigger re-bedding storms (#1261/#1267/#1273). This check alone
+    /// cannot confirm order relative to a known DefView host (#783).
     /// </summary>
     public static bool IsBeddedAtDesktopLayer(
         IEnumerable<DesktopLayerBeddingWindowKind> windowsBelow)

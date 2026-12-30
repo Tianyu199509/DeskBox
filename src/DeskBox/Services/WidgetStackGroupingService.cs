@@ -87,28 +87,30 @@ public static class WidgetStackGroupingService
         string normalized = SettingsService.NormalizeFileStackGroupBy(groupBy);
         string normalizedOrder = SettingsService.NormalizeFileStackOrderBy(orderBy);
         DateTime today = (now ?? DateTime.Now).Date;
-        var indexedItems = items
-            .Select((item, index) => new IndexedItem(item, index))
-            .ToList();
-        if (normalized == SettingsService.FileStackGroupByCustom)
+        var files = new List<IndexedItem>();
+        List<WidgetItem>? folders = null;
+        foreach (var item in items)
         {
-            return GroupByCustomRules(
-                indexedItems,
-                customRules,
-                unmatchedBehavior,
-                normalizedOrder);
+            // A real directory is a navigation target under every rule,
+            // including custom extensions, unmatched files and date buckets.
+            if (item.IsFolder) (folders ??= []).Add(item);
+            else files.Add(new IndexedItem(item, files.Count));
         }
 
-        return indexedItems
-            .GroupBy(entry => ResolveCategory(entry.Item, normalized, today))
-            .OrderBy(group => GetCategoryOrder(group.Key))
-            .Select(group => new WidgetStackGroup(
-                group.Key,
-                OrderMembers(group, normalizedOrder)))
-            .ToList();
+        var groups = normalized == SettingsService.FileStackGroupByCustom
+            ? GroupByCustomRules(files, customRules, unmatchedBehavior, normalizedOrder)
+            : files.GroupBy(entry => ResolveCategory(entry.Item, normalized, today))
+                .OrderBy(group => GetCategoryOrder(group.Key))
+                .Select(group => new WidgetStackGroup(
+                    group.Key, OrderMembers(group, normalizedOrder)))
+                .ToList();
+        if (folders is not null)
+            groups.Insert(0, new WidgetStackGroup(WidgetStackCategory.Folders,
+                folders, "Loose:Folders", CanStack: false));
+        return groups;
     }
 
-    private static IReadOnlyList<WidgetStackGroup> GroupByCustomRules(
+    private static List<WidgetStackGroup> GroupByCustomRules(
         IReadOnlyList<IndexedItem> items,
         IReadOnlyList<FileStackCustomRule>? customRules,
         string? unmatchedBehavior,
@@ -292,7 +294,7 @@ public static class WidgetStackGroupingService
         IEnumerable<IndexedItem> members,
         string orderBy)
     {
-        IOrderedEnumerable<IndexedItem> ordered = orderBy switch
+        IEnumerable<IndexedItem> ordered = orderBy switch
         {
             SettingsService.FileStackOrderByName => members
                 .OrderBy(entry => entry.Item.Name, NaturalStringComparer.CurrentCultureIgnoreCase)
@@ -303,12 +305,12 @@ public static class WidgetStackGroupingService
             SettingsService.FileStackOrderByDateModified => members
                 .OrderByDescending(entry => entry.Item.LastModified)
                 .ThenBy(entry => entry.Index),
-            _ => members.OrderBy(entry => entry.Index)
+            _ => members
         };
         return ordered.Select(entry => entry.Item).ToList();
     }
 
-    private sealed record IndexedItem(WidgetItem Item, int Index);
+    private readonly record struct IndexedItem(WidgetItem Item, int Index);
 
     private sealed record CustomRuleMatcher(
         FileStackCustomRule Rule,

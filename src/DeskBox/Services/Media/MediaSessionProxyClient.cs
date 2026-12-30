@@ -222,10 +222,10 @@ internal sealed class MediaSessionProxyClient
         return true;
     }
 
-    internal async Task<IReadOnlyList<MusicSessionOption>> RefreshSessionOptionsAsync()
+    internal async Task<IReadOnlyList<MusicSessionOption>> RefreshSessionOptionsAsync(bool withLabels = false)
     {
         MediaSessionProxyMessage? reply = await SendRequestAsync(
-            new MediaSessionProxyCommand { Op = "get_sessions" },
+            new MediaSessionProxyCommand { Op = withLabels ? "get_session_labels" : "get_sessions" },
             DefaultRequestTimeout).ConfigureAwait(false);
         if (reply?.Ok != true || reply.Sessions is null)
         {
@@ -241,7 +241,7 @@ internal sealed class MediaSessionProxyClient
                 sourceApp,
                 MusicSessionService.GetSourceDisplayName(sourceApp),
                 MediaSessionProxyProtocol.ParsePlaybackState(dto.PlaybackState),
-                dto.IsSystemCurrent));
+                dto.IsSystemCurrent) { Title = dto.Title ?? "" });
         }
 
         lock (_stateGate)

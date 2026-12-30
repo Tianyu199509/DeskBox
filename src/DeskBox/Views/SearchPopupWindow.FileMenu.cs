@@ -23,53 +23,56 @@ public sealed partial class SearchPopupWindow
     {
         SearchResultItem item = selection.Results[0];
         bool single = selection.Files.Length == 1;
+        long revision = _resultInputRevision;
+        bool IsCurrent() => revision == _resultInputRevision && _viewModel.CanUseSelection(selection.Results);
+        Task Run(Func<Task> execute) => IsCurrent() ? execute() : Task.CompletedTask;
         bool writableParent = selection.CommonParent is { } parent &&
             !StoreVirtualizedPathPolicy.IsWriteBlockedDestination(parent);
         return new FileItemMenuActions(
             Localize: _localizationService.T,
             OpenItemAsync: _ =>
             {
-                if (_viewModel.ExecuteItem(item)) HidePopup();
+                if (IsCurrent() && _viewModel.ExecuteItem(item)) AutoHidePopup();
                 return Task.CompletedTask;
             },
-            CopySelectionToClipboardAsync: cut => CopyResultFilesAsync(selection.Paths,
-                cut ? DataPackageOperation.Move : DataPackageOperation.Copy),
-            RenameItemAsync: _ => RenameFileSystemItemAsync(item),
-            CopySelectedPathsToClipboard: () => CopyResultPathsToClipboard(selection.Paths),
-            ShowInExplorer: file => ShellLaunchService.FireAndForgetRevealInExplorer(file.Path),
+            CopySelectionToClipboardAsync: cut => Run(() => CopyResultFilesAsync(selection.Paths,
+                cut ? DataPackageOperation.Move : DataPackageOperation.Copy)),
+            RenameItemAsync: _ => Run(() => RenameFileSystemItemAsync(item)),
+            CopySelectedPathsToClipboard: () => { if (IsCurrent()) CopyResultPathsToClipboard(selection.Paths); },
+            ShowInExplorer: file => { if (IsCurrent()) ShellLaunchService.FireAndForgetRevealInExplorer(file.Path); },
             ShowProperties: _ =>
             {
                 _restoreResultFocusAfterFlyout = false;
-                ShowFileSystemItemProperties(item);
+                if (IsCurrent()) ShowFileSystemItemProperties(item);
             },
             DeleteItemsAsync: _ =>
             {
                 _restoreResultFocusAfterFlyout = false;
-                return single ? DeleteFileSystemItemAsync(item)
-                    : DeleteFileSystemItemsCoreAsync(selection.Paths, clearMultiSelectionOnSuccess: true);
+                return Run(() => single ? DeleteFileSystemItemAsync(item)
+                    : DeleteFileSystemItemsCoreAsync(selection.Paths, clearMultiSelectionOnSuccess: true));
             },
             GetSelectedItems: () => selection.Files,
-            ShowSystemContextMenuAsync: _ => ShowResultSystemMenuAsync(item, cursor),
+            ShowSystemContextMenuAsync: _ => Run(() => ShowResultSystemMenuAsync(item, cursor)),
             CanRunAsAdministrator: _ => canElevate,
             RunAsAdministratorAsync: _ =>
             {
-                QueueRunItemAsAdministrator(item, hideOnLaunch: true);
+                if (IsCurrent()) QueueRunItemAsAdministrator(item, hideOnLaunch: true);
                 return Task.CompletedTask;
             },
             GetOpenWithMenuItems: file => FileOpenWithMenuBuilder.Build(
                 file, RootGrid, _localizationService.T("Widget.OpenWith.ChooseApp"),
                 async () =>
                 {
-                    if (IsPopupVisible && !_isWindowClosed &&
+                    if (IsCurrent() &&
                         !await ShellLaunchService.ShowChooseAppDialogAsync(_hwnd, file.Path))
                         ShowResultMenuFailure();
-                }, ShowResultMenuFailure),
+                }, ShowResultMenuFailure, canInvoke: IsCurrent),
             CanExtractArchive: file => writableParent && IsZipFile(file),
-            ExtractArchiveAsync: file => RunResultFileOperationAsync(() => ArchiveZipService.ExtractAllAsync(file.Path)),
+            ExtractArchiveAsync: file => Run(() => RunResultFileOperationAsync(() => ArchiveZipService.ExtractAllAsync(file.Path))),
             CanCompressSelection: files => writableParent && !(single && IsZipFile(files[0])),
             CompressSelectionAsync: (_, format) =>
-                RunResultFileOperationAsync(() => ArchiveZipService.CompressAsync(selection.Paths, format)),
-            CreateItemShortcutAsync: writableParent ? CreateResultShortcutAsync : null,
+                Run(() => RunResultFileOperationAsync(() => ArchiveZipService.CompressAsync(selection.Paths, format))),
+            CreateItemShortcutAsync: writableParent ? file => Run(() => CreateResultShortcutAsync(file)) : null,
             AcquireMenuCloseRenameHandoff: () =>
             {
                 _restoreResultFocusAfterFlyout = false;
@@ -77,14 +80,15 @@ public sealed partial class SearchPopupWindow
             },
             Preferences: preferences,
             CanPasteFiles: () => CanPasteIntoResultFolder(item.DetailPath!),
-            PasteIntoFolderAsync: folder => RunResultFileOperationAsync(() => PasteIntoResultFolderAsync(folder.Path)),
-            ShareAsync: files => RunResultFileOperationAsync(() => ShareResultFilesAsync(files), refresh: false),
-            CanInvokeExtension: _ => IsPopupVisible && !_isWindowClosed,
+            PasteIntoFolderAsync: folder => Run(() => RunResultFileOperationAsync(() => PasteIntoResultFolderAsync(folder.Path))),
+            ShareAsync: files => Run(() => RunResultFileOperationAsync(() => ShareResultFilesAsync(files), refresh: false)),
+            CanInvokeExtension: _ => IsCurrent(),
             OnShellFailure: ShowResultMenuFailure)
         {
             AdditionalCommands = single ? GetResultFileCommands(item) : [],
             OpenSelectionAsync = () => OpenSelectedItemsWithGuardAsync(selection.Results),
-            RunArchiveCommandAsync = writableParent ? RunResultArchiveCommandAsync : null
+            RunArchiveCommandAsync = writableParent
+                ? (plan, action, files) => Run(() => RunResultArchiveCommandAsync(plan, action, files)) : null
         };
     }
 
@@ -98,7 +102,8 @@ public sealed partial class SearchPopupWindow
         var selected = _multiSelectedItems.Count > 0
             ? _viewModel.CurrentResults.Where(_multiSelectedItems.Contains).ToArray()
             : _viewModel.SelectedItem is { } item ? [item] : Array.Empty<SearchResultItem>();
-        if (!SearchFileMenuSelection.CanSelect(selected) ||
+        if ((_multiSelectedItems.Count > 0 && selected.Length != _multiSelectedItems.Count) ||
+            !_viewModel.CanUseSelection(selected) || !SearchFileMenuSelection.CanSelect(selected) ||
             (key == VirtualKey.F2 && selected.Length != 1) ||
             (key == VirtualKey.V && (selected is not [{ Kind: SearchResultKind.Folder }] ||
                 !CanPasteIntoResultFolder(selected[0].DetailPath!))))
@@ -109,7 +114,7 @@ public sealed partial class SearchPopupWindow
     }
 
     private bool IsFileRequestCurrent(int generation, SearchResultItem[] items, bool multi) =>
-        !_isWindowClosed && IsPopupVisible && !IsQuickCreating && !HasOpenModalOrContextPopup() &&
+        _viewModel.CanUseSelection(items) && !HasOpenModalOrContextPopup() &&
         _fileRequests.Matches(generation, items, multi, _viewModel.SelectedItem, _multiSelectedItems);
 
     private async Task ExecuteResultFileKeyAsync(VirtualKey key, SearchResultItem[] selected, bool copyPaths = false)
@@ -160,20 +165,21 @@ public sealed partial class SearchPopupWindow
 
     private async Task ShowResultSystemMenuAsync(SearchResultItem item, Win32Helper.POINT cursor)
     {
-        if (_resultShellMenuOpen || _isWindowClosed || !IsPopupVisible || string.IsNullOrWhiteSpace(item.DetailPath))
+        if (_resultShellMenuOpen || !CanActivateResult(item) || string.IsNullOrWhiteSpace(item.DetailPath))
             return;
 
         _restoreResultFocusAfterFlyout = false;
         _resultShellMenuOpen = true;
+        long revision = _resultInputRevision;
         try
         {
             string path = StoreVirtualizedPathPolicy.ResolveOutboundShellSourcePath(item.DetailPath);
             var result = await ShellContextMenuProxy.ShowAsync(path, cursor.X, cursor.Y, _localizationService.T("Common.Rename"));
-            if (!IsPopupVisible || _isWindowClosed) return;
+            if (revision != _resultInputRevision || !CanActivateResult(item)) return;
             if (result == ShellContextMenuProxy.MenuResult.CustomRename)
                 await RenameFileSystemItemAsync(item);
             else if (result == ShellContextMenuProxy.MenuResult.Invoked)
-                await RefreshResultsAfterFileOperationAsync();
+                await RefreshResultsAfterFileOperationAsync(revision);
             else if (result != ShellContextMenuProxy.MenuResult.Cancelled)
                 ShowResultMenuFailure();
         }
@@ -220,7 +226,7 @@ public sealed partial class SearchPopupWindow
         var fileService = CurrentApp?.FileService;
         uint sequence = ClipboardPlatformInterop.GetClipboardSequenceNumber();
         if (fileService is null || (expectedSequence.HasValue && expectedSequence.Value != sequence)) return;
-        int session = _resumeGeneration;
+        long revision = _resultInputRevision;
         var (paths, cut) = await ShellClipboardHelper.ReadFileDropListAsync();
         if (paths.Length == 0 && ClipboardAccess.TryGetContent() is { } package &&
             ClipboardAccess.Contains(package, StandardDataFormats.StorageItems))
@@ -237,7 +243,7 @@ public sealed partial class SearchPopupWindow
             !DriveMediaInterop.IsProtectedDragOutSource(paths) &&
             !StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(paths));
         if (!await Task.Run(() => Directory.Exists(destination)) ||
-            !IsPopupVisible || _isWindowClosed || session != _resumeGeneration ||
+            !IsCurrentResultInput(revision) ||
             sequence != ClipboardPlatformInterop.GetClipboardSequenceNumber()) return;
         var completed = await fileService.TransferItemsWithResultAsync(
             paths, destination, move, useShellProgress: true, ownerWindowHandle: _hwnd);
@@ -249,16 +255,19 @@ public sealed partial class SearchPopupWindow
     private Task RunResultArchiveCommandAsync(ArchiveMenuPlan plan, ArchiveAction action,
         IReadOnlyList<WidgetItem> files) => RunResultFileOperationAsync(async () =>
     {
+        long revision = _resultInputRevision;
         if (!plan.StillMatches(files)) return;
         string? destination = null;
         if (action == ArchiveAction.ExtractTo)
         {
             destination = await FolderPickerService.PickFolderAsync(_hwnd, "Widget.Archive.ExtractTo");
-            if (string.IsNullOrWhiteSpace(destination) || _isWindowClosed) return;
+            if (string.IsNullOrWhiteSpace(destination) || !IsCurrentResultInput(revision)) return;
             StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(destination);
         }
 
-        if (!await Task.Run(() => File.Exists(plan.Tool.Executable)))
+        bool installed = await Task.Run(() => File.Exists(plan.Tool.Executable));
+        if (!IsCurrentResultInput(revision)) return;
+        if (!installed)
         {
             ArchiveToolCatalog.Invalidate();
             if (action == ArchiveAction.Zip)
@@ -275,19 +284,20 @@ public sealed partial class SearchPopupWindow
 
     private async Task RunResultFileOperationAsync(Func<Task> action, bool refresh = true)
     {
+        long revision = _resultInputRevision;
         try
         {
             await Task.Yield();
-            if (!IsPopupVisible || _isWindowClosed) return;
+            if (!IsCurrentResultInput(revision)) return;
             await action();
-            if (refresh && IsPopupVisible && !_isWindowClosed)
-                await RefreshResultsAfterFileOperationAsync();
+            if (refresh && IsCurrentResultInput(revision))
+                await RefreshResultsAfterFileOperationAsync(revision);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             App.Log($"[SearchPopup] File menu operation failed: {ex.Message}");
-            ShowResultMenuFailure();
+            if (IsCurrentResultInput(revision)) ShowResultMenuFailure();
         }
     }
 

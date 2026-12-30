@@ -247,36 +247,30 @@ public sealed class StudioHealthRepairAndPickerUxTests
     }
 
     [Fact]
-    public void ApiReference_CapabilityNavigationClearsIncompatibleSearchAndOpensDrawerDetail()
+    public void ApiReference_CapabilityNavigationClearsIncompatibleSearchAndSelectsTarget()
     {
         bool ok = CustomWidgetApiDocsDialogHelper.TryResolveCapabilityNavigation(
             capabilityId: "weather",
             currentTab: CustomWidgetApiDocsDialogHelper.ReferenceSectionTab.PublicEndpoints,
             currentSelectedId: "zhihu-daily",
             currentSearchQuery: "v2ex-only-filter",
-            isSideDrawerMode: true,
-            currentDetailOpen: false,
             out var nextTab,
             out string nextSelectedId,
-            out string nextSearchQuery,
-            out bool nextDetailOpen);
+            out string nextSearchQuery);
 
         Assert.True(ok);
         Assert.Equal(CustomWidgetApiDocsDialogHelper.ReferenceSectionTab.Capabilities, nextTab);
         Assert.Equal("weather", nextSelectedId);
         Assert.Equal(string.Empty, nextSearchQuery);
-        Assert.True(nextDetailOpen);
     }
 
     [Fact]
-    public void ApiReference_ComputeNavColumnWidth_ScalesForSideDrawerAndModalMasterDetail()
+    public void ApiReference_ComputeNavColumnWidth_ScalesForSideDrawer()
     {
-        Assert.Equal(184, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(460, isSideDrawerMode: true));
-        Assert.Equal(208, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(560, isSideDrawerMode: true));
-        Assert.Equal(232, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(620, isSideDrawerMode: true));
-        Assert.Equal(256, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(760, isSideDrawerMode: true));
-        Assert.Equal(212, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(600, isSideDrawerMode: false));
-        Assert.Equal(272, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(900, isSideDrawerMode: false));
+        Assert.Equal(184, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(460));
+        Assert.Equal(208, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(560));
+        Assert.Equal(232, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(620));
+        Assert.Equal(256, CustomWidgetApiDocsDialogHelper.ComputeNavColumnWidth(760));
     }
 
     [Fact]

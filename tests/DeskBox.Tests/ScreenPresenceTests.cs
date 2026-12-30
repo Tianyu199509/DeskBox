@@ -9,6 +9,20 @@ namespace DeskBox.Tests;
 
 public class ScreenPresenceTests
 {
+    [Fact]
+    public void LocatorRemainsReachableOnOneDisplayAndOwnsItsTemporaryRaise()
+    {
+        string section = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/SettingsSections/DisplaySettingsSection.xaml.cs"));
+        Assert.Contains("WidgetListPanel.Visibility = _selectedScreen is not null", section);
+        string entry = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/SettingsWindow.HotkeyAndAppearance.cs"));
+        Assert.DoesNotContain("card.IsClickEnabled = !single", entry);
+        string locate = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Services/Display/WidgetManager.DisplayPresence.cs"));
+        Assert.Contains("WidgetTemporaryRaiseLeasePolicy.Forget(_temporaryRaiseLease, window.WindowHandle)", locate);
+    }
+
     private static WidgetConfig Widget(string id, string display="external") => new()
     {
         Id=id, Name="private-"+id, WidgetKind=WidgetKind.File, ScreenBindingMode=WidgetScreenBindingMode.Pinned,

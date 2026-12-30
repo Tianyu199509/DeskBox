@@ -78,6 +78,7 @@ public sealed partial class DesktopOrganizationWindow : Window
     public event EventHandler? OrganizationUndone;
 
     public IntPtr WindowHandle => _hWnd;
+    internal bool TaskViewIsExecuting => TaskView.IsExecutionRunning;
 
     public void SetOwner(IntPtr ownerHwnd)
     {
@@ -94,12 +95,16 @@ public sealed partial class DesktopOrganizationWindow : Window
         ResizeAndCenter(Win32Interop.GetWindowIdFromWindow(ownerHwnd));
     }
 
-    public void ShowWindow()
+    public void ShowWindow(bool reviewPublic = false)
     {
         if (!_hasStarted)
         {
             _hasStarted = true;
-            TaskView.BeginScan();
+            TaskView.BeginScan(reviewPublic);
+        }
+        else if (reviewPublic && !TaskView.HasActiveUserCustomizations && !TaskView.IsExecutionRunning)
+        {
+            TaskView.BeginScan(reviewPublic: true);
         }
 
         _appWindow.Show();

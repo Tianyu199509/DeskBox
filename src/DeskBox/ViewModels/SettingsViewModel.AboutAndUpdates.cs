@@ -14,7 +14,9 @@ public partial class SettingsViewModel
             .Split('+')[0] ??
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ??
         "1.0.2";
-    public string DistributionChannelText => _localizationService.T(IsStoreUpdateDelivery
+    public string DistributionChannelText => IsExternalUpdateDelivery
+        ? _localizationService.Format("Channel.ExternalUpdate", AppDistributionService.Current.Installation.Owner.ToString())
+        : _localizationService.T(IsStoreUpdateDelivery
         ? "Settings.About.Channel.Store"
         : "Settings.About.Channel.Direct");
     public string OfficialWebsiteDisplayText => OfficialWebsiteUrl.Replace("https://", string.Empty).TrimEnd('/');
@@ -249,7 +251,7 @@ public partial class SettingsViewModel
         IsDownloadingUpdate,
         _lastUpdateDownloadFailed,
         _availableUpdateManifest is not null);
-    public bool CanCheckForUpdates => !IsCheckingForUpdates && !IsDownloadingUpdate;
+    public bool CanCheckForUpdates => !IsExternalUpdateDelivery && !IsCheckingForUpdates && !IsDownloadingUpdate;
     public bool CanDownloadUpdate => _availableUpdateManifest is not null && !IsCheckingForUpdates && !IsDownloadingUpdate;
     public bool CanOpenManualUpdateDownload =>
         IsDirectInstallerUpdateDelivery &&
@@ -311,13 +313,14 @@ public partial class SettingsViewModel
         }
     }
     private bool _updateActionActive;
-    public bool IsOneClickActionEnabled => !_updateActionActive && !IsCheckingForUpdates && !IsDownloadingUpdate;
+    public bool IsOneClickActionEnabled => !IsExternalUpdateDelivery && !_updateActionActive && !IsCheckingForUpdates && !IsDownloadingUpdate;
     internal void SetUpdateActionActive(bool active)
     {
         _updateActionActive = active;
         OnPropertyChanged(nameof(IsOneClickActionEnabled));
     }
 
+    private bool IsExternalUpdateDelivery => _appUpdateService.DeliveryKind == AppUpdateDeliveryKind.External;
     private bool IsStoreUpdateDelivery => _appUpdateService.DeliveryKind == AppUpdateDeliveryKind.MicrosoftStore;
     private bool IsDirectInstallerUpdateDelivery => _appUpdateService.DeliveryKind == AppUpdateDeliveryKind.DirectInstaller;
 
@@ -382,7 +385,7 @@ public partial class SettingsViewModel
         // If check found an update, auto-start download for direct installer delivery.
         // Store delivery downloads and installs in a single OS step that closes the app,
         // so let the user see the discovered version and click once more to confirm.
-        if (_availableUpdateManifest is not null && !IsUpdateDownloaded && !IsStoreUpdateDelivery)
+        if (_availableUpdateManifest is not null && !IsUpdateDownloaded && IsDirectInstallerUpdateDelivery)
         {
             return await DownloadAvailableUpdateAsync();
         }
@@ -623,7 +626,9 @@ public partial class SettingsViewModel
         {
             App.Log($"[Update] StartDownloadedUpdateInstall failed: {result.ErrorMessage ?? "unknown"}");
             _showManualUpdateFallback = IsDirectInstallerUpdateDelivery;
-            string localizedError = GetFriendlyInstallFailureText(result.ErrorMessage);
+            string localizedError = result.FailureCode is { } code
+                ? _localizationService.T(InstallFailureBodyKey(code))
+                : GetFriendlyInstallFailureText(result.ErrorMessage);
             (_appUpdateService as RemoteAppUpdateService)?.RefreshState();
             if (string.IsNullOrWhiteSpace(_appUpdateService.LastDownloadedInstallerPath))
             {
@@ -640,7 +645,9 @@ public partial class SettingsViewModel
             UpdateDetailText = localizedError;
             result = result.BlockedByPolicy
                 ? AppUpdateInstallResult.PolicyBlocked(localizedError)
-                : AppUpdateInstallResult.Failed(localizedError);
+                : result.FailureCode is { } failure
+                    ? AppUpdateInstallResult.Rejected(failure, localizedError)
+                    : AppUpdateInstallResult.Failed(localizedError);
         }
 
         NotifyUpdateActionPropertiesChanged();
@@ -749,7 +756,13 @@ public partial class SettingsViewModel
         {
             AppUpdateDownloadFailureKind.Cancelled => _localizationService.T("Settings.Update.Detail.DownloadCancelled"),
             AppUpdateDownloadFailureKind.HashMissing => _localizationService.T("Settings.Update.Detail.HashMissing"),
-            AppUpdateDownloadFailureKind.HashMismatch or AppUpdateDownloadFailureKind.SignatureInvalid =>
+            AppUpdateDownloadFailureKind.UnsafePath => _localizationService.T("Settings.Update.InstallUnsafePathBody"),
+            AppUpdateDownloadFailureKind.AccessDenied => _localizationService.T("Settings.Dialog.SafeMigrationError.AccessDenied"),
+            AppUpdateDownloadFailureKind.FilesInUse => _localizationService.T("Settings.Dialog.SafeMigrationError.InUse"),
+            AppUpdateDownloadFailureKind.DiskFull => _localizationService.T("Settings.Dialog.SafeMigrationError.DiskFull"),
+            AppUpdateDownloadFailureKind.FileSystem => _localizationService.T("Settings.Update.InstallStorageFailedBody"),
+            AppUpdateDownloadFailureKind.SignatureInvalid => _localizationService.T("Settings.Update.InstallPublisherInvalidBody"),
+            AppUpdateDownloadFailureKind.HashMismatch =>
                 _localizationService.T("Settings.Update.Detail.HashMismatch"),
             AppUpdateDownloadFailureKind.InvalidManifest => _localizationService.T("Settings.Update.Detail.InvalidManifest"),
             _ when !string.IsNullOrWhiteSpace(result.ErrorMessage) =>
@@ -822,6 +835,21 @@ public partial class SettingsViewModel
         return _localizationService.T("Settings.Update.Detail.Failed");
     }
 
+    internal static string InstallFailureBodyKey(string? outcome) => App.NormalizeUpdateInstallOutcome(outcome) switch
+    {
+        "path-mismatch" => "Settings.Update.InstallPathMismatchBody",
+        "access-denied" => "Settings.Update.InstallAccessDeniedBody",
+        "files-in-use" => "Settings.Update.InstallFilesInUseBody",
+        "unsafe-path" => "Settings.Update.InstallUnsafePathBody",
+        "disk-full" => "Settings.Dialog.SafeMigrationError.DiskFull",
+        "storage-failed" => "Settings.Update.InstallStorageFailedBody",
+        "hash-invalid" => "Settings.Update.Detail.HashMismatch",
+        "publisher-invalid" => "Settings.Update.InstallPublisherInvalidBody",
+        "version-invalid" => "Settings.Update.InstallVersionInvalidBody",
+        "verification-failed" => "Settings.Update.InstallVerificationFailedBody",
+        _ => "Settings.Update.InstallFailedBody"
+    };
+
     private string GetFriendlyInstallFailureText(string? errorMessage)
     {
         if (string.IsNullOrWhiteSpace(errorMessage))
@@ -839,11 +867,10 @@ public partial class SettingsViewModel
             return _localizationService.T("Settings.Update.Detail.HashMissing");
         }
 
-        if (errorMessage.Contains("signature verification", StringComparison.OrdinalIgnoreCase) ||
-            errorMessage.Contains("managed update directory", StringComparison.OrdinalIgnoreCase))
-        {
-            return _localizationService.T("Settings.Update.Detail.HashMismatch");
-        }
+        if (errorMessage.Contains("managed update directory", StringComparison.OrdinalIgnoreCase))
+            return _localizationService.T("Settings.Update.InstallUnsafePathBody");
+        if (errorMessage.Contains("signature verification", StringComparison.OrdinalIgnoreCase))
+            return _localizationService.T("Settings.Update.InstallPublisherInvalidBody");
 
         if (errorMessage.Contains("TIMEOUT", StringComparison.OrdinalIgnoreCase) ||
             errorMessage.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||

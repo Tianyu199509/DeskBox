@@ -6,20 +6,10 @@ using DeskBox.Models;
 namespace DeskBox.Features.Todo;
 
 /// <summary>
-/// Todo-section settings editor. Owns the section's XAML binding surface
-/// (the feature switch, the reminder group, the layout group incl. the
-/// wide-layout auto-select gate, the tab group incl. the visibility-flyout
-/// state machine and the default-filter linkage, the content group with
-/// both text-size sliders, preview line count, new-task position and enter
-/// behavior, and the footer-display flyout): reads project through the
-/// snapshots of <see cref="ITodoSettings"/> (normalized with the old
-/// shell-constructor semantics), user edits write through the same
-/// coordinator ports the legacy shell used, and the write path immediately
-/// re-projects from the coordinator's snapshot so the batch-14 linkage
-/// (picking a hidden default filter reveals its tab, hiding the
-/// default-filter tab falls the filter back to the first visible one, the
-/// last visible tab is protected) renders through the coordinator's own
-/// normalization instead of editor-side state duplication. External refresh
+/// The Todo editor reads settings from <see cref="ITodoSettings"/> and refreshes
+/// the bound properties after each write. Selecting a hidden default filter
+/// reveals its tab. Hiding the current default selects the first visible tab.
+/// The editor prevents hiding the last visible tab. External refresh
 /// paths (settings broadcasts, appearance text-size commits, feature-card
 /// default restores, language changes) call <see cref="Refresh"/>/
 /// <see cref="RefreshLocalization"/> to re-sync the projection without
@@ -64,8 +54,6 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         QuickCaptureOptionKinds.EnterBehaviorCtrlEnterSaves,
         QuickCaptureOptionKinds.EnterBehaviorEnterSaves
     ];
-
-    private static readonly string[] FooterDisplayValues = ["Stats", "ClearCompleted"];
 
     private readonly ITodoSettings _settings;
     private readonly Func<string, string> _localize;
@@ -309,6 +297,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         {
             _recognition = _settings.ReadRecognition();
             OnPropertyChanged(nameof(RecognizeTime));
+            OnPropertyChanged(nameof(RecognitionSummaryText));
             OnPropertyChanged(nameof(MorningTime));
             OnPropertyChanged(nameof(NoonTime));
             OnPropertyChanged(nameof(AfternoonTime));
@@ -653,6 +642,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             }
 
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -673,6 +663,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             }
 
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             OnPropertyChanged(nameof(NewTaskPositionIndex));
             if (_isSyncingPresentation)
             {
@@ -704,6 +695,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             }
 
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -801,8 +793,9 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
 
     public string ContentTextSizeValueText => $"{ContentTextSize:0.#}px";
 
-    public string TextSizeSummaryText =>
-        $"{ListTextSizeValueText} · {ContentTextSizeValueText}";
+    public string TextSizeSummaryText => HasCustomTextSizeOverride
+        ? _format("Settings.Content.TextSizes", [ListTextSizeValueText, ContentTextSizeValueText])
+        : _format("Settings.Content.InheritedSize", [ListTextSizeValueText]);
 
     public bool HasCustomTextSizeOverride => _hasCustomTextSizeOverride;
 
@@ -855,6 +848,13 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         " · ",
         DefaultFilterValues.Where(IsTabSelected).Select(GetDefaultFilterDisplayName));
 
+    public string ListSummaryText => _format("Settings.Todo.ListSummary",
+        [GetPreviewLineDisplayName(ItemPreviewLineCount), GetNewTaskPositionDisplayName(NewTaskPosition)]);
+
+    public string RecognitionSummaryText => _localize(RecognizeTime
+        ? "Settings.Todo.Recognition.Example"
+        : "Settings.Toggle.Off");
+
     public string ContentSummaryText => string.Join(
         " · ",
         GetPreviewLineDisplayName(ItemPreviewLineCount),
@@ -874,12 +874,12 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             var selected = new List<string>(2);
             if (ShowFooterStats)
             {
-                selected.Add(GetFooterDisplayOptionName("Stats"));
+                selected.Add(_localize("Settings.Todo.ShowFooterStats.Title"));
             }
 
             if (ShowClearCompletedButton)
             {
-                selected.Add(GetFooterDisplayOptionName("ClearCompleted"));
+                selected.Add(_localize("Settings.Todo.ShowClearCompleted.Title"));
             }
 
             return selected.Count == 0
@@ -978,12 +978,6 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
-    /// <summary>The tab filters offered by the visibility flyout.</summary>
-    public string[] AvailableDefaultFilters => DefaultFilterValues;
-
-    /// <summary>The options offered by the footer-display flyout.</summary>
-    public string[] AvailableFooterDisplayOptions => FooterDisplayValues;
-
     public string GetDefaultFilterDisplayName(string filter) =>
         TodoOptionKinds.NormalizeDefaultFilter(filter) switch
         {
@@ -1041,26 +1035,6 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             var value => _format("Settings.Todo.ReminderOffset.Minutes", [value])
         };
 
-    public string GetTabDisplayName(string filter) =>
-        GetDefaultFilterDisplayName(filter);
-
-    public string GetFooterDisplayOptionName(string option) => option switch
-    {
-        "Stats" => _localize("Settings.Todo.ShowFooterStats.Title"),
-        "ClearCompleted" => _localize("Settings.Todo.ShowClearCompleted.Title"),
-        _ => string.Empty
-    };
-
-    /// <summary>
-    /// Writes one tab's visibility through the coordinator (the flyout's
-    /// <see cref="ToggleTab"/> and external callers share this port); the
-    /// write path's re-projection renders the batch-14 linkage.
-    /// </summary>
-    public void SetTabVisible(string? filter, bool visible)
-    {
-        SetTabVisibleCore(TodoOptionKinds.NormalizeDefaultFilter(filter), visible);
-    }
-
     public bool IsTabSelected(string filter) =>
         TodoOptionKinds.NormalizeDefaultFilter(filter) switch
         {
@@ -1077,18 +1051,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
     public bool CanToggleTab(string filter) =>
         !IsTabSelected(filter) || CountSelectedTabs() > 1;
 
-    public void ToggleTab(string filter)
-    {
-        bool selected = IsTabSelected(filter);
-        if (selected && !CanToggleTab(filter))
-        {
-            return;
-        }
-
-        SetTabVisibleCore(TodoOptionKinds.NormalizeDefaultFilter(filter), !selected);
-    }
-
-    private void SetTabVisibleCore(string filter, bool visible)
+    public void SetTabVisible(string? filter, bool visible)
     {
         string normalized = TodoOptionKinds.NormalizeDefaultFilter(filter);
         if (!visible && IsTabSelected(normalized) && !CanToggleTab(normalized))
@@ -1124,26 +1087,6 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         // All on direct storage/coordinator mutations), with re-projection
         // rendering the linkage (batch 14).
         RunWrite(() => _settings.SetTabVisible(normalized, visible));
-    }
-
-    public bool IsFooterDisplayOptionSelected(string option) => option switch
-    {
-        "Stats" => ShowFooterStats,
-        "ClearCompleted" => ShowClearCompletedButton,
-        _ => false
-    };
-
-    public void ToggleFooterDisplayOption(string option)
-    {
-        switch (option)
-        {
-            case "Stats":
-                ShowFooterStats = !ShowFooterStats;
-                break;
-            case "ClearCompleted":
-                ShowClearCompletedButton = !ShowClearCompletedButton;
-                break;
-        }
     }
 
     /// <summary>
@@ -1224,6 +1167,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         OnPropertyChanged(nameof(AllDayReminderTimeOfDay));
         OnPropertyChanged(nameof(CanEditAllDayReminderTime));
         OnPropertyChanged(nameof(ContentSummaryText));
+        OnPropertyChanged(nameof(ListSummaryText));
         OnPropertyChanged(nameof(FooterDisplaySummaryText));
         OnPropertyChanged(nameof(TextSizeSummaryText));
         OnPropertyChanged(nameof(HasCustomTextSizeOverride));
@@ -1237,6 +1181,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
     /// </summary>
     public void RefreshLocalization()
     {
+        OnPropertyChanged(nameof(RecognitionSummaryText));
         _cachedDefaultFilterNames = null;
         _cachedLayoutModeNames = null;
         _cachedNewTaskPositionNames = null;
@@ -1264,6 +1209,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         OnPropertyChanged(nameof(WideLayoutSummaryText));
         OnPropertyChanged(nameof(TabsSummaryText));
         OnPropertyChanged(nameof(ContentSummaryText));
+        OnPropertyChanged(nameof(ListSummaryText));
         OnPropertyChanged(nameof(ReminderSummaryText));
         OnPropertyChanged(nameof(AllDayReminderTimeText));
         OnPropertyChanged(nameof(CanEditAllDayReminderTime));
@@ -1442,7 +1388,8 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
                 _settings.SetContentTextSize(normalized, scheduleSave: false);
             }
 
-            SetProperty(ref _hasCustomTextSizeOverride, _settings.HasCustomTextSizeOverride, nameof(HasCustomTextSizeOverride));
+            if (SetProperty(ref _hasCustomTextSizeOverride, _settings.HasCustomTextSizeOverride, nameof(HasCustomTextSizeOverride)))
+                OnPropertyChanged(nameof(TextSizeSummaryText));
             committed = true;
             return true;
         }

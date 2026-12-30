@@ -6,6 +6,32 @@ namespace DeskBox.Tests;
 public sealed class DeskBoxDragDataTests
 {
     [Fact]
+    public async Task StorageSelection_WithUnavailableFolder_DoesNotReturnTheOtherFile()
+    {
+        var root = Directory.CreateTempSubdirectory("DeskBox-storage-drop-");
+        try
+        {
+            string path = Path.Combine(root.FullName, "first.txt");
+            await File.WriteAllTextAsync(path, "first");
+            string folder = Directory.CreateDirectory(Path.Combine(root.FullName, "second")).FullName;
+            var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+            var item = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(folder);
+            var data = new DataPackage();
+            data.SetStorageItems([file, item], false);
+            var view = data.GetView();
+            Directory.Move(folder, Path.Combine(root.FullName, "kept"));
+            using var result = await DeskBoxDragData.TryGetDroppedFilesAsync(view);
+            Assert.Empty(result.Files);
+            Assert.Equal(2, result.SkippedCount);
+            Assert.Equal("first", await File.ReadAllTextAsync(path));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task InternalMixedFileAndFolderDrop_PreservesEveryPath()
     {
         string tempDirectory = Path.Combine(

@@ -13,7 +13,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFiftyFilesAndOneHundredFiftySixCalls()
+    public void ProductionInventory_MatchesTheReviewedSerializerCallsAndContexts()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -32,10 +32,15 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/DeskBoxDataBackupService.cs"] = 20,
             ["src/DeskBox/Services/DeskBoxDiagnosticsBundleService.cs"] = 1,
             ["src/DeskBox/Services/DesktopAutoOrganizationSuppressionRegistry.cs"] = 2,
+            ["src/DeskBox/Services/DesktopOrganization/DesktopAutoOrganizationWatcher.Public.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganization/DesktopIconPositionLedgerStore.cs"] = 2,
-            ["src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs"] = 4,
+            ["src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs"] = 2,
+            ["src/DeskBox/Services/Distribution/ProfileDocuments.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationHistoryStore.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs"] = 2,
+            // The 1.6.4 downgrade companion uses the existing source-generated
+            // layout context for one geometry-only write and one guarded read.
+            ["src/DeskBox/Services/Display/WidgetLayoutStore.LayeredPlacements.cs"] = 2,
             ["src/DeskBox/Services/FeedbackService.cs"] = 6,
             // Per-widget file tags use the generated FileTagJson context for both operations.
             ["src/DeskBox/Services/FileDisplay/FileTagCatalog.cs"] = 2,
@@ -51,6 +56,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             // 2: the wipe-recovery offer marker (read deserialize, atomic save serialize).
             ["src/DeskBox/Services/RecoveryOfferStore.cs"] = 2,
             ["src/DeskBox/Services/SearchHistoryService.cs"] = 2,
+            ["src/DeskBox/Services/Search/SearchResultPins.cs"] = 2,
             ["src/DeskBox/Services/SearchRecommendationLayoutService.cs"] = 2,
             // Settings-host IPC pipe (batch 3b): envelope encode/decode on
             // the client and server. The remote sink itself serializes via
@@ -74,6 +80,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/StartupSessionLedger.cs"] = 2,
             // Bootstrap pointer store for custom AppData data-root relocation.
             ["src/DeskBox/Services/Storage/AppDataRootBootstrapStore.cs"] = 3,
+            ["src/DeskBox/Services/Storage/SettingsFileCompatibility.cs"] = 2,
+            ["src/DeskBox/Services/Storage/TodoWidgetStore.NoteOrigins.cs"] = 2,
             // Crash event report serialization for the support package.
             ["src/DeskBox/Services/WindowsCrashEventCollector.cs"] = 1,
             ["src/DeskBox/Services/SyncOutboxStore.cs"] = 2,
@@ -105,8 +113,17 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(50, actual.Count);
-        Assert.Equal(156, actual.Values.Sum());
+        Assert.Equal(56, actual.Count);
+        Assert.Equal(166, actual.Values.Sum());
+        Assert.Equal(2, Regex.Matches(ReadSource("src/DeskBox/Services/Search/SearchResultPins.cs"),
+            @"SearchHistoryService\.PinFingerprints\b").Count);
+        string compatibility = ReadSource("src/DeskBox/Services/Storage/SettingsFileCompatibility.cs");
+        Assert.Single(Regex.Matches(compatibility, @"SettingsJsonContext\.Default\.SettingsCompatibilityFields\b"));
+        Assert.Single(Regex.Matches(compatibility, @"SettingsJsonContext\.Default\.SettingsPresentationFields\b"));
+        Assert.Equal(2, Regex.Matches(ReadSource("src/DeskBox/Services/Storage/TodoWidgetStore.NoteOrigins.cs"),
+            @"TodoJsonContext\.Default\.NoteOrigins\b").Count);
+        string companion = ReadSource("src/DeskBox/Services/Display/WidgetLayoutStore.LayeredPlacements.cs");
+        Assert.Equal(2, Regex.Matches(companion, @"WidgetLayoutJsonContext\.Default\.LayeredPlacements\b").Count);
 
         string[] expectedContextOwners =
         [
@@ -122,6 +139,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs",
             "src/DeskBox/Services/DesktopOrganizationHistoryStore.cs",
             "src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs",
+            "src/DeskBox/Services/Distribution/ProfileDocuments.cs",
             "src/DeskBox/Services/FeedbackService.cs",
             "src/DeskBox/Services/FileDisplay/FileTagCatalog.cs",
             "src/DeskBox/Services/GlanceImageService.cs",
@@ -159,7 +177,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             .Order()
             .ToArray();
 
-        Assert.Equal(40, actualContextOwners.Length);
+        Assert.Equal(41, actualContextOwners.Length);
         Assert.Equal(expectedContextOwners, actualContextOwners);
         string tagSource = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/FileDisplay/FileTagCatalog.cs"));
         Assert.Equal(2, Regex.Matches(tagSource, Regex.Escape("FileTagJson.Default.FileTagCatalog")).Count);
@@ -341,15 +359,19 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         string searchHistory = ReadSource("src/DeskBox/Services/SearchHistoryService.cs");
         string desktopRecovery = ReadSource(
             "src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs");
+        string publicShortcuts = ReadSource(
+            "src/DeskBox/Services/DesktopOrganization/DesktopAutoOrganizationWatcher.Public.cs");
         string allPhaseThreeASources = string.Join(
             Environment.NewLine,
             searchHistory,
-            desktopRecovery);
+            desktopRecovery,
+            publicShortcuts);
 
         var expectedTypeInfoReferences = new Dictionary<string, int>(StringComparer.Ordinal)
         {
             ["SearchHistoryJsonContext.Default.PersistedData"] = 2,
-            ["DesktopRecoveryJsonContext.Default.RecoveryJournal"] = 2
+            ["DesktopRecoveryJsonContext.Default.RecoveryJournal"] = 2,
+            ["DesktopRecoveryJsonContext.Default.PublicShortcutReviews"] = 2
         };
         foreach ((string reference, int expectedCount) in expectedTypeInfoReferences)
         {
@@ -360,7 +382,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
                     Regex.Escape(reference) + @"\b").Count);
         }
 
-        Assert.Equal(4, expectedTypeInfoReferences.Values.Sum());
+        Assert.Equal(6, expectedTypeInfoReferences.Values.Sum());
         Assert.DoesNotContain("JsonSerializerOptions", allPhaseThreeASources, StringComparison.Ordinal);
         Assert.DoesNotContain("JsonStringEnumConverter", allPhaseThreeASources, StringComparison.Ordinal);
 

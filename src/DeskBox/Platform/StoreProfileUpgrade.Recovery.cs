@@ -44,11 +44,8 @@ internal static partial class StoreProfileUpgrade
         CopyFile(source, path, false);
     }
 
-    private static bool TryRestoreDocuments(string from, string stage, string recovery,
-        List<string> damaged, Func<StoreRecoveryOffer, bool> approve)
+    private static List<string> SnapshotPaths(DeskBoxDataBackupService backups)
     {
-        string source = Path.GetDirectoryName(from)!;
-        var backups = new DeskBoxDataBackupService(source, recovery);
         var paths = new List<string>();
         // Only snapshots owned by this source, never a co-installed edition,
         // shared target archive, or a path supplied by a damaged document.
@@ -61,7 +58,15 @@ internal static partial class StoreProfileUpgrade
             });
         }
 
-        foreach (string zip in paths.OrderByDescending(File.GetLastWriteTimeUtc))
+        return paths;
+    }
+
+    private static bool TryRestoreDocuments(string from, string stage, string recovery,
+        List<string> damaged, Func<StoreRecoveryOffer, bool> approve)
+    {
+        string source = Path.GetDirectoryName(from)!;
+        var backups = new DeskBoxDataBackupService(source, recovery);
+        foreach (string zip in SnapshotPaths(backups).OrderByDescending(File.GetLastWriteTimeUtc))
         {
             string scratch = Path.Combine(Path.GetDirectoryName(stage)!, ".store-restore-" + Guid.NewGuid().ToString("N"));
             try

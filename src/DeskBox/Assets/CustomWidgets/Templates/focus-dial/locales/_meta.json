@@ -10,8 +10,11 @@
     "btnUnmute": "5f91d70b",
     "completeToastBodyFmt": "a8ba484f",
     "completeToastTitle": "66ee9682",
+    "endCue": "686fe973",
+    "fadeSeconds": "698f1f4c",
     "finishAtFmt": "b8292b64",
-    "headerReadyHint": "d49eb008",
+    "headerReadyHint": "31bc97aa",
+    "mixLayer": "045d4bf1",
     "mixerStatsFmt": "ea30611a",
     "mixerTitle": "59d182e6",
     "noiseMuted": "3dbde817",
@@ -28,6 +31,9 @@
     "setDisplayStyle": "c2884d2f",
     "setHapticTicks": "c2327344",
     "setShowNoise": "d3806384",
+    "sourceBrown": "543d1d03",
+    "sourcePink": "922e2700",
+    "sourceWhite": "4e37abff",
     "styleCalm": "6f63f96d",
     "styleMmss": "55717c04",
     "subPausedHint": "eb0c326b",
@@ -38,7 +44,7 @@
     "tooltipUnmute": "9aed4951",
     "unitMinWord": "bd957bc4",
     "volumeLabel": "ecee780c",
-    "widgetDescription": "e7823c5a",
+    "widgetDescription": "f388430b",
     "widgetName": "cd0dc926"
   }
 }

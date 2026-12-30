@@ -39,6 +39,7 @@ public sealed partial class CustomWidgetNativeRenderer
         public DeskBox.Views.WidgetEditorPopoverWindow Window { get; } = window;
         public ContentControl BodyHost { get; } = bodyHost;
         public CustomWidgetNodeSpec Spec { get; } = spec;
+        public TextBox? InitialInput { get; set; }
         public List<Action<CustomWidgetEvaluationContext>> MetricUpdaters { get; } = [];
         public List<MarkdownDocumentView> MarkdownViews { get; } = [];
         public List<ManagedMediaPlayerSlot> MediaPlayers { get; } = [];
@@ -46,6 +47,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
         public void ReleaseScopedResources()
         {
+            InitialInput = null;
             MetricUpdaters.Clear();
             foreach (MarkdownDocumentView md in MarkdownViews)
             {
@@ -1193,6 +1195,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 placement,
                 minWidthDip: bounds.Minimum,
                 maxWidthDip: bounds.Preferred,
+                initialFocusTarget: entry.InitialInput,
                 logScope: "CustomWidgetPopover",
                 logicalKey: logicalKey);
         }

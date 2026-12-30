@@ -485,10 +485,10 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 IReadOnlyList<DetectedCodeEditorInfo> detectedEditors = CustomWidgetAgentConnectorService.DetectInstalledCodeEditors();
                 if (detectedEditors.Count > 0)
                 {
-                    string curPrefEditor = _prefs.PreferredCodeEditor;
-                    string curEditorLabel = string.Equals(curPrefEditor, CustomWidgetStudioPreferencesStore.EditorAuto, StringComparison.OrdinalIgnoreCase)
-                        ? _loc.T("CustomWidget.Workshop.Composer.EditorAuto")
-                        : (detectedEditors.FirstOrDefault(e => string.Equals(e.Id, curPrefEditor, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? curPrefEditor);
+                    string preferred = _prefs.PreferredCodeEditor;
+                    var current = detectedEditors.FirstOrDefault(e => e.Id == preferred);
+                    string curPrefEditor = current?.Id ?? CustomWidgetStudioPreferencesStore.EditorAuto;
+                    string curEditorLabel = current?.DisplayName ?? _loc.T("CustomWidget.Workshop.Composer.EditorAuto");
                     var editorSub = new MenuFlyoutSubItem
                     {
                         Text = _loc.Format("CustomWidget.Workshop.Composer.PreferredEditorFormat", curEditorLabel),

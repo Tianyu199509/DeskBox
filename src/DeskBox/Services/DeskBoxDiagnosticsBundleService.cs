@@ -635,6 +635,8 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                         "installer-*.log",
                         SearchOption.TopDirectoryOnly)
                     .Select(path => new FileInfo(path))
+                    // A cancelled setup can leave an empty preflight reservation.
+                    .Where(info => info.Exists && !info.Attributes.HasFlag(FileAttributes.ReparsePoint) && info.Length > 0)
                     .OrderByDescending(info => info.LastWriteTimeUtc)
                     .ThenByDescending(info => info.Name, StringComparer.OrdinalIgnoreCase)
                     .Take(2)

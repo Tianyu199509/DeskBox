@@ -129,25 +129,29 @@ public sealed class QuickCaptureWindowCoordinator
         }
     }
 
-    internal void FlushAllForShutdown()
+    internal Task FlushAllForShutdown(bool endingSession = false)
     {
+        var pending = new List<Task>();
         foreach (QuickCapturePopoutWindow window in _popoutsByItemId.Values.ToArray())
         {
             if (!window.IsClosed)
             {
-                window.FlushPendingEditsForShutdown();
+                window.FlushPendingEditsForShutdown(endingSession);
+                pending.Add(window.PendingPersistence);
             }
         }
 
         if (_quickJotWindow is { IsClosed: false } jot)
         {
-            jot.FlushPendingEditsForShutdown();
+            jot.FlushPendingEditsForShutdown(endingSession);
+            pending.Add(jot.PendingPersistence);
         }
+        return Task.WhenAll(pending);
     }
 
-    public void CloseAll()
+    public Task CloseAll()
     {
-        FlushAllForShutdown();
+        var pending = FlushAllForShutdown();
 
         QuickCapturePopoutWindow[] popouts = _popoutsByItemId.Values.ToArray();
         _popoutsByItemId.Clear();
@@ -176,5 +180,6 @@ public sealed class QuickCaptureWindowCoordinator
             {
             }
         }
+        return pending;
     }
 }

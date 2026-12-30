@@ -79,7 +79,7 @@ public sealed class FileWidgetFolderNavigationContractTests
     }
 
     [Fact]
-    public void Navigation_PreparesVerticalTransitionBeforeReplacingItems()
+    public void Navigation_MovesOnlyThePathAndKeepsContentVisibleDuringReplacement()
     {
         string root = FindRepositoryRoot();
         string surface = File.ReadAllText(Path.Combine(
@@ -89,11 +89,10 @@ public sealed class FileWidgetFolderNavigationContractTests
             root,
             "src/DeskBox/ViewModels/WidgetViewModel.ItemHydration.cs"));
 
-        Assert.Contains(
-            "new Vector3(0, navigatingUp ? -16 : 16, 0)",
-            surface,
-            StringComparison.Ordinal);
-        Assert.Contains("contentVisual.Opacity = 0", surface, StringComparison.Ordinal);
+        Assert.Contains("GetElementVisual(_folderStrip)", surface, StringComparison.Ordinal);
+        Assert.Contains("WindowsCompatibilityService.AreAnimationsEnabled", surface, StringComparison.Ordinal);
+        Assert.DoesNotContain("contentVisual.Opacity", surface, StringComparison.Ordinal);
+        Assert.DoesNotContain("GetElementVisual(activeView)", surface, StringComparison.Ordinal);
         Assert.Contains("beforeItemsReplaced?.Invoke()", hydration, StringComparison.Ordinal);
         Assert.True(
             hydration.IndexOf("beforeItemsReplaced?.Invoke()", StringComparison.Ordinal) <
@@ -112,7 +111,10 @@ public sealed class FileWidgetFolderNavigationContractTests
                 root,
                 "src/DeskBox/ViewModels/WidgetViewModel.Navigation.cs")),
             StringComparison.Ordinal);
-        Assert.Contains("Task.Run(", hydration, StringComparison.Ordinal);
+        string reader = File.ReadAllText(Path.Combine(
+            root, "src/DeskBox/Services/Storage/FileService.DirectoryReader.cs"));
+        Assert.Contains("Task.Run(() => ReadDirectory(", reader, StringComparison.Ordinal);
+        Assert.Contains(".WaitAsync(cancellationToken)", hydration, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -121,7 +123,7 @@ public sealed class FileWidgetFolderNavigationContractTests
         string root = FindRepositoryRoot();
         string fileService = File.ReadAllText(Path.Combine(
             root,
-            "src/DeskBox/Services/FileService.cs"));
+            "src/DeskBox/Services/Storage/FileService.DirectoryReader.cs"));
         string shortcutHelper = File.ReadAllText(Path.Combine(
             root,
             "src/DeskBox/Helpers/ShortcutHelper.cs"));
@@ -129,9 +131,10 @@ public sealed class FileWidgetFolderNavigationContractTests
             root,
             "src/DeskBox/ViewModels/WidgetViewModel.ItemHydration.cs"));
 
-        Assert.Contains("loadShortcutTarget: false", fileService, StringComparison.Ordinal);
+        Assert.Contains("TargetPath = shortcut ? string.Empty : path", fileService, StringComparison.Ordinal);
+        Assert.DoesNotContain("GetStoredShortcutTargetAsync", fileService, StringComparison.Ordinal);
         Assert.Contains(
-            "HydrateShortcutTargetsThenShellKindsAsync",
+            "HydrateShortcutTargetsAsync",
             hydration,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -253,7 +256,7 @@ public sealed class FileWidgetFolderNavigationContractTests
 
         Assert.True(completeStart >= 0 && scrollStart > completeStart && scrollEnd > scrollStart);
         Assert.Contains("ClearSelection()", source[completeStart..scrollStart], StringComparison.Ordinal);
-        Assert.Contains("QueueFolderViewportRestore(exitedFolderPath)", source[..completeStart], StringComparison.Ordinal);
+        Assert.Contains("QueueFolderViewportRestore(exitedFolderPath, directoryChanged: true)", source[completeStart..scrollStart], StringComparison.Ordinal);
         string scroll = source[scrollStart..scrollEnd];
         Assert.Contains("_isDisposed || _isFolderNavigationOperationActive", scroll, StringComparison.Ordinal);
         Assert.Contains("activeView.Items.Contains(folder)", scroll, StringComparison.Ordinal);

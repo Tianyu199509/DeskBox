@@ -12,17 +12,22 @@ public sealed partial class TodoWidgetViewModel
     private PersonalUndo<List<TodoItem>> AssistantUndo => DeletedByAssistant.GetOrCreateValue(_config);
 
     internal bool PersonalEditPending(string id) =>
-        Items.FirstOrDefault(x => x.Id == id) is { } item && (item.IsEditing || item == SelectedDetailItem);
+        Items.FirstOrDefault(x => x.Id == id) is { } item && PersonalEditPending(item);
+
+    // Personal tools keep their own deletion undo. A snapshot taken between
+    // the durable step transfer and UI publication could restore it twice.
+    private bool PersonalEditPending(TodoItemViewModel item) =>
+        item.IsEditing || item == SelectedDetailItem || HasPendingStepTransfer(item.Item);
 
     internal async Task<string> ApplyPersonalTaskAsync(TodoSyncCommand cmd, TodoItem? previous,
         CancellationToken token, Func<bool>? available)
     {
         token.ThrowIfCancellationRequested();
         var live = previous is null ? null : Items.FirstOrDefault(x => x.Id == previous.Id);
-        if (live is not null && (live.IsEditing || live == SelectedDetailItem))
+        if (live is not null && PersonalEditPending(live))
             return BuildErrorJson("todo.edit_in_progress");
         if (live is not null && (cmd.Completed == false || cmd.Priority.HasValue) &&
-            FindGeneratedOccurrence(live) is { } successor && PersonalEditPending(successor.Id))
+            FindGeneratedOccurrence(live) is { } successor && PersonalEditPending(successor))
             return BuildErrorJson("todo.edit_in_progress");
         if (cmd.Op == "todo.restore")
         {
@@ -49,7 +54,7 @@ public sealed partial class TodoWidgetViewModel
             List<TodoItem> copies = [TodoWidgetStore.CloneItem(live.Item)];
             if (FindDeferredGeneratedOccurrence(live) is { } future)
             {
-                if (future.IsEditing || future == SelectedDetailItem) return BuildErrorJson("todo.edit_in_progress");
+                if (PersonalEditPending(future)) return BuildErrorJson("todo.edit_in_progress");
                 copies.Add(TodoWidgetStore.CloneItem(future.Item));
             }
             if (!await RemoveExternalItemAsync(live.Id, copies)) return BuildErrorJson("todo.remove_failed");
@@ -73,8 +78,8 @@ public sealed partial class TodoWidgetViewModel
         bool completionChange = cmd.Completed.HasValue && cmd.Completed != candidate.IsCompleted;
         var version = previous?.UpdatedAt;
         await files.ApplyAsync(candidate.Attachments, _store.AttachmentDirectory, candidate.Id, token);
-        if (available?.Invoke() == false || IsDisposed || live is not null && (!Items.Contains(live) || live.IsEditing ||
-            live == SelectedDetailItem || live.UpdatedAt != version))
+        if (available?.Invoke() == false || IsDisposed || live is not null &&
+            (!Items.Contains(live) || PersonalEditPending(live) || live.UpdatedAt != version))
             return BuildErrorJson("todo.conflict");
         if (previous is not null && !completionChange &&
             (position is null || Math.Min(position.Value, Items.Count - 1) == Items.IndexOf(live!)) &&

@@ -131,100 +131,67 @@ public sealed class QuickCaptureWidgetContentAdapter :
         IconHelper.ClearCacheScope(TodoAttachmentViewModel.QuickCapturePreviewCacheScope);
     }
 
+    private async Task PersistInlineAsync(QuickCaptureSurfaceContent.QuickCaptureHibernatingWork work)
+    {
+        if (work.InlineCreation is not { } request) return;
+        try
+        {
+            var result = await ViewModel.SaveDraftAsync(request,
+                EditorLineBreaks.Restore(work.InlineComposerDraft ?? string.Empty),
+                work.PendingInlineAttachments ?? [], QuickCaptureAppearancePreset.Default,
+                ViewModel.EditorContentFormat, keepView: true);
+            if (!result.Saved) throw new IOException("note.unsaved_inline_draft");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[WidgetSurface] Quick Capture inline hibernate save failed hr=0x{ex.HResult:X8}");
+        }
+
+        if (IsDisposed || !request.IsCurrent) return;
+        if (MaterializedView is QuickCaptureSurfaceContent live) live.ReconcileHibernatedInline(request.Owner);
+        else if (HibernatedTransientState is QuickCaptureSurfaceContent.QuickCaptureSurfaceSwitchState state &&
+                 state.InlineCreation == request.Owner)
+            SaveHibernatedTransientState(state.ReconcileInline());
+    }
+
     private async Task PersistHibernatingWorkAsync(
         QuickCaptureSurfaceContent.QuickCaptureHibernatingWork work)
     {
         try
         {
-            string inlineBody = work.InlineComposerDraft?.Trim() ?? string.Empty;
-            DroppedFilePath[] inlineAttachments = work.PendingInlineAttachments ?? [];
-            if (!string.IsNullOrWhiteSpace(inlineBody) || inlineAttachments.Length > 0)
+            // FlushPendingEditsForShutdown only supplies ExistingItem for a
+            // dirty editor. Register it before awaiting a concurrent inline
+            // save. An open reader or unchanged editor creates no write.
+            QuickCaptureEndSessionDraft? existingEdit = null;
+            if (work.ExistingItem is { } original &&
+                HibernatedTransientState is QuickCaptureSurfaceContent.QuickCaptureSurfaceSwitchState captured &&
+                captured.ExtendedState.BaseState.SelectedDetailItemId == original.Id)
             {
-                if (inlineAttachments.Length > 0)
-                {
-                    QuickCaptureItemViewModel? createdWithFiles =
-                        await ViewModel.AddItemWithAttachmentsAsync(inlineAttachments);
-                    if (createdWithFiles is not null && !string.IsNullOrWhiteSpace(inlineBody))
-                    {
-                        await ViewModel.EditItemDetailsWithResultAsync(
-                            createdWithFiles,
-                            createdWithFiles.Title,
-                            inlineBody,
-                            QuickCaptureAppearancePreset.Default,
-                            ViewModel.EditorContentFormat);
-                    }
-                }
-                else
-                {
-                    await ViewModel.AddDetailedItemWithResultAsync(
-                        null,
-                        inlineBody,
-                        QuickCaptureAppearancePreset.Default,
-                        ViewModel.EditorContentFormat);
-                }
-
-                if (HasHibernatedTransientState &&
-                    HibernatedTransientState is QuickCaptureSurfaceContent.QuickCaptureSurfaceSwitchState inlineState)
-                {
-                    SaveHibernatedTransientState(inlineState with
-                    {
-                        IsInlineComposerOpen = false,
-                        InlineComposerDraft = null,
-                        PendingInlineAttachments = null
-                    });
-                }
+                existingEdit = new(work.Body, work.Appearance, work.ContentFormat, [],
+                    ItemId: original.Id, Title: original.Title, ExpectedBody: work.ExpectedBody, RecoveryOnly: true);
+                SaveHibernatedTransientState(captured with { PendingExistingEdit = existingEdit });
             }
-
-            if (work.IsCreatingDetail)
+            await PersistInlineAsync(work);
+            if (work.IsCreatingDetail && work.Creation is { } creation)
             {
-                string? createdId = null;
-                if (work.PendingAttachments.Length > 0)
-                {
-                    QuickCaptureItemViewModel? attached =
-                        await ViewModel.AddItemWithAttachmentsAsync(work.PendingAttachments);
-                    if (attached is not null)
-                    {
-                        if (!string.IsNullOrWhiteSpace(work.Body) ||
-                            work.Appearance != QuickCaptureAppearancePreset.Default ||
-                            work.ContentFormat != ViewModel.EditorContentFormat)
-                        {
-                            QuickCaptureWriteResult updateResult =
-                                await ViewModel.EditItemDetailsWithResultAsync(
-                                    attached,
-                                    attached.Title,
-                                    work.Body,
-                                    work.Appearance,
-                                    work.ContentFormat);
-                            createdId = updateResult.Item?.Id ?? attached.Id;
-                        }
-                        else
-                        {
-                            createdId = attached.Id;
-                        }
-                    }
-                }
-                else if (!string.IsNullOrWhiteSpace(work.Body))
-                {
-                    QuickCaptureWriteResult addResult =
-                        await ViewModel.AddDetailedItemWithResultAsync(
-                            null,
-                            work.Body,
-                            work.Appearance,
-                            work.ContentFormat);
-                    createdId = addResult.Item?.Id;
-                }
+                var result = await ViewModel.SaveDraftAsync(creation, work.Body, work.PendingAttachments,
+                    work.Appearance, work.ContentFormat, keepView: true);
+                if (!result.Saved || result.Item is not { } created || string.IsNullOrWhiteSpace(created.Id))
+                    throw new IOException("note.unsaved_detail_draft");
 
-                if (!string.IsNullOrWhiteSpace(createdId) && !IsDisposed)
+                if (!IsDisposed && creation.IsCurrent)
                 {
                     await ViewModel.RefreshItemsAsync();
+                    if (IsDisposed || !creation.IsCurrent) return;
                     if (MaterializedView is QuickCaptureSurfaceContent liveContent)
                     {
-                        liveContent.PromoteHibernatedDraftToPersistedItem(createdId);
+                        liveContent.PromoteHibernatedDraftToPersistedItem(created, creation.Owner);
                     }
                     else if (HasHibernatedTransientState)
                     {
                         if (HibernatedTransientState is QuickCaptureSurfaceContent.QuickCaptureSurfaceSwitchState switchState &&
-                            switchState.ExtendedState.IsCreatingDetail)
+                            switchState.ExtendedState.IsCreatingDetail &&
+                            switchState.ExtendedState.Creation == creation.Owner)
                         {
                             SaveHibernatedTransientState(switchState with
                             {
@@ -232,27 +199,31 @@ public sealed class QuickCaptureWidgetContentAdapter :
                                 {
                                     BaseState = switchState.ExtendedState.BaseState with
                                     {
-                                        SelectedDetailItemId = createdId,
+                                        SelectedDetailItemId = created.Id,
                                         IsDetailEditing = true,
                                         DetailDraft = null
                                     },
                                     IsCreatingDetail = false,
+                                    Creation = null,
+                                    HasAppearanceOverride = false,
                                     PendingDetailAttachments = null
                                 }
                             });
                         }
                         else if (HibernatedTransientState is QuickCaptureExtendedTransientState savedState &&
-                                 savedState.IsCreatingDetail)
+                                 savedState.IsCreatingDetail && savedState.Creation == creation.Owner)
                         {
                             SaveHibernatedTransientState(savedState with
                             {
                                 BaseState = savedState.BaseState with
                                 {
-                                    SelectedDetailItemId = createdId,
+                                    SelectedDetailItemId = created.Id,
                                     IsDetailEditing = true,
                                     DetailDraft = null
                                 },
                                 IsCreatingDetail = false,
+                                Creation = null,
+                                HasAppearanceOverride = false,
                                 PendingDetailAttachments = null
                             });
                         }
@@ -264,17 +235,27 @@ public sealed class QuickCaptureWidgetContentAdapter :
 
             if (work.ExistingItem is { } existingItem && !string.IsNullOrWhiteSpace(work.Body))
             {
-                await ViewModel.EditItemDetailsWithResultAsync(
-                    existingItem,
-                    existingItem.Title,
-                    work.Body,
-                    work.Appearance,
-                    work.ContentFormat);
+                var updated = await ViewModel.EditItemDetailsWithResultAsync(
+                    existingItem, existingItem.Title, work.Body, work.Appearance, work.ContentFormat,
+                    work.ExpectedBody);
+                bool confirmed = updated.Saved;
+                if (!updated.Saved && updated.Conflict && work.Body.Length <= QuickCaptureService.MaxItemBodyCharacters)
+                {
+                    var copy = await ViewModel.AddDetailedItemWithResultAsync(
+                        existingItem.Title, work.Body, work.Appearance, work.ContentFormat);
+                    confirmed = copy.Saved;
+                    if (copy.Saved && !IsDisposed)
+                        RaiseHibernatedFeedback(_localizationService.T("Content.ConflictCopy"),
+                            WidgetFeedbackSeverity.Warning, "note-conflict-copy");
+                }
+                if (confirmed && existingEdit is not null &&
+                    HibernatedTransientState is QuickCaptureSurfaceContent.QuickCaptureSurfaceSwitchState current)
+                    SaveHibernatedTransientState(current.AcknowledgeExisting(existingEdit));
             }
         }
         catch (Exception ex)
         {
-            App.Log($"[WidgetSurface] Quick Capture hibernate save failed id={WidgetId}: {ex}");
+            App.Log($"[WidgetSurface] Quick Capture hibernate save failed hr=0x{ex.HResult:X8}");
         }
     }
 
@@ -489,19 +470,49 @@ public sealed class QuickCaptureWidgetContentAdapter :
             : Task.CompletedTask;
     }
 
-    internal void FlushPendingEditsForShutdown()
+    internal Task FlushForEndSession(QuickCaptureService store)
     {
-        if (IsDisposed || MaterializedView is not QuickCaptureSurfaceContent content)
+        if (IsDisposed) return Task.CompletedTask;
+        bool copy = SettingsService.NormalizeAttachmentStorageMode(
+            _settingsService.Settings.QuickCapture.AttachmentStorageMode) == SettingsService.AttachmentStorageModeCopy;
+        if (MaterializedView is not QuickCaptureSurfaceContent content)
         {
-            return;
+            return HibernatedTransientState is QuickCaptureSurfaceContent.QuickCaptureSurfaceSwitchState state
+                ? Task.WhenAll(HibernatedDrafts(state, ViewModel.EditorContentFormat, ViewModel.IsPinnedView, copy)
+                    .Select(draft => draft.PersistAsync(store)))
+                : Task.CompletedTask;
         }
+        if (content.FlushPendingEditsForShutdown() is not { } work) return Task.CompletedTask;
+        var writes = new List<Task>();
+        string body = EditorLineBreaks.Restore(work.InlineComposerDraft ?? string.Empty);
+        if (!string.IsNullOrWhiteSpace(body) || work.PendingInlineAttachments is { Length: > 0 })
+            writes.Add(new QuickCaptureEndSessionDraft(body, QuickCaptureAppearancePreset.Default,
+                ViewModel.EditorContentFormat, work.PendingInlineAttachments ?? [], ViewModel.IsPinnedView, copy,
+                Creation: work.InlineCreation).PersistAsync(store));
+        if (work.IsCreatingDetail || work.ExistingItem is not null)
+            writes.Add(new QuickCaptureEndSessionDraft(work.Body, work.Appearance, work.ContentFormat,
+                work.PendingAttachments, ViewModel.IsPinnedView, copy, work.ExistingItem?.Id, work.ExistingItem?.Title,
+                work.ExpectedBody, work.Creation).PersistAsync(store));
+        return Task.WhenAll(writes);
+    }
 
-        QuickCaptureSurfaceContent.QuickCaptureHibernatingWork? pendingWork =
-            content.FlushPendingEditsForShutdown();
-        if (pendingWork is not null)
-        {
-            _ = PersistHibernatingWorkAsync(pendingWork);
-        }
+    internal static IEnumerable<QuickCaptureEndSessionDraft> HibernatedDrafts(
+        QuickCaptureSurfaceContent.QuickCaptureSurfaceSwitchState state, TextContentFormat inlineFormat,
+        bool pin, bool copy)
+    {
+        state = state.ReconcileInline();
+        string inline = EditorLineBreaks.Restore(state.InlineComposerDraft ?? string.Empty);
+        if (!string.IsNullOrWhiteSpace(inline) || state.PendingInlineAttachments is { Length: > 0 })
+            yield return new(inline, QuickCaptureAppearancePreset.Default, inlineFormat,
+                state.PendingInlineAttachments ?? [], pin, copy, Creation: state.InlineCreation?.Capture());
+
+        var detail = state.ExtendedState;
+        string body = EditorLineBreaks.Restore(detail.BaseState.DetailDraft ?? string.Empty);
+        if (detail.IsCreatingDetail && detail.Creation?.Acknowledges(body) != true &&
+            (!string.IsNullOrWhiteSpace(body) || detail.PendingDetailAttachments is { Length: > 0 }))
+            yield return new(body, detail.DetailAppearance, detail.DetailContentFormat,
+                detail.PendingDetailAttachments ?? [], pin, copy, Creation: detail.Creation?.Capture());
+        else if (state.PendingExistingEdit is { } existing) yield return existing;
     }
 
     internal bool CanImportExternalDrop(DataPackageView? dataView)

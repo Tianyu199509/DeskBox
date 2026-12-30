@@ -17,10 +17,13 @@ internal static partial class StoreProfileUpgrade
         }
     }
 
-    private static bool ReceiptMatches(string receipt, string source)
+    private static bool MatchesSource(string saved, string source, string? alias) =>
+        Same(saved, source) || (alias != null && Same(saved, alias));
+
+    private static bool ReceiptMatches(string receipt, string source, string? alias = null)
     {
         bool matches = false;
-        TryOptional(() => matches = Exists(receipt) && Same(File.ReadAllText(receipt), source));
+        TryOptional(() => matches = Exists(receipt) && MatchesSource(File.ReadAllText(receipt), source, alias));
         return matches;
     }
 
@@ -154,23 +157,25 @@ internal static partial class StoreProfileUpgrade
 
     private static string ReadRequired(string file) => RetrySharingViolation(() => File.ReadAllText(file));
 
-    internal static void CopyTree(string from, string to, bool keepBoth, bool fillMissing = false)
+    internal static void CopyTree(string from, string to, bool keepBoth, bool fillMissing = false,
+        Action? onEntry = null)
     {
         CheckDistinct(from, to);
         CheckAncestors(from);
         CheckAncestors(to);
-        CopyDirectory(from, to, keepBoth, fillMissing);
+        CopyDirectory(from, to, keepBoth, fillMissing, onEntry);
     }
 
-    private static void CopyDirectory(string from, string to, bool keepBoth, bool fillMissing)
+    private static void CopyDirectory(string from, string to, bool keepBoth, bool fillMissing, Action? onEntry = null)
     {
         Directory.CreateDirectory(to);
         foreach (string entry in Directory.EnumerateFileSystemEntries(from))
         {
+            onEntry?.Invoke();
             string dest = Path.Combine(to, Path.GetFileName(entry));
             FileAttributes attrs = Attributes(entry);
             if (Exists(dest) && fillMissing && !attrs.HasFlag(FileAttributes.Directory)) continue;
-            if (attrs.HasFlag(FileAttributes.Directory)) CopyDirectory(entry, dest, keepBoth, fillMissing);
+            if (attrs.HasFlag(FileAttributes.Directory)) CopyDirectory(entry, dest, keepBoth, fillMissing, onEntry);
             else CopyFile(entry, dest, keepBoth);
         }
     }
@@ -246,7 +251,7 @@ internal static partial class StoreProfileUpgrade
     private static void CheckAncestors(string path)
     {
         var ancestors = new Stack<string>();
-        for (DirectoryInfo? dir = new(path); dir is not null; dir = dir.Parent)
+        for (DirectoryInfo? dir = new(StoreMigrationPaths.Physical(path)); dir is not null; dir = dir.Parent)
             ancestors.Push(dir.FullName);
         foreach (string parent in ancestors) _ = Exists(parent);
     }
@@ -256,8 +261,8 @@ internal static partial class StoreProfileUpgrade
 
     private static void CheckDistinct(string a, string b)
     {
-        string first = Normalize(a) + Path.DirectorySeparatorChar;
-        string second = Normalize(b) + Path.DirectorySeparatorChar;
+        string first = Normalize(StoreMigrationPaths.Physical(a)) + Path.DirectorySeparatorChar;
+        string second = Normalize(StoreMigrationPaths.Physical(b)) + Path.DirectorySeparatorChar;
         if (first.StartsWith(second, StringComparison.OrdinalIgnoreCase) ||
             second.StartsWith(first, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Overlapping profile directories.");

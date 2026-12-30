@@ -1,6 +1,8 @@
 // Copyright (c) DeskBox. All rights reserved.
 
+using DeskBox.Contracts;
 using DeskBox.Models;
+using DeskBox.Services.Lyrics;
 using DeskBox.Services.ShellIntegration;
 using DeskBox.Helpers;
 using DeskBox.Controls.WidgetContents;
@@ -42,6 +44,9 @@ public sealed partial class WidgetManager
     private readonly Dictionary<WidgetKind, FeatureWidgetHandler> _featureWidgetHandlers;
     private readonly Dictionary<WidgetKind, WidgetWindowProvider> _windowProviders;
     private bool _isApplyingAppearancePreview;
+    private int _musicLyricsScanVersion;
+    internal Func<IReadOnlyList<DetectedPlayerLyricsCache>> DetectMusicLyricsFolders { get; init; } =
+        static () => LocalLyricsCacheAutoDetector.DetectInstalledPlayerCaches();
 
     private Dictionary<WidgetKind, FeatureWidgetHandler> CreateFeatureWidgetHandlers()
     {
@@ -147,6 +152,8 @@ public sealed partial class WidgetManager
     public async Task<ContentWidgetWindow> CreateOrShowQuickCaptureWidgetAsync(
         bool reveal = true, bool focusNewInput = false, bool? revealPeers = null)
     {
+        var cells = !_settingsService.Settings.Widgets.Any(w => w.WidgetKind == WidgetKind.QuickCapture)
+            ? await ReadCreationHintsAsync() : [];
         SetFeatureWidgetEnabledState(WidgetKind.QuickCapture, true);
         RestoreDeletedQuickCaptureConfigs();
 
@@ -164,8 +171,8 @@ public sealed partial class WidgetManager
                 Width = _settingsService.Settings.DefaultWidgetWidth,
                 Height = _settingsService.Settings.DefaultWidgetHeight
             };
-            ApplyNewWidgetPlacement(config);
-            _settingsService.Settings.Widgets.Add(config);
+            ApplyNewWidgetPlacement(config, new() { IconCells = cells });
+            AddPlacedWidget(config);
         }
 
         // Deep review R18 (item C): batch "open all" over N quick-capture
@@ -181,10 +188,6 @@ public sealed partial class WidgetManager
             await _settingsService.SaveAsync();
         }
 
-        if (isNewConfig)
-        {
-            await SeedQuickCaptureGuideAsync();
-        }
         if (reveal && (revealPeers ?? isNewConfig))
         {
             var batchWindow = await RevealCreatedOrEnabledAsync(config, reenable: !isNewConfig);
@@ -231,6 +234,8 @@ public sealed partial class WidgetManager
     public async Task<ContentWidgetWindow> CreateTodoWidgetAsync(
         string? name = null, bool focusNewInput = false, bool? revealPeers = null)
     {
+        var cells = !_settingsService.Settings.Widgets.Any(w => w.WidgetKind == WidgetKind.Todo && !IsDeleted(w.Id))
+            ? await ReadCreationHintsAsync() : [];
         SetFeatureWidgetEnabledState(WidgetKind.Todo, true);
         CustomWidgetHostSnapshotService.RegisterTodoWidgetRefresher(RefreshTodoWidgetAsync);
         CustomWidgetHostSnapshotService.RegisterTodoLiveMutationBridge(CreateTodoLiveMutationBridge());
@@ -278,11 +283,10 @@ public sealed partial class WidgetManager
             Height = Math.Max(_settingsService.Settings.DefaultWidgetHeight, 420)
         };
 
-        ApplyNewWidgetPlacement(config);
-        _settingsService.Settings.Widgets.Add(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = cells });
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
         await TryAdoptOrphanedTodoStoreAsync(config);
-        await SeedTodoGuideAsync(config);
 
         var window = await PresentNewWidgetAsync(config, revealPeers ?? true);
         if (focusNewInput)
@@ -293,26 +297,11 @@ public sealed partial class WidgetManager
         return window;
     }
 
-    private async Task SeedQuickCaptureGuideAsync()
-    {
-        try
-        {
-            await WidgetFirstRunGuideFactory.EnsureQuickCaptureGuideAsync(
-                _quickCaptureService,
-                _localizationService);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[WidgetManager] Failed to seed Quick Capture guide: {ex}");
-        }
-    }
-
     /// <summary>
     /// A brand-new Todo widget gets a brand-new id — but a cloud restore
     /// may already have parked todo stores under foreign source ids
     /// (unmapped orphans). Adopt the newest one so the restored data shows
-    /// up instead of the widget appearing empty. Runs before the guide
-    /// seed: a store with items suppresses the guide automatically.
+    /// up instead of the widget appearing empty. Empty lists explain the first action in the view.
     /// </summary>
     private async Task TryAdoptOrphanedTodoStoreAsync(WidgetConfig config)
     {
@@ -330,118 +319,14 @@ public sealed partial class WidgetManager
                 claimedIds.Add(deletedId);
             }
 
-            await TodoWidgetStore.TryAdoptOrphanedStoreAsync(
-                widgetsRoot,
-                config.Id,
-                claimedIds);
-
-            if (!string.Equals(config.Id, CustomWidgetHostSnapshotService.FallbackTodoWidgetId, StringComparison.OrdinalIgnoreCase) &&
-                CustomWidgetHostSnapshotService.HasHeadlessDefaultTodoStore(widgetsRoot))
-            {
-                await MergeAndRemoveHeadlessDefaultTodoStoreAsync(widgetsRoot, config.Id);
-            }
+            if (TryGetLiveTodoViewModel(config.Id) is { } editor)
+                await editor.TryAdoptListsAsync(widgetsRoot, claimedIds);
+            else
+                await TodoWidgetStore.TryAdoptListsAsync(widgetsRoot, config.Id, claimedIds);
         }
         catch (Exception ex)
         {
             App.Log($"[WidgetManager] Orphaned todo store adoption failed: {ex.Message}");
-        }
-    }
-
-    private async Task MergeAndRemoveHeadlessDefaultTodoStoreAsync(string widgetsRoot, string targetWidgetId)
-    {
-        string orphanId = CustomWidgetHostSnapshotService.FallbackTodoWidgetId;
-        var orphanStore = new TodoWidgetStore(widgetsRoot, orphanId);
-        TodoWidgetData orphanData = await orphanStore.LoadAsync();
-        List<TodoItem> orphanLiveItems = (orphanData.Items ?? [])
-            .Where(static i => i is not null && !i.IsDeleted && !string.IsNullOrWhiteSpace(i.Text))
-            .ToList();
-
-        if (orphanLiveItems.Count > 0)
-        {
-            var targetStore = new TodoWidgetStore(widgetsRoot, targetWidgetId);
-            TodoWidgetData targetData = await targetStore.LoadAsync();
-            targetData.Items ??= [];
-
-            var existingIds = targetData.Items
-                .Where(static i => i is not null && !string.IsNullOrWhiteSpace(i.Id))
-                .Select(static i => i.Id)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            int nextSortOrder = targetData.Items
-                .Where(static i => i is not null && !i.IsDeleted)
-                .Select(static i => i.SortOrder)
-                .DefaultIfEmpty(-1)
-                .Max() + 1;
-            int mergedCount = 0;
-
-            foreach (TodoItem orphanItem in orphanLiveItems)
-            {
-                if (!existingIds.Add(orphanItem.Id))
-                {
-                    continue;
-                }
-
-                TodoItem cloned = TodoWidgetStore.CloneItem(orphanItem);
-                cloned.SortOrder = nextSortOrder++;
-                if (cloned.Attachments is { Count: > 0 })
-                {
-                    var migratedAttachments = new List<TodoAttachment>(cloned.Attachments.Count);
-                    foreach (TodoAttachment att in cloned.Attachments)
-                    {
-                        if (att is null || string.IsNullOrWhiteSpace(att.FilePath))
-                        {
-                            continue;
-                        }
-
-                        if (att.IsManagedCopy && File.Exists(att.FilePath))
-                        {
-                            TodoAttachment? imported = await AttachmentStorageService.ImportPathAsync(
-                                att.FilePath,
-                                Path.Combine(targetStore.AttachmentDirectory, cloned.Id),
-                                copyToManagedStorage: true);
-                            if (imported is not null)
-                            {
-                                migratedAttachments.Add(imported);
-                                continue;
-                            }
-                        }
-
-                        migratedAttachments.Add(att.Clone());
-                    }
-
-                    cloned.Attachments = migratedAttachments;
-                }
-
-                targetData.Items.Add(cloned);
-                mergedCount++;
-            }
-
-            if (mergedCount > 0)
-            {
-                await targetStore.SaveAsync(targetData);
-                if (FindLiveTodoAdapterWithHost(targetWidgetId).Adapter is not null)
-                {
-                    await RefreshTodoWidgetAsync(targetWidgetId);
-                }
-
-                App.Log($"[WidgetManager] Merged {mergedCount} headless '{orphanId}' item(s) into native Todo '{targetWidgetId}'.");
-            }
-        }
-
-        await TodoWidgetStore.DeleteForWidgetAsync(widgetsRoot, orphanId);
-    }
-
-    private async Task SeedTodoGuideAsync(WidgetConfig config)
-    {
-        try
-        {
-            await WidgetFirstRunGuideFactory.EnsureTodoGuideAsync(
-                new TodoWidgetStore(config.Id),
-                _localizationService);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[WidgetManager] Failed to seed Todo guide: {ex}");
         }
     }
 
@@ -651,6 +536,8 @@ public sealed partial class WidgetManager
             throw new NotSupportedException($"Widget kind '{kind}' is not a content feature widget.");
         }
 
+        var cells = !_settingsService.Settings.Widgets.Any(w => w.WidgetKind == kind && !IsDeleted(w.Id))
+            ? await ReadCreationHintsAsync() : [];
         await CommitFeatureWidgetStateAsync(kind, true);
 
         var existingConfig = _settingsService.Settings.WidgetLayout.Widgets
@@ -701,8 +588,8 @@ public sealed partial class WidgetManager
         };
         ApplyDefaultFeatureWidgetChromeMode(config, kind);
 
-        ApplyNewWidgetPlacement(config);
-        _settingsService.Settings.Widgets.Add(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = cells });
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
 
         return await PresentNewWidgetAsync(config, revealPeers);
@@ -782,8 +669,8 @@ public sealed partial class WidgetManager
             : await GlanceWidgetStore.ForWidget(sourceConfig.Id).LoadAsync();
         await GlanceWidgetStore.ForWidget(config.Id).SaveAsync(data);
 
-        ApplyNewWidgetPlacement(config);
-        _settingsService.Settings.Widgets.Add(config);
+        ApplyNewWidgetPlacement(config, new(SourceSurfaceId: sourceWidgetId) { IconCells = await ReadCreationHintsAsync() });
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
 
         if (featureEnabled)
@@ -1169,8 +1056,8 @@ public sealed partial class WidgetManager
             await store.SaveAsync(initialPayload);
         }
 
-        ApplyNewWidgetPlacement(config);
-        _settingsService.Settings.WidgetLayout.Widgets.Add(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = await ReadCreationHintsAsync() });
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
 
         await PresentNewWidgetAsync(config, revealPeers);
@@ -2092,136 +1979,67 @@ public sealed partial class WidgetManager
         return result;
     }
 
-    public async Task<int> ConvertQuickCaptureItemsToTodoAsync(IReadOnlyList<QuickCaptureItem> items)
+    private readonly SemaphoreSlim _noteConversionGate = new(1, 1);
+
+    public async Task<int> ConvertQuickCaptureItemsToTodoAsync(IReadOnlyList<QuickCaptureItem> items) =>
+        (await ConvertNotesToTodoAsync(items)).Created;
+
+    internal async Task<TodoNoteImportResult> ConvertNotesToTodoAsync(
+        IReadOnlyList<QuickCaptureItem> items, string? repeatInWidget = null)
     {
-        if (items is null || items.Count == 0)
-        {
-            return 0;
-        }
+        if (items is null || !items.Any(TodoNoteImportResult.CanImport))
+            return TodoNoteImportResult.Empty;
+        if (UiDispatch.HasXamlApp && !HasUiThreadAccess())
+            return await RunOnUiThreadAsync(() => ConvertNotesToTodoAsync(items, repeatInWidget));
 
-        var validItems = items
-            .Where(item => item is not null && !item.IsDeleted)
-            .ToList();
-        if (validItems.Count == 0)
+        // Include target selection in the gate so concurrent first-use clicks
+        // cannot create separate lists. A repeat is tied to the original list.
+        await _noteConversionGate.WaitAsync();
+        try
         {
-            return 0;
-        }
-
-        WidgetConfig? todoConfig = _settingsService.Settings.WidgetLayout.Widgets
-            .FirstOrDefault(w => w.WidgetKind == WidgetKind.Todo && !w.IsDisabled && !IsDeleted(w.Id));
-        if (todoConfig is null)
-        {
-            ContentWidgetWindow createdWindow = await CreateTodoWidgetAsync();
-            todoConfig = _settingsService.Settings.WidgetLayout.Widgets
-                .FirstOrDefault(w => string.Equals(w.Id, createdWindow.Identity.WidgetId, StringComparison.Ordinal));
-            if (todoConfig is null)
+            var config = _settingsService.Settings.WidgetLayout.Widgets.FirstOrDefault(w =>
+                IsSyncableTodo(w) &&
+                (repeatInWidget is null || string.Equals(w.Id, repeatInWidget, StringComparison.Ordinal)));
+            if (config is null)
             {
-                return 0;
+                if (repeatInWidget is not null) return TodoNoteImportResult.Empty;
+                var created = await CreateTodoWidgetAsync();
+                await created.ContentReadyTask;
+                config = FindConfig(created.Identity.WidgetId);
+                if (config is null || !IsSyncableTodo(config)) return TodoNoteImportResult.Empty;
             }
-        }
+            else if (_contentWidgets.TryGetValue(config.Id, out var opening) && !opening.ContentReadyTask.IsCompleted)
+                await opening.ContentReadyTask;
 
-        int? liveCreatedCount = await RunLiveTodoMutationOnUiAsync(
-            todoConfig.Id,
-            adapter => adapter.ViewModel.ImportQuickCaptureItemsAsync(
-                validItems,
-                applyActiveFilterContext: false),
-            count => count > 0);
-        if (liveCreatedCount.HasValue)
-        {
-            return liveCreatedCount.Value;
-        }
+            Task<TodoNoteImportResult> Import(TodoWidgetViewModel vm) =>
+                vm.ImportNotesAsync(items, applyActiveFilterContext: false, allowCopies: repeatInWidget is not null);
+            Task<TodoNoteImportResult?> TryLiveAsync() => RunLiveTodoMutationOnUiAsync(
+                config.Id, adapter => Import(adapter.ViewModel), result => result.Created > 0);
+            var live = await TryLiveAsync();
+            if (live.HasValue) return live.Value;
 
-        var store = new TodoWidgetStore(todoConfig.Id);
-        TodoWidgetData data = await store.LoadAsync();
-        string fallbackTitle = _localizationService.T("QuickCapture.Untitled");
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        bool insertAtTop = string.Equals(
-            Contracts.TodoOptionKinds.NormalizeNewTaskPosition(_settingsService.Settings.Todo.TodoNewTaskPosition),
-            Contracts.TodoOptionKinds.NewTaskPositionTop,
-            StringComparison.Ordinal);
-
-        var createdTodos = new List<TodoItem>();
-        foreach (QuickCaptureItem source in validItems)
-        {
-            IReadOnlyList<(string Title, bool IsCompleted, List<TodoStep> Steps, string? Notes)> blueprints =
-                QuickCaptureTagParser.SplitItemsForTodoConversion(source, fallbackTitle);
-
-            for (int index = 0; index < blueprints.Count; index++)
+            // Only an unloaded list needs a temporary writer. Prevent this
+            // group's tab switch from starting a second load and attachment
+            // sweep during the commit. Never create or refresh under this lock.
+            string? SurfaceId() => WidgetGroupSettings.FindByMember(_settingsService.Settings, config.Id)?.SurfaceId;
+            string? surface = SurfaceId();
+            TodoNoteImportResult? saved = null;
+            using (await _widgetSurfaceSwitchGates.AcquireManyAsync([surface]))
             {
-                (string title, bool isCompleted, List<TodoStep> steps, string? notes) = blueprints[index];
-                var todoItem = new TodoItem
+                if (surface != SurfaceId() || !IsSyncableTodo(config) || FindConfig(config.Id) != config)
+                    return TodoNoteImportResult.Empty;
+                if (TryGetLiveTodoViewModel(config.Id) is null)
                 {
-                    Text = title,
-                    IsCompleted = isCompleted,
-                    CompletedAt = isCompleted ? now : null,
-                    IsImportant = source.IsPinned,
-                    Steps = steps,
-                    Notes = notes,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-
-                if (index == 0)
-                {
-                    foreach (TodoAttachment attachment in source.Attachments ?? [])
-                    {
-                        if (string.IsNullOrWhiteSpace(attachment.FilePath))
-                        {
-                            continue;
-                        }
-
-                        TodoAttachment cloned = attachment.Clone();
-                        if (cloned.IsManagedCopy && File.Exists(cloned.FilePath))
-                        {
-                            TodoAttachment? imported = await AttachmentStorageService.ImportPathAsync(
-                                cloned.FilePath,
-                                Path.Combine(store.AttachmentDirectory, todoItem.Id),
-                                copyToManagedStorage: true);
-                            if (imported is not null)
-                            {
-                                todoItem.Attachments.Add(imported);
-                                continue;
-                            }
-                        }
-
-                        todoItem.Attachments.Add(cloned);
-                    }
+                    using var session = new TodoWidgetViewModel(new TodoWidgetStore(config.Id),
+                        _localizationService, config, _settingsService);
+                    saved = await Import(session);
                 }
-
-                createdTodos.Add(todoItem);
             }
+            if (!saved.HasValue) return await TryLiveAsync() ?? TodoNoteImportResult.Empty;
+            if (saved.Value.Created > 0) await RefreshTodoWidgetAsync(config.Id);
+            return saved.Value;
         }
-
-        if (createdTodos.Count == 0)
-        {
-            return 0;
-        }
-
-        if (insertAtTop)
-        {
-            foreach (TodoItem existing in data.Items)
-            {
-                existing.SortOrder += createdTodos.Count;
-            }
-
-            for (int i = 0; i < createdTodos.Count; i++)
-            {
-                createdTodos[i].SortOrder = i;
-                data.Items.Insert(i, createdTodos[i]);
-            }
-        }
-        else
-        {
-            foreach (TodoItem created in createdTodos)
-            {
-                created.SortOrder = data.Items.Count;
-                data.Items.Add(created);
-            }
-        }
-
-        await store.SaveAsync(data);
-        await RefreshTodoWidgetAsync(todoConfig.Id);
-        return createdTodos.Count;
+        finally { _noteConversionGate.Release(); }
     }
 
     public async Task<int> ConvertTodoItemsToQuickCaptureAsync(
@@ -2670,7 +2488,7 @@ public sealed partial class WidgetManager
             {
                 config = CreateDefaultFeatureWidgetConfig(kind, isEnabled: false);
                 ApplyNewWidgetPlacement(config);
-                _settingsService.Settings.Widgets.Add(config);
+                AddPlacedWidget(config);
             }
             else
             {
@@ -2681,15 +2499,7 @@ public sealed partial class WidgetManager
                 string.Equals(id, config.Id, StringComparison.Ordinal));
             _deletedWidgetIds.Remove(config.Id);
 
-            if (kind == WidgetKind.QuickCapture)
-            {
-                await SeedQuickCaptureGuideAsync();
-            }
-            else if (kind == WidgetKind.Todo)
-            {
-                await SeedTodoGuideAsync(config);
-            }
-            else if (kind == WidgetKind.Glance)
+            if (kind == WidgetKind.Glance)
             {
                 await GlanceWidgetStore.ForWidget(config.Id).ResetAsync();
             }
@@ -2872,13 +2682,13 @@ public sealed partial class WidgetManager
     {
         if (enabled)
         {
-            await CommitFeatureWidgetStateAsync(kind, true);
             if (reveal)
             {
                 await CreateSingletonContentFeatureWidgetAsync(kind);
             }
             else
             {
+                await CommitFeatureWidgetStateAsync(kind, true);
                 var config = _settingsService.Settings.Widgets
                     .FirstOrDefault(w => w.WidgetKind == kind && !IsDeleted(w.Id));
                 if (config is not null)
@@ -3019,7 +2829,19 @@ public sealed partial class WidgetManager
     private Task CommitFeatureWidgetStateAsync(WidgetKind kind, bool enabled)
     {
         SetFeatureWidgetEnabledState(kind, enabled);
+        if (kind == WidgetKind.Music)
+        {
+            if (enabled) return RefreshMusicLyricsFoldersAsync();
+            ++_musicLyricsScanVersion;
+        }
         return Task.CompletedTask;
+    }
+
+    private Task RefreshMusicLyricsFoldersAsync()
+    {
+        int version = ++_musicLyricsScanVersion;
+        return MusicLyricsDiscovery.RefreshAsync(_settingsService, DetectMusicLyricsFolders,
+            () => version == _musicLyricsScanVersion);
     }
 
     private void SetFeatureWidgetEnabledState(WidgetKind kind, bool enabled)
@@ -3137,19 +2959,20 @@ public sealed partial class WidgetManager
         }
     }
 
-    internal void FlushDirtyFeatureWidgetsForEndSession()
+    internal Task FlushDirtyFeatureWidgetsForEndSession()
     {
+        var writes = new List<Task>();
         foreach (ContentWidgetWindow window in _contentWidgets.Values.ToArray())
         {
             try
             {
                 if (window.CurrentContent is TodoWidgetContentAdapter todo)
                 {
-                    todo.FlushPendingEditsForShutdown();
+                    writes.Add(todo.FlushForEndSession());
                 }
                 else if (window.CurrentContent is QuickCaptureWidgetContentAdapter quickCapture)
                 {
-                    quickCapture.FlushPendingEditsForShutdown();
+                    writes.Add(quickCapture.FlushForEndSession(_quickCaptureService));
                 }
             }
             catch (Exception ex)
@@ -3157,6 +2980,7 @@ public sealed partial class WidgetManager
                 App.Log($"[Lifecycle] Feature widget flush failed id={window.Identity.WidgetId}: {ex.Message}");
             }
         }
+        return Task.WhenAll(writes);
     }
 
 }

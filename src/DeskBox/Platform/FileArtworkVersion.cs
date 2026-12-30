@@ -4,12 +4,27 @@ namespace DeskBox.Platform;
 internal readonly record struct FileArtworkVersion(
     long Length, long WriteTicks, long CreationTicks, long ChangeTime, ulong Volume, Guid FileId)
 {
+    internal bool IsCloudUnhydrated { get; init; }
+
+    internal static FileArtworkVersion? TryRead(string path)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists ? Read(file) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+            System.Security.SecurityException or ArgumentException or NotSupportedException) { return null; }
+    }
+
     public static unsafe FileArtworkVersion Read(FileInfo file)
     {
         var fallback = new FileArtworkVersion(file.Length, file.LastWriteTimeUtc.Ticks,
             file.CreationTimeUtc.Ticks, 0, 0, default);
         // Keep network and cloud placeholders on the stat-only path. Never
         // follow a reparse point or request file contents to identify an icon.
+        if (DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)file.Attributes))
+            return fallback with { IsCloudUnhydrated = true };
         if (file.FullName.StartsWith(@"\\", StringComparison.Ordinal) ||
             (file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
             return fallback;

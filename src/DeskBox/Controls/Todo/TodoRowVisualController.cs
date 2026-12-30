@@ -21,7 +21,10 @@ internal sealed class TodoRowVisualController
         CheckBox? CompletionCheckBox);
 
     private readonly ConditionalWeakTable<DependencyObject, RowVisualParts> _partsCache = new();
-    private readonly Dictionary<FrameworkElement, TodoItemViewModel> _subscribedRowItems = [];
+    // WinUI can drop an entire data-template tree when the array changes
+    // without first assigning a null DataContext. Never pin that native tree
+    // from a window-scoped dictionary. Explicit unload handles subscriptions.
+    private readonly ConditionalWeakTable<FrameworkElement, TodoItemViewModel> _subscribedRowItems = new();
     private Border? _reorderDropTarget;
 
     public RowVisualParts GetOrResolveParts(
@@ -46,29 +49,44 @@ internal sealed class TodoRowVisualController
         PropertyChangedEventHandler propertyChangedHandler,
         out TodoItemViewModel? item)
     {
-        if (_subscribedRowItems.Remove(sender, out TodoItemViewModel? previousItem))
+        if (_subscribedRowItems.TryGetValue(sender, out var previous) &&
+            ReferenceEquals(previous, sender.DataContext))
         {
-            previousItem.PropertyChanged -= propertyChangedHandler;
+            item = previous;
+            return true;
         }
-
+        DetachRow(sender, propertyChangedHandler);
         if (sender.DataContext is not TodoItemViewModel currentItem)
         {
             item = null;
             return false;
         }
 
-        currentItem.PropertyChanged -= propertyChangedHandler;
-        currentItem.PropertyChanged += propertyChangedHandler;
-        _subscribedRowItems[sender] = currentItem;
+        if (sender.IsLoaded)
+        {
+            currentItem.PropertyChanged -= propertyChangedHandler;
+            currentItem.PropertyChanged += propertyChangedHandler;
+            _subscribedRowItems.Add(sender, currentItem);
+        }
         item = currentItem;
         return true;
     }
 
+    public void DetachRow(FrameworkElement sender, PropertyChangedEventHandler propertyChangedHandler)
+    {
+        if (ReferenceEquals(sender, _reorderDropTarget)) ClearReorderDropState();
+        if (_subscribedRowItems.Remove(sender, out TodoItemViewModel? previousItem) &&
+            !_subscribedRowItems.Any(pair => ReferenceEquals(pair.Value, previousItem)))
+        {
+            previousItem.PropertyChanged -= propertyChangedHandler;
+        }
+    }
+
     public void ClearSubscribedRows(PropertyChangedEventHandler propertyChangedHandler)
     {
-        foreach (TodoItemViewModel item in _subscribedRowItems.Values)
+        foreach (var entry in _subscribedRowItems)
         {
-            item.PropertyChanged -= propertyChangedHandler;
+            entry.Value.PropertyChanged -= propertyChangedHandler;
         }
 
         _subscribedRowItems.Clear();

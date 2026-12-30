@@ -158,22 +158,28 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
     }
 
     [Fact]
-    public void LoadingPlaceholderAndHydrationRetry_KeepVisibleVectorGlyphAndPreserveFailureCooldown()
+    public void LoadingPlaceholderAndHydrationRetry_UseOneImagePerSlotAndPreserveFailureCooldown()
     {
         string surfaceXaml = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Controls/FileItemSurface.xaml"));
         string hydrationSource = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/ViewModels/WidgetViewModel.ItemHydration.cs"));
 
-        Assert.Contains("x:Key=\"FileIconLoadingPlaceholderStyle\"", surfaceXaml, StringComparison.Ordinal);
         var document = System.Xml.Linq.XDocument.Parse(surfaceXaml);
-        var placeholders = document.Descendants().Where(node =>
-            (string?)node.Attribute("Style") == "{StaticResource FileIconLoadingPlaceholderStyle}").ToArray();
-        Assert.Equal(2, placeholders.Length);
-        Assert.All(placeholders, node => Assert.Equal("{Binding FallbackGlyph}", (string?)node.Attribute("Content")));
-        Assert.Contains(document.Descendants(), node => node.Name.LocalName == "ContentPresenter" &&
-            (string?)node.Attribute("FontFamily") == "{ThemeResource SymbolThemeFontFamily}" &&
-            (string?)node.Attribute("Content") == "{TemplateBinding Content}");
+        var images = document.Descendants().Where(x => x.Name.LocalName == "Image").ToArray();
+        Assert.Equal(2, images.Length);
+        Assert.All(images, image =>
+        {
+            Assert.Equal("{Binding DisplayIcon}", (string?)image.Attribute("Source"));
+            Assert.Equal("FileIcon_ImageFailed", (string?)image.Attribute("ImageFailed"));
+        });
+        Assert.DoesNotContain("FallbackGlyph", surfaceXaml);
+        var stack = System.Xml.Linq.XDocument.Load(TestPaths.FromRepository(
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml"));
+        foreach (var slot in new[] { "One", "Two", "Three", "Four" })
+            Assert.Equal(2, stack.Descendants().Count(x => x.Name.LocalName == "Image" &&
+                (string?)x.Attribute("ImageFailed") == "StackIcon_ImageFailed" &&
+                (string?)x.Attribute("Source") == "{Binding Preview" + slot + ".DisplayIcon}"));
         Assert.Contains("EnsureProjectionAndRenderWindowSynchronizedForHydration()", hydrationSource, StringComparison.Ordinal);
         int loadStart = hydrationSource.IndexOf("Result)> HydrateIconAsync(", StringComparison.Ordinal);
         int loadEnd = hydrationSource.IndexOf("_fileService.GetIconDetailedAsync(", loadStart, StringComparison.Ordinal);

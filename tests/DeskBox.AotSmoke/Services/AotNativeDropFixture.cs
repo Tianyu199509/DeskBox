@@ -44,11 +44,10 @@ internal static class AotNativeDropFixture
 
         string? configuredPreviewRoot = Environment.GetEnvironmentVariable(
             DeskBoxDataPathService.AotPreviewRootEnvironmentVariable);
-        string fixtureRoot = Path.GetFullPath(Path.Combine(
-            dataPaths.RootPath,
-            "fixtures",
-            FixtureDirectoryName,
-            runId));
+        // The source must not be inside DeskBox's protected app data.
+        // Derive the sibling from the isolated root, never an input path.
+        string profile = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataPaths.RootPath));
+        string fixtureRoot = profile + "-" + FixtureDirectoryName + "-" + runId;
         string widgetRoot = Path.GetFullPath(Path.Combine(
             fixtureRoot,
             WidgetRootDirectoryName));
@@ -62,12 +61,13 @@ internal static class AotNativeDropFixture
             !Directory.Exists(fixtureRoot) ||
             !Directory.Exists(widgetRoot) ||
             !Directory.Exists(sourceRoot) ||
-            !IsPathEqualOrInside(dataPaths.RootPath, fixtureRoot) ||
+            IsPathEqualOrInside(profile, fixtureRoot) ||
+            !HasOwnedFixtureMarker(fixtureRoot, profile, runId) ||
             !IsPathEqualOrInside(fixtureRoot, widgetRoot) ||
             !IsPathEqualOrInside(fixtureRoot, sourceRoot))
         {
             throw new InvalidOperationException(
-                "The native-drop fixture escaped or is missing from the isolated preview root.");
+                "The native-drop fixture is missing or does not belong to this isolated run.");
         }
 
         return new AotNativeDropFixturePaths(
@@ -90,6 +90,28 @@ internal static class AotNativeDropFixture
             Path.Combine(widgetRoot, MoveFileName),
             Path.Combine(widgetRoot, MoveFolderName),
             Path.Combine(widgetRoot, MoveFolderName, NestedPayloadName));
+    }
+
+    private static bool HasOwnedFixtureMarker(string root, string profile, string runId)
+    {
+        string marker = Path.Combine(root, ".deskbox-aot-managed-ui-owned.json");
+        if (!File.Exists(marker) ||
+            (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
+            (File.GetAttributes(marker) & FileAttributes.ReparsePoint) != 0 ||
+            (File.GetAttributes(Path.Combine(root, SourceDirectoryName)) & FileAttributes.ReparsePoint) != 0 ||
+            (File.GetAttributes(Path.Combine(root, WidgetRootDirectoryName)) & FileAttributes.ReparsePoint) != 0)
+        {
+            return false;
+        }
+
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(marker));
+        var owner = document.RootElement;
+        return owner.GetProperty("kind").GetString() == "DeskBox.Aot.NativeDropSmoke.v1" &&
+            owner.GetProperty("runId").GetString() == runId &&
+            owner.GetProperty("dataRoot").GetString() is string expectedProfile &&
+            IsPathEqual(expectedProfile, profile) &&
+            owner.GetProperty("fixtureRoot").GetString() is string expectedRoot &&
+            IsPathEqual(expectedRoot, root);
     }
 
     internal static bool IsPathEqualOrInside(string root, string candidate)

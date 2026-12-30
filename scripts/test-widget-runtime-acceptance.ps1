@@ -1,11 +1,14 @@
 #requires -Version 7.2
 <#
 .SYNOPSIS
-  Offline widget runtime acceptance. Requires a built x64 Debug app, tests and a Windows desktop.
+  Offline widget runtime acceptance. Requires a built x64 Debug app, built x64 tests and a Windows desktop.
   No model calls, production credentials, real feed requests, or desktop commits.
 #>
 [CmdletBinding()]
-param([string]$Executable=(Join-Path $PSScriptRoot '../src/DeskBox/bin/x64/Debug/net10.0-windows10.0.22621.0/DeskBox.exe'))
+param(
+    [string]$Executable=(Join-Path $PSScriptRoot '../src/DeskBox/bin/x64/Debug/net10.0-windows10.0.22621.0/DeskBox.exe'),
+    [ValidateSet('Debug','Release')][string]$TestConfiguration='Debug'
+)
 $ErrorActionPreference='Stop'
 $projectRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $output=Join-Path $projectRoot ('.artifacts/widget-runtime-'+[guid]::NewGuid().ToString('N'))
@@ -16,7 +19,7 @@ $originalRoot=$env:DESKBOX_DEV_DATA_ROOT
 try{
     $env:DESKBOX_WIDGET_SOURCE_EVIDENCE=$output
     $env:DESKBOX_DEV_DATA_ROOT=Join-Path $output 'fixture-root'
-    dotnet test (Join-Path $projectRoot 'tests/DeskBox.Tests/DeskBox.Tests.csproj') --no-build --no-restore -p:Platform=x64 --filter 'FullyQualifiedName~WidgetCapabilityAcceptanceTests'
+    dotnet test (Join-Path $projectRoot 'tests/DeskBox.Tests/DeskBox.Tests.csproj') -c $TestConfiguration --no-build --no-restore -p:Platform=x64 --filter 'FullyQualifiedName~WidgetCapabilityAcceptanceTests'
     if($LASTEXITCODE -ne 0){throw 'The offline source and continuity fixtures must pass.'}
 }finally{
     $env:DESKBOX_WIDGET_SOURCE_EVIDENCE=$originalFixture
@@ -100,17 +103,35 @@ export function add(ctx){ctx.state.n=Number(ctx.state.n)+Number(ctx.event.arg);u
     Assert-RegressionBlocked $bad 'previously working interaction'
     $bad.upsertElements.plus=@{type='Button';text='More';onClick=@{type='state.increment';key='n';value=2;guard='false'}}
     Assert-RegressionBlocked $bad 'previously working interaction'
+    # A generic request is normalized to the host title. It must not claim that
+    # an unchanged draft replayed any assertions. Check the original button.
+    $titleEdit=@{heading=@{type='Text';text='Points'};body=@{type='Stack';children=@('heading','readout','plus')}}
+    $normalized=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
+        baseStageId=$stage;request='再加一个标题';upsertElements=$titleEdit
+    }|ConvertFrom-Json
+    if($normalized.committed -or !$normalized.stageId -or $normalized.priorBehavior -ne 'unchanged' -or $normalized.priorAssertions -ne 0){
+        throw 'Duplicate host title was retained or reported a spurious replay'
+    }
+    $originalButton=Invoke-WidgetPreviewCase 'normalized-title' @{stageId=$normalized.stageId;steps=@(
+        @{op='assert';state='n';value=7},@{op='click';id='plus'},@{op='assert';state='n';value=9}
+    )}
+    Assert-LabResult $originalButton 2 'Normalized title preserves action'
+    # Exercise a real edit as well. An explicitly requested inner title must
+    # survive the next edit only when that request also keeps the title.
     $good=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
-        baseStageId=$stage;request='再加一个标题';upsertElements=@{heading=@{type='Text';text='Points'}
-            body=@{type='Stack';children=@('heading','readout','plus')}}
+        baseStageId=$normalized.stageId;request='在内容区顶部再加一个标题';upsertElements=$titleEdit
     }|ConvertFrom-Json
     if($good.committed -or !$good.stageId -or $good.priorBehavior -ne 'passed' -or $good.priorAssertions -lt 1){
         throw 'Missing positive regression evidence'
     }
     $context=Invoke-WidgetPreviewTool deskbox_get_studio_context @{stageId=$good.stageId;includeManifest=$true}|ConvertFrom-Json
     if($context.priorInteractions -notmatch 'state.increment'){throw 'Missing prior behavior summary'}
+    $withTitle=Invoke-WidgetPreviewCase 'inner-title' @{stageId=$good.stageId;steps=@(
+        @{op='assert';id='heading';text='Points'},@{op='click';id='plus'},@{op='assert';state='n';value=9}
+    )}
+    Assert-LabResult $withTitle 2 'Explicit inner title preserves action'
     $changed=Invoke-WidgetPreviewTool deskbox_upsert_widget @{
-        baseStageId=$good.stageId;request='把加分改成每次加九分';upsertElements=@{plus=@{onClick=@{type='state.increment';key='n';value=9}}}
+        baseStageId=$good.stageId;request='把加分改成每次加九分，保留内容区顶部的标题';upsertElements=@{plus=@{onClick=@{type='state.increment';key='n';value=9}}}
     }|ConvertFrom-Json
     if($changed.committed -or !$changed.stageId){throw 'Expected a new revision'}
     $accepted=Invoke-WidgetPreviewCase 'deliberate-change' @{stageId=$changed.stageId;steps=@(
@@ -145,8 +166,8 @@ export function add(ctx){ctx.state.n=Number(ctx.state.n)+Number(ctx.event.arg);u
     }
     $afterSearch=Invoke-WidgetPreviewCase 'sum-after-search' @{stageId=$searchable.stageId;request='记录每笔支出并合计金额'}
     if($afterSearch.goalReview.checked -notcontains 'computed_total'){throw 'Missing sum evidence after search edit'}
-    @{cases=@('filtered-sum-regression','sum-after-search','dynamic-enable','changed-guard','script-handler','time-resume','time-limit','source-0','source-1','source-2','source-3','changed-effect','disabled-control','preserved-interactions','deliberate-change')
-      priorAssertions=$good.priorAssertions;sourceTransport='fixture';clock='virtual';committed=$false}|ConvertTo-Json|
+    @{cases=@('filtered-sum-regression','sum-after-search','dynamic-enable','changed-guard','script-handler','time-resume','time-limit','source-0','source-1','source-2','source-3','changed-effect','disabled-control','normalized-title','inner-title','preserved-interactions','deliberate-change')
+      priorAssertions=$good.priorAssertions;normalizedBehavior=$normalized.priorBehavior;sourceTransport='fixture';clock='virtual';committed=$false}|ConvertTo-Json|
         Set-Content (Join-Path $evidence 'acceptance.json') -Encoding utf8
     Write-Output "Offline native acceptance passed. Evidence in $evidence"
 }

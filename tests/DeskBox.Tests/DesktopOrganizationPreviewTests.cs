@@ -8,7 +8,7 @@ namespace DeskBox.Tests;
 public sealed class DesktopOrganizationPreviewTests
 {
     [Fact]
-    public void SummaryOnlyCountsSelectedSourcesAndIncludesManualExclusions()
+    public void SummaryCountsUncheckedSourcesAsRetainedAndIncludesManualExclusions()
     {
         var personal = Item("personal.txt");
         var publicItem = Item("public.lnk") with { SourceScope = DesktopOrganizationSourceScope.Public };
@@ -22,13 +22,13 @@ public sealed class DesktopOrganizationPreviewTests
         var selections = new Dictionary<string, DesktopOrganizationTargetSelection>();
         var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var summary = DesktopOrganizationPreviewSummary.Calculate(plan, selections, excluded);
-        Assert.Equal(2, summary.TotalCount);
+        Assert.Equal(3, summary.TotalCount);
         Assert.Equal(1, summary.SelectedCount);
-        Assert.Equal(1, summary.RetainedCount);
+        Assert.Equal(2, summary.RetainedCount);
         excluded.Add(personal.SourcePath.ToUpperInvariant());
         summary = DesktopOrganizationPreviewSummary.Calculate(plan, selections, excluded);
         Assert.Equal(0, summary.SelectedCount);
-        Assert.Equal(2, summary.RetainedCount);
+        Assert.Equal(3, summary.RetainedCount);
         Assert.Equal(0, summary.DestinationCount);
     }
 
@@ -37,7 +37,7 @@ public sealed class DesktopOrganizationPreviewTests
     [InlineData(true, false, 1)]
     [InlineData(false, true, 1)]
     [InlineData(true, true, 2)]
-    public void SummaryScopeAndSelectionAlwaysUseTheSamePopulation(bool personal, bool shared, int count)
+    public void SummaryRetainsUnselectedSourcesWithoutAddingThemToDestinations(bool personal, bool shared, int count)
     {
         var items = new List<DesktopOrganizationFileSnapshot>
         { Item("a.txt"), Item("b.txt") with { SourceScope = DesktopOrganizationSourceScope.Public } };
@@ -47,9 +47,9 @@ public sealed class DesktopOrganizationPreviewTests
             SourceItems = items, Targets = [Target("all", items)]
         };
         var summary = DesktopOrganizationPreviewSummary.Calculate(plan, new Dictionary<string, DesktopOrganizationTargetSelection>(), new HashSet<string>());
-        Assert.Equal(count, summary.TotalCount);
+        Assert.Equal(2, summary.TotalCount);
         Assert.Equal(count, summary.SelectedCount);
-        Assert.Equal(0, summary.RetainedCount);
+        Assert.Equal(2 - count, summary.RetainedCount);
     }
 
     [Fact]
@@ -109,6 +109,31 @@ public sealed class DesktopOrganizationPreviewTests
         summary = DesktopOrganizationPreviewSummary.Calculate(plan, selections, new HashSet<string>());
         Assert.Equal(1, summary.SelectedCount);
         Assert.Equal(1, summary.RetainedCount);
+    }
+
+    [Fact]
+    public void HiddenNames_RespectHorizontalSpacingWithoutForgettingLabelWidth()
+    {
+        var settings = new AppSettings
+        {
+            FileNameLineCount = SettingsService.HiddenFileNameLineCount,
+            HorizontalSpacingScale = SettingsService.MinSpacingScale,
+            FileNameWidthScale = SettingsService.MaxSpacingScale,
+            TextSize = 15
+        };
+        var hidden = FileWidgetIconLayout.Calculate(settings, 32);
+        settings.FileNameWidthScale = SettingsService.MinSpacingScale;
+        Assert.Equal(hidden.CellWidth, FileWidgetIconLayout.Calculate(settings, 32).CellWidth);
+        settings.FileNameWidthScale = SettingsService.MaxSpacingScale;
+        settings.HorizontalSpacingScale = SettingsService.MaxSpacingScale;
+        var spaced = FileWidgetIconLayout.Calculate(settings, 32);
+        Assert.True(spaced.CellWidth > hidden.CellWidth);
+        Assert.Equal(hidden.CellHeight, spaced.CellHeight);
+        settings.FileNameLineCount = 2;
+        var visible = FileWidgetIconLayout.Calculate(settings, 32);
+        Assert.Equal(hidden.LabelMaxWidth, visible.LabelMaxWidth);
+        Assert.True(visible.CellWidth > spaced.CellWidth);
+        Assert.Equal(visible.DecodePixelWidth, hidden.DecodePixelWidth);
     }
 
     [Fact]

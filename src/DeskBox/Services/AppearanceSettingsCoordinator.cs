@@ -372,7 +372,8 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
             shell.WidgetBackgroundUnifiedImage,
             shell.WidgetBackgroundPanoramaImage,
             shell.WidgetBackgroundDim ?? WidgetBackgroundCustomization.DefaultDimPercent,
-            WidgetBackgroundCustomization.NormalizeFit(shell.WidgetBackgroundUnifiedFit));
+            WidgetBackgroundCustomization.NormalizeFit(shell.WidgetBackgroundUnifiedFit),
+            shell.WidgetBackgroundImageTransparency);
     }
 
     public void SetWidgetBackgroundMode(string? mode)
@@ -428,6 +429,17 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
         string? stored = normalized == WidgetBackgroundCustomization.FitFill ? null : normalized;
         if (shell.WidgetBackgroundUnifiedFit == stored) return;
         shell.WidgetBackgroundUnifiedFit = stored;
+        _settings.RequestAppearancePreview();
+        _settings.SaveDebounced();
+    }
+
+    public void SetWidgetBackgroundImageTransparency(double percent)
+    {
+        ThrowIfStopped();
+        WidgetShellSettingsSlice shell = _settings.Settings.WidgetShell;
+        double previous = shell.WidgetBackgroundImageTransparency;
+        shell.WidgetBackgroundImageTransparency = percent;
+        if (previous == shell.WidgetBackgroundImageTransparency) return;
         _settings.RequestAppearancePreview();
         _settings.SaveDebounced();
     }

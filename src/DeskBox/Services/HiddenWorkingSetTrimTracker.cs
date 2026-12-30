@@ -10,14 +10,13 @@ internal sealed class HiddenWorkingSetTrimTracker
     private bool _requestPending;
     private long _generation;
 
-    internal bool TrimmedCurrentHiddenSession { get; private set; }
+    internal bool IsWaitingForTray => _requestPending;
 
     internal long? Observe(WidgetMemoryVisibilitySnapshot visibility, bool enabled)
     {
         if (visibility.HasNativeVisibleWidgets || visibility.LogicalVisibleCount > 0)
         {
             _observedVisibleWidgets = true;
-            TrimmedCurrentHiddenSession = false;
             CancelPending();
             return null;
         }
@@ -50,14 +49,6 @@ internal sealed class HiddenWorkingSetTrimTracker
 
         _requestPending = false;
         return true;
-    }
-
-    internal void Complete(long generation, bool trimmed)
-    {
-        if (generation == _generation && trimmed)
-        {
-            TrimmedCurrentHiddenSession = true;
-        }
     }
 
     internal void CancelPending()

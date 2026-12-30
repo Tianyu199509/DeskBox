@@ -2306,6 +2306,7 @@
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch"
             Background="Transparent"
+            RightTapped="LyricsPanel_RightTapped"
             Tapped="LyricsOverlayPanel_Tapped">
             <Grid
                 x:Name="LyricsOverlayClipHost">
@@ -2404,6 +2405,14 @@
                     TextAlignment="Center"
                     TextWrapping="Wrap"
                     Visibility="{x:Bind ViewModel.LyricsPlaceholderVisibility, Mode=OneWay}" />
+                <Button x:Name="LyricsMore" HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="4" MinWidth="28" MinHeight="28" Padding="5"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    Click="LyricsMore_Click">
+                    <FontIcon Glyph="&#xE712;" FontSize="14" />
+                </Button>
+                <Button x:Name="LyricsAction" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                    Margin="6" Padding="10,4" Visibility="Collapsed" Click="LyricsAction_Click" />
             </Grid>
         </Grid>
 
@@ -2424,6 +2433,7 @@
                 <Grid
                     ColumnSpacing="8"
                     MinHeight="32"
+                    x:Name="MusicVolumeRow" Background="Transparent"
                     Visibility="{x:Bind ViewModel.SessionVolumeRowVisibility, Mode=OneWay}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -2478,6 +2488,7 @@
                 </Grid>
 
                 <Grid
+                    x:Name="SystemVolumeRow" Background="Transparent"
                     ColumnSpacing="8"
                     MinHeight="32">
                     <Grid.ColumnDefinitions>

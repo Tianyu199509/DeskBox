@@ -40,7 +40,30 @@ public sealed partial class DesktopOrganizationTaskView
         int generation = _trayIconGeneration;
         AppSettings appSettings = App.Current.SettingsService.Settings;
 
-        if (movableItems.Count == 0)
+        var publicItems = movableItems.Where(item => item.SourceScope == DesktopOrganizationSourceScope.Public &&
+            item.ExclusionReason == DesktopOrganizationExclusionReason.SourceNotSelected).ToArray();
+        if (publicItems.Length > 0)
+        {
+            var includePublic = new Button
+            {
+                Content = Format("DesktopOrganization.Layout.IncludeAllCount", publicItems.Length),
+                Margin = new Thickness(8, 4, 8, 4),
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            includePublic.Click += (_, _) => ChangeSource(DesktopOrganizationSourceScope.Public, true);
+            TrayItemsPanel.Children.Add(new TextBlock
+            {
+                Text = T("DesktopOrganization.Public.SharedLabel"), Margin = new Thickness(8, 8, 8, 0),
+                Style = (Style)Resources["DesktopOrganizationSecondaryTextStyle"]
+            });
+            TrayItemsPanel.Children.Add(includePublic);
+            foreach (var item in publicItems)
+                TrayItemsPanel.Children.Add(CreateLaneRow(item, canInclude: true, generation, appSettings));
+            movableItems.RemoveAll(item => item.SourceScope == DesktopOrganizationSourceScope.Public &&
+                item.ExclusionReason == DesktopOrganizationExclusionReason.SourceNotSelected);
+        }
+
+        if (retained.Count == 0)
         {
             TrayItemsPanel.Children.Add(CreateLaneEmptyDropZone());
         }
@@ -182,7 +205,8 @@ public sealed partial class DesktopOrganizationTaskView
 
         var nameText = new TextBlock
         {
-            Text = displayName,
+            Text = item.SourceScope == DesktopOrganizationSourceScope.Public
+                ? T("DesktopOrganization.Public.Badge") + " · " + displayName : displayName,
             FontSize = 12,
             MaxLines = 1,
             VerticalAlignment = VerticalAlignment.Center,
@@ -547,7 +571,8 @@ public sealed partial class DesktopOrganizationTaskView
 
     private bool CanIncludeRetainedItem(DesktopOrganizationFileSnapshot item) =>
         !_hasCompletedExecution &&
-        (item.IsEligible || item.CanOptIn || item.ExclusionReason == DesktopOrganizationExclusionReason.UserChoice);
+        (item.IsEligible || item.CanOptIn || item.ExclusionReason is
+            DesktopOrganizationExclusionReason.UserChoice or DesktopOrganizationExclusionReason.SourceNotSelected);
 
     private DesktopOrganizationFileSnapshot FindPreviewSnapshot(string path, string name, DesktopOrganizationSourceScope scope) =>
         (_lastExecutionPlan ?? Session.BasePlan ?? Session.EffectivePlan)?.SourceItems.FirstOrDefault(item =>
@@ -564,7 +589,7 @@ public sealed partial class DesktopOrganizationTaskView
         }
 
         return sourcePlan.ExcludedItems
-            .Where(item => DesktopOrganizationPreviewSummary.IncludesSource(sourcePlan, item))
+            .Where(item => !string.Equals(item.Name, "desktop.ini", StringComparison.OrdinalIgnoreCase))
             .DistinctBy(item => item.SourcePath, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }

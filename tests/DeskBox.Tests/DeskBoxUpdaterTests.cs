@@ -340,31 +340,40 @@ public sealed class DeskBoxUpdaterTests
                     RootThumbprint: null,
                     FailureReason: "Unsigned");
 
+            var messages = new List<string>();
+            bool Verify(string path, string hash,
+                Func<string, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult>? verifier = null) =>
+                DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(path, hash, messages.Add, verifier);
+
             // Valid SHA-256 + trusted official signature passes:
-            Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedHex, TrustedStub));
-            Assert.True(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
+            Assert.True(Verify(installerPath, expectedHex, TrustedStub));
+            Assert.True(Verify(
                 installerPath,
                 $"sha256:{expectedHex.ToLowerInvariant()}",
                 TrustedStub));
 
             // Empty or whitespace SHA-256 bypass is strictly rejected:
-            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, string.Empty, TrustedStub));
-            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, "   ", TrustedStub));
+            Assert.False(Verify(installerPath, string.Empty, TrustedStub));
+            Assert.False(Verify(installerPath, "   ", TrustedStub));
 
             // Untrusted signature is rejected even when SHA-256 matches:
-            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedHex, UntrustedStub));
-            // Production overload invokes real WinVerifyTrust and rejects unsigned payload:
-            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedHex));
+            Assert.False(Verify(installerPath, expectedHex, UntrustedStub));
+            // With no stub the real WinVerifyTrust call rejects the unsigned payload.
+            Assert.False(Verify(installerPath, expectedHex));
 
             // Mismatched SHA-256 or missing file is rejected:
-            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
+            Assert.False(Verify(
                 installerPath,
                 new string('0', 64),
                 TrustedStub));
-            Assert.False(DeskBox.Updater.Program.VerifyInstallerIntegrityBeforeLaunch(
+            Assert.False(Verify(
                 Path.Combine(tempDir, "missing.exe"),
                 expectedHex,
                 TrustedStub));
+
+            Assert.Equal(6, messages.Count);
+            Assert.Contains(messages, m => m.Contains("missing.exe", StringComparison.Ordinal));
+            Assert.Contains(messages, m => m.Contains("SHA-256 mismatch", StringComparison.Ordinal));
 
             // VerifyAndLockInstallerBeforeLaunch keeps a FileShare.Read handle open to block TOCTOU writes
             // while still permitting concurrent read/execute opens by Windows CreateProcess/SetupLdr:
@@ -379,7 +388,8 @@ public sealed class DeskBoxUpdaterTests
                     return TrustedStub(path);
                 },
                 out _,
-                out FileStream? heldReadLock);
+                out FileStream? heldReadLock,
+                messages.Add);
             Assert.True(lockedOk);
             Assert.NotNull(heldReadLock);
             using (heldReadLock)

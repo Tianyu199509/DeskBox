@@ -34,7 +34,7 @@ public sealed partial class SettingsWindow
         }
         if (_currentSettingsSection == "QuickCaptureSettings")
         {
-            _ = ViewModel.RefreshQuickCaptureImageCacheInfoAsync();
+            RefreshNoteDataWhenExpanded();
         }
         if (_currentSettingsSection == "SearchSettings" &&
             _settingsSectionElements.TryGetValue("SearchSettings", out FrameworkElement? search) &&
@@ -409,13 +409,13 @@ public sealed partial class SettingsWindow
         return null;
     }
 
-    private void MusicLocalLyricsAutoDetectButton_Click(object sender, RoutedEventArgs e)
+    private async void MusicLocalLyricsAutoDetectButton_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             if (!_isClosed)
             {
-                _ = _musicSettingsViewModel.AutoDetectLocalLyricsFolders();
+                await _musicSettingsViewModel.RescanAsync(() => !_isClosed);
             }
         }
         catch (Exception ex)
@@ -431,10 +431,7 @@ public sealed partial class SettingsWindow
             string? folderPath = await FolderPickerService.PickFolderAsync(_hWnd);
             if (!_isClosed && !string.IsNullOrWhiteSpace(folderPath))
             {
-                _musicSettingsViewModel.LocalLyricsFolder =
-                    Services.Lyrics.LocalFileLyricsProvider.AppendConfiguredFolder(
-                        _musicSettingsViewModel.LocalLyricsFolder,
-                        folderPath);
+                _musicSettingsViewModel.AddManualFolder(folderPath);
             }
         }
         catch (Exception ex)
@@ -443,46 +440,8 @@ public sealed partial class SettingsWindow
         }
     }
 
-    private void MusicLocalLyricsOpenButton_Click(object sender, RoutedEventArgs e)
-    {
-        IReadOnlyList<string> folders = Services.Lyrics.LocalFileLyricsProvider.SplitConfiguredFolders(
-            _musicSettingsViewModel.LocalLyricsFolder);
-        if (folders.Count == 0)
-        {
-            return;
-        }
-
-        try
-        {
-            string? targetFolder = null;
-            for (int i = 0; i < folders.Count; i++)
-            {
-                if (Directory.Exists(folders[i]))
-                {
-                    targetFolder = folders[i];
-                    break;
-                }
-            }
-
-            if (targetFolder is null)
-            {
-                targetFolder = folders[0];
-                Directory.CreateDirectory(targetFolder);
-            }
-
-            Services.ShellLaunchService.FireAndForgetRevealInExplorer(targetFolder);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[MusicSettings] Failed to open local lyrics folder: {ex}");
-        }
-    }
-
-    private void MusicLocalLyricsClearButton_Click(object sender, RoutedEventArgs e)
-    {
-        _musicSettingsViewModel.LocalLyricsFolder = string.Empty;
-        _musicSettingsViewModel.ClearAutoDetectStatus();
-    }
+    private void MusicLocalLyricsClearButton_Click(object sender, RoutedEventArgs e) =>
+        _musicSettingsViewModel.ClearFolders();
 
     private void OnNavigateToAiSettingsRequested(object? sender, bool focusAgentHub)
     {

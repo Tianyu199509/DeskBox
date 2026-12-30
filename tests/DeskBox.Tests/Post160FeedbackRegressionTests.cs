@@ -175,7 +175,7 @@ public sealed class Post160FeedbackRegressionTests
         int restoreStart = collapse.IndexOf("private void RestoreLayerAfterExpandedState()", StringComparison.Ordinal);
         int restoreEnd = collapse.IndexOf("private void ScheduleSmartCollapse", restoreStart, StringComparison.Ordinal);
         string restoreBody = collapse[restoreStart..restoreEnd];
-        Assert.Contains("WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow: false);", restoreBody, StringComparison.Ordinal);
+        Assert.Contains("RestoreWindowToDesktop(showWindow: false,", restoreBody, StringComparison.Ordinal);
 
         int clearStart = layerService.IndexOf("public static void ClearTopMost(IntPtr windowHandle)", StringComparison.Ordinal);
         int clearEnd = layerService.IndexOf("public static void HoldTemporaryTopMost(", clearStart, StringComparison.Ordinal);

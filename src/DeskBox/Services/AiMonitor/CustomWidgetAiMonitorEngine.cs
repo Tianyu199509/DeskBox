@@ -24,6 +24,7 @@ public static partial class CustomWidgetAiMonitorEngine
 
     public const string KeySelectedProvider = "selectedProvider";
     public const string KeyTrendMetric = "trendMetric";
+    internal const int TrendDays = 14;
     public const string KeyWalletTargetBalance = "walletTargetBalance";
     public const string KeyWalletCurrency = "walletCurrency";
     public const double DefaultWalletTargetBalance = 100.0;
@@ -477,11 +478,11 @@ public static partial class CustomWidgetAiMonitorEngine
     {
         if (tokens >= 1_000_000_000)
         {
-            return FormattableString.Invariant($"{(tokens / 1_000_000_000.0):0.1}B");
+            return FormattableString.Invariant($"{(tokens / 1_000_000_000.0):0.0}B");
         }
         if (tokens >= 1_000_000)
         {
-            return FormattableString.Invariant($"{(tokens / 1_000_000.0):0.1}M");
+            return FormattableString.Invariant($"{(tokens / 1_000_000.0):0.0}M");
         }
         if (tokens >= 1_000)
         {
@@ -1151,6 +1152,9 @@ public static partial class CustomWidgetAiMonitorEngine
             "todayCost" or "cost" => FormattableString.Invariant($"${snapshot.LocalSummary.TodayCostUsd:0.00}"),
             "monthTokens" => FormatCompactTokens(snapshot.LocalSummary.Last30DaysTokens),
             "monthCost" => FormattableString.Invariant($"${snapshot.LocalSummary.Last30DaysCostUsd:0.00}"),
+            "trendTokens" => FormatCompactTokens(snapshot.LocalSummary.EffectiveLast28Days
+                .TakeLast(TrendDays).Sum(static day => day.TotalTokens)),
+            "trendCost" => FormattableString.Invariant($"${snapshot.LocalSummary.EffectiveLast28Days.TakeLast(TrendDays).Sum(static day => day.CostUsd):0.00}"),
             "cacheHitPercent" => FormattableString.Invariant($"{snapshot.LocalSummary.CacheHitPercent:0}%"),
             "focus.id" => focus?.Id ?? string.Empty,
             "focus.name" => focus?.Name ?? string.Empty,

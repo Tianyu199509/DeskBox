@@ -170,48 +170,56 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
         bool ctrl = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Control);
         bool shift = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Shift);
         bool alt = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
-        if (alt || (ctrl && shift))
-        {
-            return FileDropIntent.Shortcut;
-        }
-
-        if (ctrl && !shift)
-        {
-            return FileDropIntent.Copy;
-        }
-
-        if (shift && !ctrl)
-        {
-            return FileDropIntent.Move;
-        }
-
-        return null;
+        return LegacyIntent(ctrl, shift, alt);
     }
+
+    // WM_DROPFILES supplies paths but no negotiated source grant. Only
+    // nondestructive actions may be inferred from this compatibility channel.
+    internal static FileDropIntent LegacyIntent(bool ctrl, bool shift, bool alt) =>
+        alt || (ctrl && shift) ? FileDropIntent.Shortcut :
+        shift ? FileDropIntent.None : FileDropIntent.Copy;
+
+    internal static uint LegacyEffects(bool temporary) =>
+        temporary ? NativeDropEffectPolicy.Copy : NativeDropEffectPolicy.Copy | NativeDropEffectPolicy.Link;
 
     internal static bool IsDuplicateOfRecentNativeDrop(
         IReadOnlyList<string> legacyPaths,
-        string? lastNativeDropFirstPath,
+        IReadOnlyList<string>? previousPaths,
         long lastNativeDropTick64,
         long nowTick64,
         long windowMs = 250)
     {
-        if (legacyPaths.Count == 0 ||
-            string.IsNullOrWhiteSpace(lastNativeDropFirstPath) ||
-            nowTick64 - lastNativeDropTick64 >= windowMs)
+        long elapsed = nowTick64 - lastNativeDropTick64;
+        if (legacyPaths.Count == 0 || previousPaths?.Count != legacyPaths.Count ||
+            elapsed < 0 || elapsed >= windowMs) return false;
+
+        // Explorer can reorder entries between OLE and WM_DROPFILES. Match
+        // the whole multiset. Only a staged item can match by its file name.
+        if (legacyPaths.SequenceEqual(previousPaths, StringComparer.OrdinalIgnoreCase)) return true;
+        var paths = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var staged = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (string previous in previousPaths)
         {
-            return false;
+            if (string.IsNullOrWhiteSpace(previous)) return false;
+            bool isStaged = DropStagingFileOps.IsAnyDeskBoxStagingPath(previous);
+            var counts = isStaged ? staged : paths;
+            string key = isStaged ? Path.GetFileName(previous) : previous;
+            counts[key] = counts.GetValueOrDefault(key) + 1;
         }
 
-        if (string.Equals(legacyPaths[0], lastNativeDropFirstPath, StringComparison.OrdinalIgnoreCase))
+        foreach (string path in legacyPaths)
         {
-            return true;
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            if (paths.TryGetValue(path, out int count) && count > 0)
+                paths[path] = count - 1;
+            else
+            {
+                string name = Path.GetFileName(path);
+                if (!staged.TryGetValue(name, out count) || count == 0) return false;
+                staged[name] = count - 1;
+            }
         }
-
-        return DropStagingFileOps.IsAnyDeskBoxStagingPath(lastNativeDropFirstPath) &&
-            string.Equals(
-                Path.GetFileName(legacyPaths[0]),
-                Path.GetFileName(lastNativeDropFirstPath),
-                StringComparison.OrdinalIgnoreCase);
+        return true;
     }
 
     internal static bool ShouldSkipOleDropTargetForUipiFallback() =>
@@ -411,7 +419,8 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
                         out IReadOnlyList<DroppedItemOriginKind> itemOrigins,
                         out bool stagedAny,
                         out int skippedCount);
-                FileDropIntent? forcedIntent = stagedAny ? FileDropIntent.Copy : releaseIntent;
+                FileDropIntent? forcedIntent = stagedAny && releaseIntent != FileDropIntent.Copy
+                    ? FileDropIntent.None : releaseIntent;
                 var payload = new LegacyDropFilesPayload(
                     stagedPaths,
                     itemOrigins,

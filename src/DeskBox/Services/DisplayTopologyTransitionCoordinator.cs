@@ -28,6 +28,10 @@ internal sealed class DisplayTopologyTransitionCoordinator : IDisposable
     private bool _isDisposed;
     private string _lastBlockedReasons = string.Empty;
 
+    // A held topology gate (display off, fullscreen, locked session) can
+    // last for hours. Only the actual layout transaction is active UI work.
+    internal bool IsApplyingLayout => _isExecuting;
+
     /// <summary>
     /// Application gate (spec 5.6). While closed, restore requests are
     /// parked: the latest reasons are recorded, no observation runs, and no

@@ -24,12 +24,14 @@ public static partial class IconHelper
         string sourceAppUserModelId, bool fitSearchIcon = false) =>
         ReadPackagedAppLogoAsync(TryGetPackagedDisplayInfo(sourceAppUserModelId), fitSearchIcon);
 
-    private static async Task<byte[]?> ReadPackagedAppLogoAsync(AppDisplayInfo? displayInfo, bool fitSearchIcon)
+    private static async Task<byte[]?> ReadPackagedAppLogoAsync(
+        AppDisplayInfo? displayInfo, bool fitSearchIcon, int size = 48)
     {
         if (displayInfo is null) return null;
         try
         {
-            RandomAccessStreamReference logoRef = displayInfo.GetLogo(new Windows.Foundation.Size(48, 48));
+            int width = Math.Clamp(size, 48, 256);
+            RandomAccessStreamReference logoRef = displayInfo.GetLogo(new Windows.Foundation.Size(width, width));
             using IRandomAccessStreamWithContentType stream = await logoRef.OpenReadAsync();
             if (stream.Size == 0 || stream.Size > 2 * 1024 * 1024)
             {

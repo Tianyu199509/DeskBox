@@ -93,11 +93,14 @@ public sealed class FileDropAndIconIdentityTests
     [InlineData("xaml", "Root_Drop(")]
     [InlineData("ItemVisuals", "ItemSurface_Drop(")]
     [InlineData("ItemVisuals", "StackSurface_Drop(")]
+    [InlineData("Navigation", "HandleFolderNavigationButtonDropAsync(")]
     public void RoutedDropCapturesInputBeforeAcquiringFiles(string part, string method)
     {
         string source = File.ReadAllText(TestPaths.FromRepository(
             $"src/DeskBox/Controls/WidgetContents/FileSurfaceContent.{part}.cs"));
-        int start = source.IndexOf("private async void " + method, StringComparison.Ordinal);
+        string signature = part == "Navigation" ? "private async Task " : "private async void ";
+        int start = source.IndexOf(signature + method, StringComparison.Ordinal);
+        Assert.True(start >= 0);
         int acquire = source.IndexOf("await GetSurfaceDropFilesAsync(", start, StringComparison.Ordinal);
         int snapshot = source.IndexOf("CaptureSurfaceDrop(e", start, StringComparison.Ordinal);
         Assert.InRange(snapshot, start, acquire - 1);
@@ -105,6 +108,12 @@ public sealed class FileDropAndIconIdentityTests
         int end = source.IndexOf(';', resolve);
         Assert.Contains("drop: drop", source[resolve..end]);
         Assert.DoesNotContain("IsAsyncKeyPressed", source[acquire..end]);
+        if (part == "Navigation")
+        {
+            foreach (string key in new[] { "Control", "Shift", "Alt" })
+                Assert.Contains($"drop.Keys.HasFlag(DragDropModifiers.{key})", source[acquire..resolve]);
+            Assert.Contains("drop.Allowed", source[resolve..end]);
+        }
     }
 
     [Fact]

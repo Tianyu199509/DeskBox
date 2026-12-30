@@ -214,6 +214,50 @@ public sealed class CustomWidgetMarketIntegrationTests
     }
 
     [Theory]
+    [InlineData("format", true)]
+    [InlineData("timestamp", true)]
+    [InlineData("customized", false)]
+    [InlineData("local", false)]
+    [InlineData("community", false)]
+    [InlineData("agent", false)]
+    [InlineData("invalid", false)]
+    public async Task ExternalEditorSaves_OnlyUnmodifiedOfficialContentUpgrades(string edit, bool upgrades)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new CustomWidgetDataStore("saved", dir.FullName);
+            var catalog = new CustomWidgetRemoteCatalogService(Path.Combine(dir.FullName, "cache"), null, (_, _, _, _) => true);
+            await catalog.ApplyCatalogJsonAsync(Catalog(NewManifest));
+            await store.WriteWorkspaceBundleAsync(Original);
+            var edited = JsonNode.Parse(Original)!.AsObject();
+            switch (edit)
+            {
+                case "format": break;
+                case "timestamp": edited["updatedAtUtc"] = "2026-11-30T09:00:00.0000000+00:00"; break;
+                case "customized": edited["isCustomized"] = true; break;
+                default: edited["origin"] = edit; break;
+            }
+
+            string saved = edit == "invalid" ? "{invalid" : edited.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            await File.WriteAllTextAsync(store.ManifestPath, saved);
+            var reopened = new CustomWidgetDataStore("saved", dir.FullName);
+            string result = await reopened.ReadOrCreateManifestJsonAsync(catalogOverride: catalog);
+            if (upgrades)
+            {
+                Assert.Equal("2.0.0", JsonNode.Parse(result)!["version"]!.GetValue<string>());
+                Assert.Equal("after", JsonNode.Parse(result)!["elements"]!["line"]!["text"]!.GetValue<string>());
+            }
+            else
+            {
+                Assert.Equal(saved, result);
+            }
+            Assert.Equal(result, await File.ReadAllTextAsync(store.ManifestPath));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Theory]
     [InlineData("manifest")]
     [InlineData("logic")]
     [InlineData("locales")]

@@ -21,6 +21,10 @@ namespace DeskBox.Features.Music;
     nameof(ShowLyrics),
     nameof(SpectrumLiveAudioCapture),
     nameof(SpectrumStyle),
+    nameof(IntensityOptions),
+    nameof(SpectrumIntensity),
+    nameof(SourceOptions),
+    nameof(SourceMode),
     nameof(UseArtworkBackdrop)
 ], [])]
 public sealed partial class MusicSettingsViewModel
