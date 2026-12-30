@@ -56,6 +56,37 @@ public sealed class SearchSessionMemoryTests : IDisposable
         Assert.Equal(SearchInlineScope.None, memory.Category);
     }
 
+    [Fact]
+    public void PendingClearExpiresOnlyEarlierStateEvenWhenClockHasNotAdvanced()
+    {
+        var memory = new SearchSessionMemory(new Clock());
+        memory.RememberDraft(WidgetKind.QuickCapture, "earlier", 2);
+        memory.AcceptCalculation("7+8", 15);
+        memory.RememberCategory(SearchInlineScope.Documents);
+        memory.MarkDropped(["earlier", "both"]);
+        long first = memory.BeginClear();
+        memory.RememberDraft(WidgetKind.Todo, "later", 3);
+        memory.RememberPosition(Position("later query"));
+        memory.MarkDropped(["both", "later"]);
+        long second = memory.BeginClear();
+        memory.RememberCategory(SearchInlineScope.Images);
+
+        memory.ClearThrough(first);
+        Assert.Equal("later", memory.Draft!.Body);
+        Assert.Equal(Position("later query"), memory.Position);
+        Assert.Null(memory.Answer);
+        Assert.Equal(SearchInlineScope.Images, memory.Category);
+        Assert.False(memory.WasUsed("earlier"));
+        Assert.True(memory.WasUsed("both"));
+        Assert.True(memory.WasUsed("later"));
+
+        memory.ClearThrough(second);
+        Assert.Null(memory.Draft);
+        Assert.Null(memory.Position);
+        Assert.False(memory.WasUsed("later"));
+        Assert.Equal(SearchInlineScope.Images, memory.Category);
+    }
+
     [Theory]
     [InlineData("clip: hello")]
     [InlineData("剪贴板：hello")]
@@ -346,6 +377,53 @@ public sealed class SearchSessionMemoryTests : IDisposable
     }
 
     [Fact]
+    public void ScopeRoundTripKeepsTheExactEditorTextIncludingBoundarySpaces()
+    {
+        const string text = "  Cloud  ";
+        foreach (var scope in Enum.GetValues<SearchInlineScope>())
+        {
+            var query = SearchPopupSurfacePolicy.ComposeQuery(scope, text);
+            Assert.Equal((scope, text), SearchPopupSurfacePolicy.RestoreInput(query));
+        }
+
+        foreach (var query in new[] { "app:", "app:   ", "应用：云", "apps: Cloud", "\"app:Cloud\"", @"C:\Cloud" })
+        {
+            var restored = SearchPopupSurfacePolicy.RestoreInput(query);
+            Assert.Equal(query, SearchPopupSurfacePolicy.ComposeQuery(restored.Scope, restored.Text));
+        }
+    }
+
+    [Theory]
+    [InlineData("app:bash ")]
+    [InlineData("app:  bash")]
+    [InlineData("app:  bash  ")]
+    public async Task ResumingScopedSearchLeavesTheRestoredRowActionable(string query)
+    {
+        var history = new SearchHistoryService(Store);
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        Launcher("Git Bash Extra");
+        using var engine = Engine(settings, history);
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        Assert.True(await vm.EnsureQueryResultsAsync(query));
+        Assert.Equal(2, vm.CurrentResults.Count);
+        vm.SelectedItem = vm.CurrentResults[1];
+        vm.SelectedIndex = 1;
+        string? selectedPath = vm.SelectedItem.DetailPath;
+        vm.RememberOnHide(query, query[4..], 0, 0, true, false);
+        vm.OnPopupHidden();
+
+        var position = Assert.IsType<SearchPosition>(history.Session.Position);
+        var input = SearchPopupSurfacePolicy.RestoreInput(position.Query);
+        vm.ReadCommandInput = () => SearchPopupSurfacePolicy.ComposeQuery(input.Scope, input.Text);
+        await vm.ResumeSearchAsync(position);
+        Assert.Equal(query, vm.ReadCommandInput());
+        Assert.Equal(selectedPath, vm.SelectedItem!.DetailPath);
+        Assert.Equal(1, vm.SelectedIndex);
+        Assert.True(vm.CanUseItem(vm.SelectedItem));
+    }
+
+    [Fact]
     public async Task RestoringScopedQueryDoesNotReapplyAnIncompatibleSavedTab()
     {
         var history = new SearchHistoryService(Store);
@@ -357,6 +435,227 @@ public sealed class SearchSessionMemoryTests : IDisposable
         await vm.ResumeSearchAsync(history.Session.Position!);
         Assert.Equal(SearchSettingsSlice.CategoryAll, vm.SelectedTab!.Id);
         Assert.Equal("Git Bash.lnk", Assert.Single(vm.CurrentResults).Title);
+    }
+
+    [Fact]
+    public async Task ClearingHistoryDuringBatchStopsLaterItemsFromRestoringIt() =>
+        await CheckBatchHistoryAsync("alphazzz", autoHide: true, remember: false, clearAfterFirst: true);
+
+    [Theory]
+    [InlineData("alphazzz", true, true)]
+    [InlineData("alphazzz", false, true)]
+    [InlineData("456712", true, false)]
+    [InlineData("password", true, false)]
+    [InlineData("protected draft", true, false)]
+    [InlineData("protected draft", false, false)]
+    public async Task BatchPrivacySurvivesTheFirstItemHidingThePopup(string query, bool autoHide, bool remember) =>
+        await CheckBatchHistoryAsync(query, autoHide, remember, clearAfterFirst: false);
+
+    private async Task CheckBatchHistoryAsync(string query, bool autoHide, bool remember, bool clearAfterFirst)
+    {
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        settings.Settings.QuickCaptureEnabled = true;
+        settings.Settings.Search.SearchSaveHistory = true;
+        settings.Settings.Search.SearchEverythingEnabled = false;
+        settings.Settings.Search.SearchIncludeDeskBoxContent = true;
+        settings.Settings.Search.SearchIncludeWebFallback = false;
+        settings.Settings.Search.SearchPopupAutoHide = autoHide;
+        var history = new SearchHistoryService(Store);
+        var notes = new QuickCaptureService(new QuickCaptureStore(Path.Combine(_root.FullName, "notes")));
+        foreach (var suffix in new[] { "one", "two", "three" }) await notes.AddItemAsync($"{query} {suffix}");
+        if (query == "protected draft") history.Session.RememberDraft(WidgetKind.QuickCapture, query, 2);
+        using var engine = new SearchEngineService(settings, new LocalizationService(settings),
+            new EverythingSearchService(settings), notes)
+        {
+            ApplicationCatalog = new SearchApplicationCatalog([], [], () => []), History = history
+        };
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        int opened = 0;
+        vm.ContentRequested += (_, _) =>
+        {
+            if (++opened != 1) return;
+            if (autoHide) vm.OnPopupHidden();
+            if (clearAfterFirst) history.ClearAllHistory();
+        };
+        await vm.EnsureQueryResultsAsync(query);
+        var items = vm.CurrentResults.Where(item => item.Kind == SearchResultKind.QuickCapture).ToArray();
+        Assert.Equal(3, items.Length);
+        vm.ExecuteBatch(items);
+        Assert.Equal(3, opened);
+        var cold = new SearchHistoryService(Store);
+        Assert.Equal(remember ? 3 : 0, cold.RecentResults.Count);
+        if (remember) Assert.Equal(query, Assert.Single(cold.RecentQueries));
+        else Assert.Empty(cold.RecentQueries);
+    }
+
+    [Fact]
+    public async Task DisplayedCommandsRequireThePublishedQueryDuringDebounceAndProviderWait()
+    {
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        settings.Settings.QuickCaptureEnabled = true;
+        settings.Settings.Search.SearchEverythingEnabled = false;
+        settings.Settings.Search.SearchIncludeClipboard = true;
+        settings.Settings.Search.SearchIncludeDeskBoxContent = true;
+        var history = new SearchHistoryService(Store);
+        var notes = new QuickCaptureService(new QuickCaptureStore(Path.Combine(_root.FullName, "notes")));
+        await notes.AddItemAsync("Alphazzz first");
+        await notes.AddItemAsync("Betazzz second");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool block = false;
+        using var engine = new SearchEngineService(settings, new LocalizationService(settings),
+            new EverythingSearchService(settings), notes, clipboardItemsProvider: async cancellation =>
+            {
+                if (block)
+                {
+                    started.TrySetResult();
+                    await release.Task.WaitAsync(cancellation);
+                }
+                return [];
+            }) { ApplicationCatalog = new SearchApplicationCatalog([], [], () => []) };
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        string? input = "Alphazzz";
+        vm.ReadCommandInput = () => input;
+        Assert.True(await vm.EnsureQueryResultsAsync(input));
+        var first = Assert.Single(vm.CurrentResults, i => i.Kind == SearchResultKind.QuickCapture);
+        vm.SelectedItem = first;
+        Assert.True(vm.CanUseResult(first));
+        var opened = new List<SearchResultItem>();
+        vm.ContentRequested += (_, item) => opened.Add(item);
+
+        // IME composition and the gap before the TextBox updates Query.
+        input = null;
+        Assert.False(vm.ExecuteSelectedItem());
+        input = "Betazzz";
+        Assert.False(vm.CanUseResults);
+        Assert.False(vm.ExecuteSelectedItem());
+        Assert.False(vm.ExecuteItem(first));
+        vm.ExecuteBatch([first]);
+
+        block = true;
+        var waiting = vm.EnsureQueryResultsAsync(input);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(vm.IsSearching);
+            Assert.Contains(first, vm.CurrentResults);
+            Assert.False(vm.ExecuteSelectedItem());
+            Assert.False(vm.ExecuteItem(first));
+            vm.ExecuteBatch([first]);
+            vm.HasMoreResults = true; // Old page advertised more rows while changing query.
+            await vm.LoadMoreResultsAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(vm.IsLoadingMore);
+            Assert.Empty(opened);
+            Assert.Empty(history.RecentQueries);
+            Assert.Empty(history.RecentResults);
+        }
+        finally { release.TrySetResult(); }
+
+        Assert.True(await waiting);
+        var second = Assert.Single(vm.CurrentResults, i => i.Kind == SearchResultKind.QuickCapture);
+        Assert.NotSame(first, second);
+        Assert.False(vm.ExecuteItem(first));
+        vm.ExecuteBatch([second, first]);
+        Assert.Empty(opened);
+        vm.SelectedItem = second;
+        Assert.True(vm.ExecuteSelectedItem());
+        Assert.Same(second, Assert.Single(opened));
+        Assert.Equal("Betazzz", Assert.Single(history.RecentQueries));
+        Assert.Equal(second.Title, Assert.Single(history.RecentResults).Title);
+    }
+
+    private sealed class PausedEnter : SynchronizationContext
+    {
+        internal TaskCompletionSource<Action> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Post(SendOrPostCallback d, object? state) => Ready.TrySetResult(() => d(state));
+    }
+
+    [Theory]
+    [InlineData("refresh", "provider")]
+    [InlineData("refresh", "file-before")]
+    [InlineData("refresh", "file-after")]
+    [InlineData("retype", "provider")]
+    [InlineData("reopen", "provider")]
+    [InlineData("retype", "file-before")]
+    [InlineData("reopen", "file-after")]
+    public async Task EnterBelongsToTheInputRequestRatherThanTheProviderPage(string mode, string refresh)
+    {
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        var history = new SearchHistoryService(Store);
+        using var gate = new ManualResetEventSlim();
+        using var engine = Engine(settings, history, gate);
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        const string query = "app:bash";
+        vm.Query = query;
+        Assert.True(vm.IsSearching);
+        var refreshed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int completed = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.IsSearching) && !vm.IsSearching &&
+                Interlocked.Increment(ref completed) == 2) refreshed.TrySetResult();
+        };
+        Task reload = Task.CompletedTask;
+        if (refresh == "provider") vm.RefreshActiveSearchAndTabs(rerunSearch: true);
+        if (refresh == "file-before") reload = vm.RefreshSearchAsync();
+        var paused = new PausedEnter();
+        var prior = SynchronizationContext.Current;
+        Task<bool> enter;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(paused);
+            enter = vm.EnsureQueryResultsAsync(query);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prior);
+            if (refresh == "file-after") reload = vm.RefreshSearchAsync();
+            gate.Set();
+        }
+
+        // Delay the Enter continuation until the settings or file-operation
+        // refresh has run. Both pages must finish without cancelling Enter.
+        var resume = await paused.Ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(refreshed.Task, reload).WaitAsync(TimeSpan.FromSeconds(5));
+        if (mode != "refresh")
+        {
+            if (mode == "reopen") vm.OnPopupHidden();
+            else vm.Query = "git";
+            Assert.True(await vm.EnsureQueryResultsAsync(query));
+        }
+        Assert.True(vm.CanUseResults);
+        Assert.Equal("Git Bash.lnk", vm.SelectedItem!.Title);
+        resume();
+        Assert.Equal(mode == "refresh", await enter);
+    }
+
+    [Fact]
+    public async Task InFlightInputBlocksFileCommandsAndLeavingQuickCreateRestoresTheGate()
+    {
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        var history = new SearchHistoryService(Store);
+        using var engine = Engine(settings, history);
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        Assert.True(await vm.EnsureQueryResultsAsync("git"));
+        var file = Assert.IsType<SearchResultItem>(vm.SelectedItem);
+        Assert.True(vm.CanChangePin(file));
+        vm.ReadCommandInput = () => "file:other";
+        Assert.False(vm.CanChangePin(file));
+        Assert.False(vm.CanUseResult(file));
+        Assert.False(vm.OpenSelectedLocation());
+        Assert.True(vm.TryBeginQuickCreate(";draft", out var body));
+        Assert.Equal("draft", body);
+        Assert.False(vm.ExecuteItem(file));
+        Assert.Empty(history.RecentQueries);
+        Assert.Empty(history.RecentResults);
+        vm.EndQuickCreate();
+        vm.ReadCommandInput = () => "git";
+        Assert.True(await vm.EnsureQueryResultsAsync("git"));
+        Assert.True(vm.CanUseResult(vm.SelectedItem!));
     }
 
     [Fact]

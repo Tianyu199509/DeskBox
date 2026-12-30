@@ -133,6 +133,20 @@ public sealed partial class SettingsService
         return true;
     }
 
+    // The main window and settings host both edit the search surface. Capture
+    // the mutation and its local version under the lock used by Publish so
+    // neither a snapshot swap nor a second click can hide an intervening edit.
+    internal T EditSearchSettings<T>(Func<SearchSettingsSlice, T> edit)
+    {
+        lock (_lock)
+        {
+            if (_persistenceSink is RemoteSettingsPersistenceSink) _preferences.InitializeMirror(_settings);
+            var value = edit(_settings.Search);
+            _preferences.ObserveLocal(_settings);
+            return value;
+        }
+    }
+
     private StoragePathSlotSnapshot CurrentStorageSlots()
     {
         var data = DataDirectoryPath;
@@ -175,9 +189,13 @@ public sealed partial class SettingsService
         bool preservePresentation)
     {
         private HostPreferenceStatus _staged;
+        private (bool Mask, bool Details, bool Header) _requestedSearch;
         internal AppSettings Proposal => proposal;
         internal AppSettings Before { get; private set; } = null!;
         internal bool AnimationOnly { get; private set; }
+
+        private static (bool, bool, bool) SearchChoices(SearchSettingsSlice search) =>
+            (search.SearchDesktopPrivacyMask, search.SearchShowDetailsPane, search.SearchShowSortHeader);
 
         internal async Task<bool> PrepareAsync(SettingsService owner)
         {
@@ -192,7 +210,9 @@ public sealed partial class SettingsService
                 Before = owner._prePreviewSettings ?? owner._settings;
                 _staged = new(owner._preferences.Versions, SettingsHostPreferences.Read(owner._settings));
                 if (edits?.Matches(_staged.Choices) == false) return false;
-                PreserveMainOwnedState(owner._settings, proposal, edits, preservePresentation: preservePresentation);
+                _requestedSearch = SearchChoices(proposal.Search);
+                PreserveMainOwnedState(owner._settings, proposal, edits, current: _staged.Versions,
+                    preservePresentation: preservePresentation);
                 if (!ReferenceEquals(Before, owner._settings))
                     PreserveMainOwnedState(owner._settings, Before);
                 AnimationOnly = IsUnchangedOutsideWidgetAnimation(Before, proposal);
@@ -200,7 +220,7 @@ public sealed partial class SettingsService
             }
         }
 
-        internal void Publish(SettingsService owner)
+        internal bool Publish(SettingsService owner)
         {
             lock (owner._lock)
             {
@@ -211,6 +231,7 @@ public sealed partial class SettingsService
                 owner._settings = proposal;
                 if (edits is not null) owner._preferences.Advance(transaction, proposal);
                 owner._prePreviewSettings = null;
+                return _requestedSearch != SearchChoices(proposal.Search);
             }
         }
     }

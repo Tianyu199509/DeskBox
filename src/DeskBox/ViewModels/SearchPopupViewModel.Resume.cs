@@ -11,11 +11,11 @@ public sealed partial class SearchPopupViewModel
 
     internal SearchSessionMemory Session => _historyService.Session;
     internal bool HasApplicationChoices => _historyService.HasApplicationChoices;
-    internal void ClearApplicationChoices() => _historyService.ClearApplicationChoices();
+    internal async Task<bool> ClearApplicationChoicesAsync() =>
+        await _historyService.ClearApplicationChoicesAsync() == SearchHistoryService.RecentChange.Saved;
     internal SearchResultPins ResultPins => _historyService.ResultPins;
     internal bool CanChangePin(SearchResultItem item) =>
-        !_isDisposed && IsQueryActive && _appliedQuery == Query && !QuickCreateKind.HasValue &&
-        CurrentResults.Contains(item) && SearchResultPins.CanPin(item);
+        CanUseResult(item) && SearchResultPins.CanPin(item);
 
     private void OnResultPinsChanged() => DispatchHistoryChange(() =>
     {

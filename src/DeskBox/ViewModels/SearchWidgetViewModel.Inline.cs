@@ -208,9 +208,9 @@ public sealed partial class SearchWidgetViewModel
             bool remember = _settings.Settings.Search.SearchSaveHistory &&
                 item.Kind != SearchResultKind.Clipboard && !RequiresSelection(item) &&
                 SearchSessionMemory.CanRememberQuery(query) && _historyService?.Session.MatchesDraft(query) == false;
-            var generations = remember ? _historyService?.CaptureGenerations() : null;
+            var generation = remember ? _historyService?.ResultGeneration : null;
             var choice = remember && _openResult is not null
-                ? _historyService?.PrepareResultChoice(query, item) : null;
+                ? _historyService?.PrepareResultChoice(query, item, generation) : null;
             if (_openResult is not null)
             {
                 if (!await _openResult(item)) return;
@@ -219,11 +219,11 @@ public sealed partial class SearchWidgetViewModel
                 await _executeSearchAction(id);
             else return;
 
-            if (generations is { } pending && !_disposed && _settings.Settings.Search.SearchSaveHistory)
+            if (generation is not null && !_disposed && _settings.Settings.Search.SearchSaveHistory)
             {
                 if (choice is { } confirmed) _historyService?.ConfirmApplicationChoice(confirmed);
-                _historyService?.RecordQuery(query, pending.Query);
-                _historyService?.RecordResult(item, pending.Result);
+                _historyService?.RecordQuery(query, generation);
+                _historyService?.RecordResult(item, generation);
             }
         }
         catch (Exception ex)

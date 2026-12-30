@@ -28,8 +28,6 @@ public sealed partial class SearchHistoryService
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private long _saveVersion;
     private long _flushedVersion;
-    private long _queryGeneration;
-    private long _resultGeneration;
     private PersistedData _data = new();
     private volatile Dictionary<string, FrecencyEntry> _frecencySnapshot = EmptyFrecencySnapshot;
 
@@ -135,14 +133,7 @@ public sealed partial class SearchHistoryService
     /// </summary>
     public void RecordQuery(string? query) => RecordQuery(query, null);
 
-    // An inline launch can outlive a clear in another search surface.
-    // Clearing one list must not suppress a valid entry in the other.
-    internal (long Query, long Result) CaptureGenerations()
-    {
-        lock (_gate) return (_queryGeneration, _resultGeneration);
-    }
-
-    internal void RecordQuery(string? query, long? generation)
+    internal void RecordQuery(string? query, HistoryWrite? generation)
     {
         if (string.IsNullOrWhiteSpace(query) || Session.MatchesDraft(query) || !SearchSessionMemory.CanRememberQuery(query))
         {
@@ -158,11 +149,16 @@ public sealed partial class SearchHistoryService
         bool changed;
         lock (_gate)
         {
-            if (generation.HasValue && generation.Value != _queryGeneration) return;
+            if (generation?.CancelledBy(d => d.Query(normalized)) == true) return;
+            long version = (generation ?? _historyWrite).Version;
+            if (_queryWrites.GetValueOrDefault(normalized) > version) return;
+            _queryWrites[normalized] = version;
             _data.Recent.RemoveAll(q => string.Equals(q, normalized, StringComparison.OrdinalIgnoreCase));
             _data.Recent.Insert(0, normalized);
             if (_data.Recent.Count > MaxHistoryEntries)
             {
+                for (int i = MaxHistoryEntries; i < _data.Recent.Count; i++)
+                    _queryWrites.Remove(_data.Recent[i]);
                 _data.Recent.RemoveRange(MaxHistoryEntries, _data.Recent.Count - MaxHistoryEntries);
             }
 
@@ -184,9 +180,7 @@ public sealed partial class SearchHistoryService
     /// </summary>
     public void RecordResult(SearchResultItem? item) => RecordResult(item, null);
 
-    internal long ResultGeneration { get { lock (_gate) return _resultGeneration; } }
-
-    internal void RecordResult(SearchResultItem? item, long? generation)
+    internal void RecordResult(SearchResultItem? item, HistoryWrite? generation)
     {
         if (item is null ||
             item.Kind is SearchResultKind.Action or
@@ -198,139 +192,35 @@ public sealed partial class SearchHistoryService
         }
 
         var stored = PersistedResult.From(item);
-        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        stored.LastUsedUtcTicks = DateTimeOffset.UtcNow.UtcTicks;
         lock (_gate)
         {
-            if (generation.HasValue && generation.Value != _resultGeneration) return;
-            int existingIndex = _data.RecentResults.FindIndex(existing =>
-                string.Equals(existing.Identity, stored.Identity, StringComparison.OrdinalIgnoreCase));
-            int nextUseCount = 1;
-            if (existingIndex >= 0)
-            {
-                nextUseCount = Math.Min(10_000, Math.Max(1, _data.RecentResults[existingIndex].UseCount) + 1);
-                _data.RecentResults.RemoveAt(existingIndex);
-            }
-
-            stored.UseCount = nextUseCount;
-            stored.LastUsedUtcTicks = nowTicks;
-            _data.RecentResults.Insert(0, stored);
-            if (_data.RecentResults.Count > MaxFrecencyPoolEntries)
-            {
-                _data.RecentResults.RemoveRange(
-                    MaxFrecencyPoolEntries,
-                    _data.RecentResults.Count - MaxFrecencyPoolEntries);
-            }
-
-            RebuildFrecencySnapshotUnderGate();
+            stored.Order = ++_confirmationOrder;
+            if (!ApplyConfirmation(generation ?? _historyWrite, d => d.Result(stored.Identity),
+                    () => AddResult(stored))) return;
         }
 
         Save();
         HistoryChanged?.Invoke();
     }
 
-    // A row represents one opening. If that file was reopened while a menu
-    // was up, a stale click must not delete its replacement (or a namesake).
-    internal enum RecentChange { Stale, Saved, WriteFailed }
-
-    internal Task<RecentChange> RemoveRecentResultAsync(SearchRecommendationItem? item) =>
-        item is null ? Task.FromResult(RecentChange.Stale) : ForgetResultsAsync(item);
-
-    internal Task<RecentChange> ClearRecentResultsAsync() => ForgetResultsAsync(null);
-
-    private async Task<RecentChange> ForgetResultsAsync(SearchRecommendationItem? selected)
+    private void AddResult(PersistedResult stored)
     {
-        HashSet<PersistedResult> rows = new(ReferenceEqualityComparer.Instance);
-        HashSet<ApplicationChoice> choices = new(ReferenceEqualityComparer.Instance);
-        lock (_gate)
+        var list = _data.RecentResults;
+        int index = list.FindIndex(existing =>
+            string.Equals(existing.Identity, stored.Identity, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0)
         {
-            if (selected is null)
-            {
-                rows.UnionWith(_data.RecentResults);
-                choices.UnionWith(_data.ApplicationChoices);
-            }
-            else
-            {
-                var match = _data.RecentResults.Find(r => ReferenceEquals(r.ToRecommendation(), selected));
-                if (match is null) return RecentChange.Stale;
-                rows.Add(match);
-                string id = match.Identity;
-                if (id.Length != 0)
-                {
-                    rows.UnionWith(_data.RecentResults.Where(r =>
-                        string.Equals(r.Identity, id, StringComparison.OrdinalIgnoreCase)));
-                    string fileChoice = FileChoiceIdentity(id);
-                    choices.UnionWith(_data.ApplicationChoices.Where(c => c.Identity == fileChoice ||
-                        string.Equals(c.Identity, id, StringComparison.OrdinalIgnoreCase)));
-                }
-            }
-
-            // An outstanding Shell launch must not reintroduce cleared history.
-            _choiceGeneration++;
-            _resultGeneration++;
+            stored.UseCount = Math.Clamp(list[index].UseCount, 1, 9_999) + 1;
+            list.RemoveAt(index);
         }
-
-        // Publish only after the write succeeds. Each new launch replaces its
-        // row, so removing the captured references keeps even a re-open of
-        // the very same file. Ordinary queued saves snapshot after this gate.
-        void RemoveCaptured(PersistedData data)
-        {
-            data.RecentResults.RemoveAll(rows.Contains);
-            data.ApplicationChoices.RemoveAll(choices.Contains);
-        }
-        await _writeGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            var snapshot = CaptureSnapshot();
-            RemoveCaptured(snapshot);
-            await Task.Run(() => PersistHistoryToDisk(snapshot)).ConfigureAwait(false);
-            lock (_gate)
-            {
-                RemoveCaptured(_data);
-                RebuildFrecencySnapshotUnderGate();
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[SearchHistory] Failed to clear recent items ({ex.GetType().Name}).");
-            return RecentChange.WriteFailed;
-        }
-        finally { _writeGate.Release(); }
-        RecentResultsForgotten?.Invoke();
-        HistoryChanged?.Invoke();
-        return RecentChange.Saved;
-    }
-
-    /// <summary>
-    /// Removes one query from recent history while preserving pinned favorites and
-    /// recently-opened result cards.
-    /// </summary>
-    public bool RemoveRecentQuery(string? query)
-    {
-        if (string.IsNullOrWhiteSpace(query))
-        {
-            return false;
-        }
-
-        bool changed = false;
-        lock (_gate)
-        {
-            _choiceGeneration++;
-            if ((KeywordFor(query) ?? KeywordFor(query, files: true)) is { } keyword)
-                changed = _data.ApplicationChoices.RemoveAll(c => c.Keyword == keyword) > 0;
-            changed |= _data.Recent.RemoveAll(
-                existing => string.Equals(existing, query.Trim(), StringComparison.OrdinalIgnoreCase)) > 0;
-            if (changed) _queryGeneration++;
-        }
-
-        if (!changed)
-        {
-            return false;
-        }
-
-        Save();
-        RecentQueriesChanged?.Invoke();
-        HistoryChanged?.Invoke();
-        return true;
+        // A confirmation replayed after disk I/O must not move an earlier
+        // open ahead of an unrelated file confirmed while the write ran.
+        int position = list.FindIndex(r => r.Order < stored.Order);
+        list.Insert(position < 0 ? list.Count : position, stored);
+        if (list.Count > MaxFrecencyPoolEntries)
+            list.RemoveRange(MaxFrecencyPoolEntries, list.Count - MaxFrecencyPoolEntries);
+        RebuildFrecencySnapshotUnderGate();
     }
 
     /// <summary>
@@ -352,11 +242,13 @@ public sealed partial class SearchHistoryService
             if (existing >= 0)
             {
                 _data.Favorites.RemoveAt(existing);
+                _favoriteWrites.Remove(normalized);
                 isFavorite = false;
             }
             else
             {
                 _data.Favorites.Insert(0, normalized);
+                _favoriteWrites[normalized] = _historyWrite.Version;
                 isFavorite = true;
             }
         }
@@ -379,46 +271,6 @@ public sealed partial class SearchHistoryService
             return _data.Favorites.Any(
                 q => string.Equals(q, normalized, StringComparison.OrdinalIgnoreCase));
         }
-    }
-
-    /// <summary>
-    /// Clears all recent search history (pinned favorites are preserved) and persists.
-    /// </summary>
-    public void ClearRecentHistory()
-    {
-        Session.Clear();
-        lock (_gate)
-        {
-            _choiceGeneration++;
-            _queryGeneration++;
-            _data.ApplicationChoices.Clear();
-            _data.Recent.Clear();
-        }
-
-        Save();
-        RecentQueriesChanged?.Invoke();
-        HistoryChanged?.Invoke();
-    }
-
-    public void ClearAllHistory()
-    {
-        Session.Clear();
-        lock (_gate)
-        {
-            _choiceGeneration++;
-            _queryGeneration++;
-            _resultGeneration++;
-            _data.ApplicationChoices.Clear();
-            _data.Recent.Clear();
-            _data.Favorites.Clear();
-            _data.RecentResults.Clear();
-            _frecencySnapshot = EmptyFrecencySnapshot;
-        }
-
-        Save();
-        RecentResultsForgotten?.Invoke();
-        RecentQueriesChanged?.Invoke();
-        HistoryChanged?.Invoke();
     }
 
     private void RebuildFrecencySnapshotUnderGate()
@@ -634,6 +486,7 @@ public sealed partial class SearchHistoryService
         public string? QuickCaptureItemId { get; set; }
         public string? CustomWidgetId { get; set; }
         public string? CustomWidgetItemId { get; set; }
+        internal long Order { get; set; }
         public int UseCount { get; set; } = 1;
         public long LastUsedUtcTicks { get; set; }
 

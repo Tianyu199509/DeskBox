@@ -30,7 +30,7 @@ public sealed class RemoteSettingsPersistenceSink : ISettingsPersistenceSink
     {
         // A timeout can follow a successful durable write. Query through
         // the same FIFO method as the write, so this read cannot overtake
-        // a still-running attempt. Ordinary snapshots keep the old wire form.
+        // a still-running attempt. Only legacy peers use the old wire form.
         if (owner.NeedsPreferenceConfirmation)
         {
             var status = await ReadPreferenceStatusAsync(commit.CommitId).ConfigureAwait(false);
@@ -77,6 +77,17 @@ public sealed class RemoteSettingsPersistenceSink : ISettingsPersistenceSink
 /// </summary>
 public static class SettingsIpcDispatch
 {
+    // Hosts predating preference receipts cannot validate a response
+    // revision, but do check the snapshot request result before boot. Fail
+    // the handshake there so the resident can open its own settings UI.
+    // Standalone readers with no host-boot lifecycle can still read a
+    // snapshot without negotiating write support.
+    internal static (bool Ok, string? Payload, string? Error) SettingsSnapshot(
+        SettingsService service, string? protocol, bool hostBoot) =>
+        protocol == HostPreferenceCommit.Protocol || (!hostBoot && protocol is null)
+            ? (true, service.SerializeCurrentSettings(), null)
+            : (false, null, "Mismatched settings host. Use the resident settings window.");
+
     /// <summary>
     /// Applies a settings-commit payload ("commitId\nsettingsJson") to the
     /// main settings service.

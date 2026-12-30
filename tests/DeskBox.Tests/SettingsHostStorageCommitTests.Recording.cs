@@ -124,7 +124,7 @@ public sealed partial class SettingsHostStorageCommitTests
         Assert.True((await OpenMainAsync()).Settings.ClipboardRecordingEnabled);
     }
 
-    private sealed class InterleavedRecordingSink : ISettingsPersistenceSink
+    private sealed class InterleavedHostSink : ISettingsPersistenceSink
     {
         internal Action? AfterStaging { get; set; }
 
@@ -138,7 +138,7 @@ public sealed partial class SettingsHostStorageCommitTests
     [Fact]
     public async Task AWidgetPauseDuringAnAlreadyStagedHostSaveSurvivesPublication()
     {
-        var sink = new InterleavedRecordingSink();
+        var sink = new InterleavedHostSink();
         var main = new SettingsService(Data, sink);
         await main.LoadAsync();
         ClipboardRecordingPolicy.SetRecordingByUser(main.Settings.Clipboard, false);

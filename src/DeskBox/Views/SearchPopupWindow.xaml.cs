@@ -144,6 +144,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         _hwnd = WindowNative.GetWindowHandle(this);
         _viewModel.OwnerWindowHandle = _hwnd;
+        _viewModel.ReadCommandInput = ReadCommandInput;
         var windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
 
@@ -378,6 +379,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         PopupScaleTransform.ScaleY = AreSystemAnimationsEnabled() ? 0.985 : 1;
         _appWindow?.Show();
         IsPopupVisible = true;
+        RefreshResultActions();
         _isPopupInputActive = true;
         UpdateHotkeyHint();
         PopupShown?.Invoke(this, EventArgs.Empty);
@@ -577,12 +579,10 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _restoredDetails = null;
         _restoredSortHeader = null;
         _resumeGeneration++;
-        _fileRequests.Invalidate();
+        InvalidateResultActions();
         App.Log("[Search] Popup hidden");
         CancelUnfocusedAutoHideTimer();
-        _resultClick = null;
         _lastActivationKey = null;
-        DisarmDragOutCandidate();
         StopExternalDragFadeTimer(restoreOpacity: false);
         StopHeightMorphTimer();
         CompleteDetailsPaneClose();
@@ -1994,7 +1994,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private bool TryMoveResultSelection(Windows.System.VirtualKey key)
     {
         if (key is not (Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Down) ||
-            !_viewModel.IsQueryActive ||
+            !_viewModel.CanUseResults ||
             !_viewModel.HasCurrentResults)
         {
             return false;
@@ -2776,7 +2776,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void SearchTextBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        _resultClick = null;
+        InvalidateResultActions();
         if (_suppressScopeLatchTextChange)
         {
             return;
@@ -3047,7 +3047,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private bool FocusSelectedResult()
     {
-        if (_viewModel.SelectedItem is not { } selected ||
+        if (_viewModel.SelectedItem is not { } selected || !CanActivateResult(selected) ||
             FindRowByDataContext(ResultsRepeater, selected) is not { } row)
         {
             return false;
@@ -3059,6 +3059,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void ResultsPanel_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key != Windows.System.VirtualKey.Escape && !_viewModel.CanUseResults) return;
+
         switch (e.Key)
         {
             case Windows.System.VirtualKey.Escape:
@@ -3282,6 +3284,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         Closed -= OnWindowClosed;
         DetachResumeBubble();
         _viewModel.ActionRequested -= OnViewModelActionRequested;
+        _viewModel.ReadCommandInput = null;
         _viewModel.ContentRequested -= OnViewModelContentRequested;
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         _viewModel.CurrentResults.CollectionChanged -= OnCurrentResultsCollectionChanged;

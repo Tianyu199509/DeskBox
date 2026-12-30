@@ -117,6 +117,37 @@ public sealed class SearchApplicationCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task SharedFileShortcutsFollowTheEditorFromRecommendationsToPublishedResults()
+    {
+        Shortcut(_root.FullName, "Cloud");
+        var settings = CreateSettings();
+        using var engine = CreateEngine(new SearchApplicationCatalog([], [_root.FullName], () => []), settings);
+        var history = new SearchHistoryService(Path.Combine(_root.FullName, "history.json"));
+        using var meta = new FileMetaService();
+        using var vm = CreatePopup(engine, settings, history, meta);
+        string? input = "";
+        vm.ReadCommandInput = () => input;
+        await vm.LoadRecommendationsAsync();
+        var app = Assert.Single(vm.RecommendedEntries).AppItem!;
+        Assert.True(vm.CanUseItem(app));
+        Assert.False(vm.CanUseResult(app));
+
+        input = null; // The window is hidden or composition is in progress.
+        Assert.False(vm.CanUseItem(app));
+        input = "cloud"; // The editor has advanced ahead of the debounced query.
+        Assert.False(vm.CanUseItem(app));
+        Assert.False(vm.CanUseRecommendation(app));
+        Assert.True(await vm.EnsureQueryResultsAsync(input));
+        Assert.True(vm.CanUseItem(vm.SelectedItem!));
+        Assert.False(vm.CanUseRecommendation(app));
+        input = "";
+        Assert.False(vm.CanUseItem(vm.SelectedItem!));
+        Assert.False(vm.CanUseRecommendation(app));
+        await vm.EnsureQueryResultsAsync(input);
+        Assert.True(vm.CanUseItem(Assert.Single(vm.RecommendedEntries).AppItem!));
+    }
+
+    [Fact]
     public async Task MatchBeforeDedup_PreservesAliasesAndRespectsDisabledAppSearch()
     {
         string target = Path.Combine(_root.FullName, "Shared.exe");

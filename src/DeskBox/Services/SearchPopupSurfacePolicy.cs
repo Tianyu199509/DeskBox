@@ -63,6 +63,46 @@ internal readonly record struct SearchPopupHorizontalEnvelope(
 /// </summary>
 internal static class SearchPopupSurfacePolicy
 {
+    internal static string ComposeQuery(SearchInlineScope scope, string text)
+    {
+        if (scope == SearchInlineScope.None) return text;
+        string prefix = GetCanonicalScopePrefix(scope);
+        return string.IsNullOrWhiteSpace(text) ? prefix : prefix + text;
+    }
+
+    // Parsing for search trims whitespace and accepts aliases. Restoring the
+    // editor must instead reproduce the exact query its rows will be bound to.
+    internal static (SearchInlineScope Scope, string Text) RestoreInput(string query)
+    {
+        var scope = SearchQuerySyntaxParser.Parse(query).Scope;
+        string prefix = GetCanonicalScopePrefix(scope);
+        if (prefix.Length == 0 || !query.StartsWith(prefix, StringComparison.Ordinal))
+            return (SearchInlineScope.None, query);
+
+        string body = query[prefix.Length..];
+        return body.Length > 0 && string.IsNullOrWhiteSpace(body)
+            ? (SearchInlineScope.None, query) : (scope, body);
+    }
+
+    private static string GetCanonicalScopePrefix(SearchInlineScope scope) => scope switch
+    {
+        SearchInlineScope.Apps => "app:",
+        SearchInlineScope.Files => "file:",
+        SearchInlineScope.Folders => "folder:",
+        SearchInlineScope.Images => "img:",
+        SearchInlineScope.Documents => "doc:",
+        SearchInlineScope.Videos => "video:",
+        SearchInlineScope.Music => "music:",
+        SearchInlineScope.Archives => "archive:",
+        SearchInlineScope.Clipboard => "clip:",
+        SearchInlineScope.Todos => "todo:",
+        SearchInlineScope.Notes => "note:",
+        SearchInlineScope.Widgets => "widget:",
+        SearchInlineScope.Settings => "set:",
+        SearchInlineScope.Commands => ">",
+        _ => string.Empty
+    };
+
     internal static (PointInt32? Display, PointInt32? Origin) ResolveAnchor(
         PointInt32? pointerAtOpen, PointInt32? movedTo, int? savedX, int? savedY)
     {

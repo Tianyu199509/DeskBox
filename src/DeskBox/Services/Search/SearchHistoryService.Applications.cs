@@ -7,13 +7,15 @@ namespace DeskBox.Services;
 public sealed partial class SearchHistoryService
 {
     private const int MaxApplicationChoices = 128;
-    private long _choiceGeneration;
     internal SearchSessionMemory Session { get; } = new();
 
     // Retain the query fingerprint, not another plaintext list of what the user typed.
-    private sealed record ApplicationChoice(string Keyword, string Identity, double Weight, long UpdatedTicks);
+    private sealed record ApplicationChoice(string Keyword, string Identity, double Weight, long UpdatedTicks)
+    {
+        internal long Order { get; init; }
+    }
 
-    internal readonly record struct PendingChoice(string Keyword, string Identity, long Generation);
+    internal readonly record struct PendingChoice(string Keyword, string Identity, HistoryWrite Generation);
 
     private static string? KeywordFor(string? query, bool files = false)
     {
@@ -30,31 +32,31 @@ public sealed partial class SearchHistoryService
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToUpperInvariant())));
     }
 
-    internal PendingChoice? PrepareApplicationChoice(string? query, SearchResultItem item)
+    internal PendingChoice? PrepareApplicationChoice(string? query, SearchResultItem item, HistoryWrite? started = null)
     {
         if (!item.IsApplication || string.IsNullOrWhiteSpace(item.LaunchTarget) ||
             (item.Kind != SearchResultKind.PackagedApp && !Helpers.ShortcutHelper.IsShortcutPath(item.DetailPath)) ||
             SearchApplication.IsUninstaller(item.Title) || SearchSessionMemory.IsPrivate(item.LaunchTarget) ||
             Session.MatchesDraft(query) || KeywordFor(query) is not { } keyword) return null;
 
-        lock (_gate) return new(keyword, SearchResultRanker.GetIdentityKey(item), _choiceGeneration);
+        return new(keyword, SearchResultRanker.GetIdentityKey(item), started ?? ResultGeneration);
     }
 
     // Keep the existing bounded, decaying choice store. Unlike launcher lookup,
     // a document only needs to be compared with hits returned by the active index.
     private static string FileChoiceIdentity(string id) => "doc:" + SearchResultPins.Fingerprint(id);
 
-    internal PendingChoice? PrepareResultChoice(string? query, SearchResultItem item)
+    internal PendingChoice? PrepareResultChoice(string? query, SearchResultItem item, HistoryWrite? started = null)
     {
         if (item.IsFallback) return null;
-        if (item.IsApplication) return PrepareApplicationChoice(query, item);
+        if (item.IsApplication) return PrepareApplicationChoice(query, item, started);
         if (item.Kind != SearchResultKind.File || !SearchResultPins.CanPin(item) ||
             SearchResultRanker.IsNoisyPath(item.DetailPath) ||
             SearchSessionMemory.IsPrivate(item.DetailPath) || SearchSessionMemory.IsPrivate(item.Title) ||
             Session.MatchesDraft(query) || KeywordFor(query, files: true) is not { } keyword) return null;
 
         string identity = FileChoiceIdentity(SearchResultRanker.GetIdentityKey(item));
-        lock (_gate) return new(keyword, identity, _choiceGeneration);
+        return new(keyword, identity, started ?? ResultGeneration);
     }
 
     private static double WeightAt(ApplicationChoice choice, long nowTicks) =>
@@ -65,22 +67,29 @@ public sealed partial class SearchHistoryService
         long ticks = (now ?? DateTimeOffset.UtcNow).UtcTicks;
         lock (_gate)
         {
-            // Clearing history while Shell was still opening must win.
-            if (_choiceGeneration != choice.Generation) return;
-            var list = _data.ApplicationChoices;
-            double weight = 1;
-            int index = list.FindIndex(c => c.Keyword == choice.Keyword &&
-                string.Equals(c.Identity, choice.Identity, StringComparison.OrdinalIgnoreCase));
-            if (index >= 0)
-            {
-                weight += WeightAt(list[index], ticks);
-                list.RemoveAt(index);
-            }
-
-            list.Insert(0, new ApplicationChoice(choice.Keyword, choice.Identity, Math.Min(weight, 8), ticks));
-            if (list.Count > MaxApplicationChoices) list.RemoveRange(MaxApplicationChoices, list.Count - MaxApplicationChoices);
+            long order = ++_confirmationOrder;
+            if (!ApplyConfirmation(choice.Generation, d => d.Choice(choice.Keyword, choice.Identity),
+                    () => AddChoice(choice, ticks, order))) return;
         }
         Save();
+    }
+
+    private void AddChoice(PendingChoice choice, long ticks, long order)
+    {
+        var list = _data.ApplicationChoices;
+        double weight = 1;
+        int index = list.FindIndex(c => c.Keyword == choice.Keyword &&
+            string.Equals(c.Identity, choice.Identity, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0)
+        {
+            weight += WeightAt(list[index], ticks);
+            list.RemoveAt(index);
+        }
+        int position = list.FindIndex(c => c.Order < order);
+        list.Insert(position < 0 ? list.Count : position,
+            new ApplicationChoice(choice.Keyword, choice.Identity, Math.Min(weight, 8), ticks) { Order = order });
+        if (list.Count > MaxApplicationChoices)
+            list.RemoveRange(MaxApplicationChoices, list.Count - MaxApplicationChoices);
     }
 
     internal string? PreferredApplication(string? query, DateTimeOffset? now = null) =>
@@ -151,14 +160,4 @@ public sealed partial class SearchHistoryService
     }
 
     internal bool HasApplicationChoices { get { lock (_gate) return _data.ApplicationChoices.Count != 0; } }
-
-    internal void ClearApplicationChoices()
-    {
-        lock (_gate)
-        {
-            _choiceGeneration++;
-            _data.ApplicationChoices.Clear();
-        }
-        Save();
-    }
 }

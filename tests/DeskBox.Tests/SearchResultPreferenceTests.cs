@@ -1,6 +1,8 @@
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
+using System.Reflection;
+using System.Text.Json;
 
 namespace DeskBox.Tests;
 
@@ -87,6 +89,128 @@ public sealed class SearchResultPreferenceTests : IDisposable
     }
 
     [Fact]
+    public async Task ConsecutiveForgetsFilterEachPendingConfirmationByScopeAndStart()
+    {
+        var history = new SearchHistoryService(Store);
+        var first = FileHit(@"C:\a\report.txt");
+        var other = FileHit(@"C:\b\report.txt");
+        var last = FileHit(@"C:\c\report.txt");
+        history.RecordResult(first);
+        history.RecordResult(other);
+        history.RecordQuery("old");
+        var recent = history.RecentResults;
+        var before = history.ResultGeneration;
+        var opening = history.PrepareResultChoice("report", last, before)!.Value;
+
+        var forgetFirst = history.RemoveRecentResultAsync(recent[1]);
+        var between = history.ResultGeneration;
+        var forgetOther = history.RemoveRecentResultAsync(recent[0]);
+        var forgetKeyword = history.RemoveRecentQueryAsync("OLD");
+        Assert.All(await Task.WhenAll(forgetFirst, forgetOther, forgetKeyword),
+            result => Assert.Equal(SearchHistoryService.RecentChange.Saved, result));
+
+        history.RecordResult(first, before);
+        history.RecordResult(other, before);
+        history.RecordResult(other, between);
+        history.RecordQuery("old", between);
+        history.RecordResult(last, before);
+        history.RecordQuery("report", before);
+        history.ConfirmApplicationChoice(opening);
+        history.RecordResult(first, between);
+        var reloaded = new SearchHistoryService(Store);
+        Assert.Equal(new[] { first.DetailPath, last.DetailPath }, reloaded.RecentResults.Select(i => i.DetailPath));
+        Assert.Equal("report", Assert.Single(reloaded.RecentQueries));
+        Assert.True(reloaded.HasApplicationChoices);
+        string json = File.ReadAllText(Store);
+        Assert.DoesNotContain("recordedAt", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("generation", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task FailedTermClearPreservesSessionAndPendingConfirmations()
+    {
+        var history = new SearchHistoryService(Store);
+        history.RecordQuery("original");
+        history.Session.RememberDraft(WidgetKind.Todo, "work in progress", 2);
+        var pending = history.ResultGeneration;
+        using (File.Open(Store, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Equal(SearchHistoryService.RecentChange.WriteFailed, await history.ClearRecentHistoryAsync());
+            Assert.Equal("work in progress", history.Session.Draft!.Body);
+        }
+        history.RecordQuery("new", pending);
+        Assert.Equal(new[] { "new", "original" }, new SearchHistoryService(Store).RecentQueries);
+    }
+
+    [Theory]
+    [InlineData("one", 1, 1)]
+    [InlineData("all", 1, 1)]
+    [InlineData("choices", 2, 1)]
+    [InlineData("query", 2, 1)]
+    [InlineData("failed", 4, 4)]
+    [InlineData("twice", 2, 2)]
+    public async Task ReopeningDuringRemovalAccumulatesOnlySurvivingConfirmations(
+        string mode, int expectedCount, int expectedWeight)
+    {
+        var history = new SearchHistoryService(Store);
+        var file = FileHit(@"C:\docs\report.txt");
+        var now = DateTimeOffset.UtcNow;
+        var before = history.ResultGeneration;
+        void Confirm(SearchHistoryService.HistoryWrite start, bool recordResult = true)
+        {
+            if (recordResult) history.RecordResult(file, start);
+            history.ConfirmApplicationChoice(history.PrepareResultChoice("report", file, start)!.Value, now);
+        }
+        history.RecordQuery("report");
+        Confirm(before);
+        Confirm(before);
+
+        // Hold a preceding disk write open while the removal and Shell
+        // confirmations enter the service. No sleeps or thread races.
+        var gate = Assert.IsType<SemaphoreSlim>(typeof(SearchHistoryService)
+            .GetField("_writeGate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(history));
+        var operations = new List<Task<SearchHistoryService.RecentChange>>();
+        using (var locked = mode == "failed" ? File.Open(Store, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+        {
+            await gate.WaitAsync();
+            try
+            {
+                operations.Add(mode switch
+                {
+                    "query" => history.RemoveRecentQueryAsync("report"),
+                    "choices" => history.ClearApplicationChoicesAsync(),
+                    "all" => history.ClearRecentResultsAsync(),
+                    _ => history.RemoveRecentResultAsync(Assert.Single(history.RecentResults))
+                });
+                var between = history.ResultGeneration;
+                if (mode == "twice") operations.Add(history.ClearRecentResultsAsync());
+                await Task.Run(() =>
+                {
+                    // Old confirmation arrives after the newer one. If the
+                    // deletion failed, both must contribute to the old count.
+                    bool includeResult = mode is not ("choices" or "query");
+                    Confirm(between, includeResult);
+                    Confirm(before, includeResult);
+                    if (mode == "twice")
+                    {
+                        Confirm(history.ResultGeneration);
+                        Confirm(history.ResultGeneration);
+                    }
+                }).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally { gate.Release(); }
+            Assert.All(await Task.WhenAll(operations), result => Assert.Equal(
+                locked is null ? SearchHistoryService.RecentChange.Saved : SearchHistoryService.RecentChange.WriteFailed,
+                result));
+        }
+        if (mode == "failed") history.RecordQuery("retry");
+        using var saved = JsonDocument.Parse(File.ReadAllText(Store));
+        Assert.Equal(expectedCount, saved.RootElement.GetProperty("recentResults")[0].GetProperty("useCount").GetInt32());
+        Assert.Equal(expectedWeight, saved.RootElement.GetProperty("applicationChoices")[0].GetProperty("weight").GetDouble());
+        Assert.DoesNotContain("\"order\"", File.ReadAllText(Store), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task ClearIncludesItemsOutsideTheVisibleListAndRejectsLateNotifications()
     {
         var history = new SearchHistoryService(Store);
@@ -98,7 +222,7 @@ public sealed class SearchResultPreferenceTests : IDisposable
         Assert.Equal(SearchHistoryService.RecentChange.Stale, await history.RemoveRecentResultAsync(stale));
         Assert.Equal(SearchHistoryService.RecentChange.Stale, await history.RemoveRecentResultAsync(null));
         var pending = history.PrepareResultChoice("report", file)!.Value;
-        long generation = history.ResultGeneration;
+        var generation = history.ResultGeneration;
         int notifications = 0;
         history.HistoryChanged += () => notifications++;
         Assert.Equal(SearchHistoryService.RecentChange.Saved, await history.ClearRecentResultsAsync());

@@ -381,15 +381,7 @@ public sealed partial class TodoWidgetViewModel
             item.Item.SnoozeLastNotifiedAt = null;
             item.Item.GeneratedNextItemId = null;
 
-            if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                nextItem is not null)
-            {
-                item.Item.GeneratedNextItemId = nextItem.Id;
-                generatedIds = [nextItem.Id];
-                int currentIndex = Items.IndexOf(item);
-                var nextViewModel = CreateItemViewModel(nextItem);
-                Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), nextViewModel);
-            }
+            if (AddNextOccurrence(item, now) is { } nextId) generatedIds = [nextId];
 
             item.CompletedAt = now;
             item.IsCompleted = true;
@@ -503,15 +495,7 @@ public sealed partial class TodoWidgetViewModel
                 item.Item.SnoozeLastNotifiedAt = null;
                 item.Item.GeneratedNextItemId = null;
 
-                if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                    nextItem is not null)
-                {
-                    item.Item.GeneratedNextItemId = nextItem.Id;
-                    generatedIds.Add(nextItem.Id);
-                    int currentIndex = Items.IndexOf(item);
-                    var nextViewModel = CreateItemViewModel(nextItem);
-                    Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), nextViewModel);
-                }
+                if (AddNextOccurrence(item, now) is { } nextId) generatedIds.Add(nextId);
 
                 item.CompletedAt = now;
                 item.IsCompleted = true;
@@ -971,13 +955,9 @@ public sealed partial class TodoWidgetViewModel
                 existingDeferred.Item.SnoozeLastNotifiedAt = null;
                 existingDeferred.UpdatedAt = now;
             }
-            else if (existingDeferred is null &&
-                     TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                     nextItem is not null)
+            else if (existingDeferred is null)
             {
-                item.Item.GeneratedNextItemId = nextItem.Id;
-                int currentIndex = Items.IndexOf(item);
-                Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), CreateItemViewModel(nextItem));
+                AddNextOccurrence(item, item.CompletedAt ?? now);
             }
         }
         else
@@ -1061,13 +1041,9 @@ public sealed partial class TodoWidgetViewModel
                     existingDeferred.Item.SnoozeLastNotifiedAt = null;
                     existingDeferred.UpdatedAt = now;
                 }
-                else if (existingDeferred is null &&
-                         TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                         nextItem is not null)
+                else if (existingDeferred is null)
                 {
-                    item.Item.GeneratedNextItemId = nextItem.Id;
-                    int currentIndex = Items.IndexOf(item);
-                    Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), CreateItemViewModel(nextItem));
+                    AddNextOccurrence(item, item.CompletedAt ?? now);
                 }
             }
             else

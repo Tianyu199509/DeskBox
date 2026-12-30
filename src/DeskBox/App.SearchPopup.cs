@@ -573,7 +573,7 @@ public partial class App
                 }
                 else
                 {
-                    settingsService.Settings.Search.SearchDesktopPrivacyMask = masked;
+                    settingsService.EditSearchSettings(search => search.SearchDesktopPrivacyMask = masked);
                     settingsService.SaveDebounced();
                 }
             },

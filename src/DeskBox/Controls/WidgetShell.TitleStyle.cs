@@ -68,14 +68,17 @@ public sealed partial class WidgetShell
     // zero while the strip is collapsed and would cause a resize loop.
     private double ResolveTitleActionWidth(double width)
     {
-        bool ordinary = _groupPresentation is null && TitleNavigationHost.Children.Count == 0 &&
-            ChromeMode is not (WidgetChromeMode.Overlay or WidgetChromeMode.Hidden);
+        // Inline paths and tabs occupy the same leading column as a plain
+        // caption. Overlay chrome instead sizes itself to its action strip.
+        bool reservesTitle = ChromeMode is not (WidgetChromeMode.Overlay or WidgetChromeMode.Hidden);
         bool visible = RightActionButtonsHost.Visibility == Visibility.Visible;
         int count = HoverActionButtons.Visibility == Visibility.Visible
             ? HoverActionButtons.Children.OfType<Button>().Count(child => child.Visibility == Visibility.Visible) : 0;
         if (CollapseButton.Visibility == Visibility.Visible) count++;
         double size = double.IsFinite(MoreButton.Width) ? MoreButton.Width : 28;
-        bool overflow = ordinary && visible && TitleActionLayout.NeedsNarrowActions(width, count, size, TitleText.FontSize);
+        var margin = RightActionButtonsHost.Margin;
+        bool overflow = reservesTitle && visible && TitleActionLayout.NeedsNarrowActions(
+            width - margin.Left - margin.Right, count, size, TitleText.FontSize, _groupPresentation is not null);
         NarrowActionsButton.Visibility = overflow && TitleEditorContent is null ? Visibility.Visible : Visibility.Collapsed;
         RightActionButtons.Visibility = overflow ? Visibility.Collapsed : Visibility.Visible;
         if (!visible) return 0;
@@ -142,6 +145,15 @@ public sealed partial class WidgetShell
 
 internal static class TitleActionLayout
 {
-    internal static bool NeedsNarrowActions(double width, int count, double button, double font) =>
-        width > 0 && count > 1 && width < count * button + (count - 1) * 2 + 3 * font + 26;
+    internal const double MinimumTabWidth = 56;
+
+    internal static bool NeedsNarrowActions(double width, int count, double button, double font, bool grouped = false)
+    {
+        if (width <= 0 || count <= 1) return false;
+        double strip = count * button + (count - 1) * 2;
+        double caption = 3 * font + 26;
+        // Two equal tabs, or one scrolling tab plus both 24-DIP arrows.
+        double minimum = grouped ? Math.Max(caption, 2 * MinimumTabWidth) : caption;
+        return width - strip < minimum;
+    }
 }

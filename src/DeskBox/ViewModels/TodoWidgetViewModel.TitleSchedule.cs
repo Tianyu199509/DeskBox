@@ -167,12 +167,9 @@ public sealed partial class TodoWidgetViewModel
             deferred.UpdatedAt = now;
             ResetTitleReminder(deferred);
         }
-        else if (item.IsCompleted && deferred is null && item.Item.GeneratedNextItemId is null &&
-                 TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out var next, Items.Select(entry => entry.Item))
-                 && next is not null)
+        else if (item.IsCompleted && deferred is null && item.Item.GeneratedNextItemId is null)
         {
-            item.Item.GeneratedNextItemId = next.Id;
-            Items.Insert(Math.Max(0, Items.IndexOf(item) + 1), CreateItemViewModel(next));
+            AddNextOccurrence(item, item.CompletedAt ?? now);
         }
     }
 

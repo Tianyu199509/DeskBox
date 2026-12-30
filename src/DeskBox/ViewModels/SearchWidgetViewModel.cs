@@ -441,7 +441,7 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         }
         else
         {
-            _settings.Settings.Search.SearchDesktopPrivacyMask = desired;
+            _settings.EditSearchSettings(search => search.SearchDesktopPrivacyMask = desired);
             _settings.SaveDebounced();
         }
 
@@ -612,6 +612,15 @@ public sealed partial class SearchWidgetViewModel : ObservableObject, IDisposabl
         _historyService.ClearRecentHistory();
         RefreshState();
     }
+
+    internal Task RemoveRecentQueryAsync(string query) =>
+        _disposed || _historyService is null ? Task.CompletedTask :
+        ObserveRecentChangeAsync(_historyService.RemoveRecentQueryAsync(query));
+
+    internal Task ClearRecentQueriesAsync() =>
+        _disposed || _historyService is null ? Task.CompletedTask :
+        ObserveRecentChangeAsync(_historyService.ClearRecentHistoryAsync());
+
 
     public Task OpenRecentItemAsync(SearchRecommendationItem? item)
     {

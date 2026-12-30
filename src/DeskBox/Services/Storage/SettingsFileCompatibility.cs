@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -195,24 +196,112 @@ internal static class SettingsFileCompatibility
         return document.ToJsonString();
     }
 
+    // A failure to retire the v22 compatibility record must keep the primary
+    // at v24. Convert the already encoded snapshot instead of reading the
+    // live graph again after the asynchronous mirror checks.
+    internal static ArrayBufferWriter<byte> NativePayload(
+        ArrayBufferWriter<byte> projected, SettingsCompatibilityFields fields)
+    {
+        var document = JsonNode.Parse(projected.WrittenSpan)!.AsObject();
+        if (!document.Remove(WriterKey)) throw new InvalidDataException("Expected a projected settings snapshot.");
+        document["schemaVersion"] = WriterSchema;
+        document["desktopAutoOrganizationBaselineUtc"] = fields.DesktopAutoOrganizationBaselineUtc;
+        var result = new ArrayBufferWriter<byte>(projected.WrittenCount);
+        using var writer = new Utf8JsonWriter(result, new JsonWriterOptions { Indented = true });
+        document.WriteTo(writer);
+        writer.Flush();
+        return result;
+    }
+
+    // A busy display mirror can be left alone only if the complete primary
+    // already contains these exact five values. A legacy rewrite, missing
+    // field or explicit reset still requires normal reconciliation.
+    private static bool MatchesPrimary(string path, SettingsPresentationFields desired)
+    {
+        string primary = StoreMigrationPaths.Physical(path);
+        ManagedPath.CheckTree(primary);
+        using var stream = new FileStream(primary, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var document = JsonDocument.Parse(stream);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("schemaVersion", out var schema) || schema.ValueKind != JsonValueKind.Number ||
+            !schema.TryGetInt32(out var version)) return false;
+        bool current = root.TryGetProperty(WriterKey, out var marker)
+            ? version == ReaderSchema && ReadWriterVersion(marker) == WriterSchema
+            : version == WriterSchema;
+        return current && root.TryGetProperty("searchOpenOnSingleClick", out _) &&
+            root.TryGetProperty("searchPopupFollowPointer", out _) &&
+            root.TryGetProperty("searchResultDensity", out _) &&
+            root.TryGetProperty("searchSolidFollowOpacity", out _) &&
+            root.TryGetProperty("widgetBackgroundImageTransparency", out _) &&
+            root.Deserialize(PresentationType) == desired;
+    }
+
     // Retire an obsolete extension BEFORE publishing a different consent.
     // An interrupted write must never leave a live, previously enabled
     // public-desktop switch beside a settings file that revoked it.
-    internal sealed class Pending(bool canProject = true) : IDisposable
+    internal sealed class Pending : IDisposable
     {
         private readonly List<(string Retired, string Name)> _retired = [];
         private bool _committed;
-        internal bool CanProject => canProject;
-        internal bool Unchanged { get; set; }
+        private bool _priorComplete;
+        internal bool CanProject { get; private set; } = true;
+        private bool _writeFull = true;
+        private bool _writePresentation = true;
 
-        internal void Retire(string path, string name) =>
-            _retired.Add((LocalStateFileOps.SetAside(Identify(path, name).File), name));
+        internal async Task PrepareMirrorsAsync(string path, SettingsCompatibilityFields fields)
+        {
+            var presentation = fields.PresentationOnly();
+            try
+            {
+                _writePresentation = await PrepareMirrorAsync(path, PresentationCompanion, presentation,
+                    PresentationType, SettingsPresentationFields.Defaults).ConfigureAwait(false);
+            }
+            catch (IOException ex) when (ex.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021))
+            {
+                if (!MatchesPrimary(path, presentation)) throw;
+                _writePresentation = false;
+            }
+
+            try
+            {
+                _writeFull = await PrepareMirrorAsync(path, Companion, fields, FullType).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (Unavailable(ex))
+            {
+                // v22 must not be allowed to rewrite the primary with stale
+                // consent. Earlier v24 readers still need the display mirror.
+                App.Log($"[Settings] Retaining native settings schema hr=0x{ex.HResult:X8}");
+                CanProject = false;
+                _writeFull = false;
+            }
+        }
+
+        private async Task<bool> PrepareMirrorAsync<T>(string path, string name, T desired,
+            JsonTypeInfo<T> type, T? omitted = null) where T : class
+        {
+            var previous = Read(path, name, type);
+            if (desired.Equals(previous ?? omitted)) return false;
+            if (previous is not null && !_priorComplete)
+            {
+                // After multiple legacy saves a mirror may be the only copy.
+                // Fold both prior values in before retiring either mirror.
+                string json = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+                string prior = CompleteForTransfer(path, json);
+                if (prior != json)
+                    await ResilientJsonStore.SaveAsync(path, prior).ConfigureAwait(false);
+                _priorComplete = true;
+            }
+            if (Exists(path, name))
+                _retired.Add((LocalStateFileOps.SetAside(Identify(path, name).File), name));
+            return true;
+        }
 
         internal async Task CompleteAsync(string path, SettingsCompatibilityFields? fields)
         {
             _committed = true;
-            if (!Unchanged && fields is not null)
-                await MirrorAsync(path, fields).ConfigureAwait(false);
+            if (fields is not null && (_writeFull || _writePresentation))
+                await MirrorAsync(path, fields, _writeFull, _writePresentation).ConfigureAwait(false);
         }
 
         public void Dispose()
@@ -238,47 +327,27 @@ internal static class SettingsFileCompatibility
         // A fresh primary has no file identity. Old local mirrors are never
         // consulted for that profile, and are replaced after the first save.
         if (fields is null || ManagedPath.Attributes(path) is null) return pending;
-        // Native v24 protects against v22 writers, but another v24 build
-        // could replay a stale presentation mirror. A locked copy must leave
-        // the edit uncommitted and retryable instead of claiming success.
-        var view = Read(path, PresentationCompanion, PresentationType);
-        bool changeView = (view ?? SettingsPresentationFields.Defaults) != fields.PresentationOnly();
         try
         {
-            var full = Read(path, Companion, FullType);
-            bool changeFull = full != fields;
-            if (!changeFull && !changeView)
-            {
-                pending.Unchanged = true;
-                return pending;
-            }
-            if ((changeFull && full is not null) || (changeView && view is not null))
-            {
-                // After multiple legacy saves either mirror may hold the only
-                // copy. Fold the prior values in before retiring their mirror.
-                string json = await File.ReadAllTextAsync(path).ConfigureAwait(false);
-                string prior = CompleteForTransfer(path, json);
-                if (prior != json)
-                    await ResilientJsonStore.SaveAsync(path, prior).ConfigureAwait(false);
-            }
-            if (changeFull && Exists(path, Companion)) pending.Retire(path, Companion);
-            if (changeView && Exists(path, PresentationCompanion)) pending.Retire(path, PresentationCompanion);
+            await pending.PrepareMirrorsAsync(path, fields).ConfigureAwait(false);
             return pending;
         }
-        catch (Exception ex) when (Unavailable(ex))
+        catch
         {
             pending.Dispose();
-            if (changeView && view is not null) throw;
-            App.Log($"[Settings] Retaining native settings schema hr=0x{ex.HResult:X8}");
-            return new Pending(canProject: false);
+            throw;
         }
     });
 
-    internal static Task MirrorAsync(string path, SettingsCompatibilityFields fields) => Task.Run(() =>
+    internal static Task MirrorAsync(string path, SettingsCompatibilityFields fields,
+        bool writeFull = true, bool writePresentation = true) => Task.Run(() =>
     {
-        Mirror(path, Companion, fields, FullType);
+        if (writeFull) Mirror(path, Companion, fields, FullType);
         var presentation = fields.PresentationOnly();
-        if (presentation != SettingsPresentationFields.Defaults || File.Exists(Path.Combine(Path.GetDirectoryName(path)!, PresentationCompanion)))
+        // When the full mirror could not be retired, an explicit default
+        // here is needed to override its obsolete presentation on downgrade.
+        if (writePresentation && (!writeFull || presentation != SettingsPresentationFields.Defaults ||
+            File.Exists(Path.Combine(Path.GetDirectoryName(path)!, PresentationCompanion))))
             Mirror(path, PresentationCompanion, presentation, PresentationType);
     });
 

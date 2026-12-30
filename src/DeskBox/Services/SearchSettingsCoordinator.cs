@@ -71,7 +71,7 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
         ISearchHotkeyController? hotkey = FeatureEnabled ? _getHotkey() : null;
         return new(
             FeatureEnabled,
-            ReadPreferences(),
+            ReadPreferences(search),
             new(
                 hotkey is not null, search.SearchHotkeyEnabled, hotkey?.IsRegistered == true,
                 activation.Gesture, GlobalHotkeyService.FormatActivation(activation, _localization), activation.Kind),
@@ -81,9 +81,8 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
             DesktopEntryEnabled: FeatureWidgetSettings.IsEnabled(appSettings, WidgetKind.Search));
     }
 
-    private SearchPreferences ReadPreferences()
+    private static SearchPreferences ReadPreferences(SearchSettingsSlice search)
     {
-        SearchSettingsSlice search = _settings.Settings.Search;
         return new(search.SearchEverythingEnabled, search.SearchEverythingAdvancedSyntaxEnabled,
             search.SearchIncludeDeskBoxContent, search.SearchShowRecommendations,
             search.SearchDefaultTab, search.SearchAppIconAnimation,
@@ -134,8 +133,22 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
     public void UpdatePreferences(SearchPreferenceChange change)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        SearchPreferences before = ReadPreferences();
-        SearchSettingsSlice search = _settings.Settings.Search;
+        var (before, after) = _settings.EditSearchSettings(search =>
+        {
+            var snapshot = ReadPreferences(search);
+            ApplyPreferences(search, change);
+            return (snapshot, ReadPreferences(search));
+        });
+        if (before == after) return;
+        _settings.SaveDebounced();
+        if (before.IncludeDeskBoxContent != after.IncludeDeskBoxContent)
+            _setContentSearchEnabled(after.IncludeDeskBoxContent);
+        PreferencesChanged?.Invoke();
+        StateChanged?.Invoke();
+    }
+
+    private static void ApplyPreferences(SearchSettingsSlice search, SearchPreferenceChange change)
+    {
         if (change.EverythingEnabled is { } consent) search.SearchEverythingEnabled = consent;
         if (change.AdvancedSyntax is { } syntax) search.SearchEverythingAdvancedSyntaxEnabled = syntax;
         if (change.IncludeDeskBoxContent is { } content) search.SearchIncludeDeskBoxContent = content;
@@ -221,13 +234,6 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
         {
             search.SearchFileIndexProvider = SearchSettingsSlice.NormalizeFileIndexProvider(indexProvider);
         }
-        SearchPreferences after = ReadPreferences();
-        if (before == after) return;
-        _settings.SaveDebounced();
-        if (before.IncludeDeskBoxContent != after.IncludeDeskBoxContent)
-            _setContentSearchEnabled(after.IncludeDeskBoxContent);
-        PreferencesChanged?.Invoke();
-        StateChanged?.Invoke();
     }
 
     public SearchHotkeyUpdateResult SetHotkeyEnabled(bool enabled)

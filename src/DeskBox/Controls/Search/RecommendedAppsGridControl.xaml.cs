@@ -337,8 +337,7 @@ public sealed partial class RecommendedAppsGridControl : UserControl
             {
                 if (controlPressed && !string.IsNullOrWhiteSpace(recApp.DetailPath))
                 {
-                    ShellLaunchService.FireAndForgetRevealInExplorer(recApp.DetailPath);
-                    _host?.HidePopup();
+                    RevealRecommendationLocation(recApp);
                 }
                 else if (_viewModel.ExecuteItem(recApp))
                 {
@@ -1566,6 +1565,12 @@ public sealed partial class RecommendedAppsGridControl : UserControl
         return flyout;
     }
 
+    private void RevealRecommendationLocation(SearchResultItem item)
+    {
+        if (!_viewModel.CanUseRecommendation(item) || string.IsNullOrWhiteSpace(item.DetailPath)) return;
+        ShellLaunchService.FireAndForgetRevealInExplorer(item.DetailPath);
+        _host?.HidePopup();
+    }
 
     internal void AppendCommonRecommendedAppActions(MenuFlyout flyout, SearchResultItem item)
     {
@@ -1601,11 +1606,7 @@ public sealed partial class RecommendedAppsGridControl : UserControl
             Text = _localizationService.T("Search.Menu.OpenLocation"),
             Icon = new FontIcon { Glyph = "\uE838" }
         };
-        openLocationItem.Click += (_, _) =>
-        {
-            Services.ShellLaunchService.FireAndForgetRevealInExplorer(item.DetailPath!);
-            _host?.HidePopup();
-        };
+        openLocationItem.Click += (_, _) => RevealRecommendationLocation(item);
         flyout.Items.Add(openLocationItem);
     }
 }

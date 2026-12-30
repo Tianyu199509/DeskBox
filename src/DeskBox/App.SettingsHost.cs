@@ -315,7 +315,7 @@ public partial class App
         // to the single writer. The payload carries the live widget-layout
         // slice inside the AppSettings graph.
         (bool snapshotOk, string? snapshotJson, string? snapshotError) =
-            await client.RequestAsync(SettingsIpcMethods.SettingsSnapshot);
+            await client.RequestAsync(SettingsIpcMethods.SettingsSnapshot, HostPreferenceCommit.Protocol);
         if (!snapshotOk || string.IsNullOrEmpty(snapshotJson))
         {
             throw new InvalidOperationException(

@@ -1350,12 +1350,14 @@ settings.FocusClickedWidgetOnRaise = false;
                 return false;
             }
 
-            external?.Publish(this);
+            bool refreshHost = external?.Publish(this) == true;
+            lock (_lock) refreshHost |= _preferences.TakeSearchReload();
+            if (refreshHost) SettingsIpcMethodRouter.MarkResidentMerge();
             LastPersistenceFailure = null;
             try
             {
                 PersistenceSucceeded?.Invoke();
-                if (_lastCommitWroteSettingsFile || external is not null)
+                if (_lastCommitWroteSettingsFile || external is not null || refreshHost)
                 {
                     LocalPersistCompleted?.Invoke(commitId);
                 }
@@ -1905,8 +1907,7 @@ settings.FocusClickedWidgetOnRaise = false;
                         {
                             // Do not expose an editable legacy view while a stale
                             // authorization is locked. Retain every current field.
-                            (encodedSettings, extension, savedChoices) =
-                                await owner.EncodeSettingsPayloadAsync(stripLayoutKeys, commit, layoutSaved, project: false);
+                            encodedSettings = SettingsFileCompatibility.NativePayload(encodedSettings, extension!);
                             currentSettingsSha256 = SHA256.HashData(encodedSettings.WrittenSpan);
                         }
                         if (layoutSaved && !commit.IsExternal && !await owner.ValidateExportChangeAsync(savedChoices.ExportRoot))
@@ -2009,7 +2010,7 @@ settings.FocusClickedWidgetOnRaise = false;
     /// pool thread so one save corresponds to one coherent snapshot.
     /// </summary>
     private Task<(ArrayBufferWriter<byte>, SettingsCompatibilityFields?, SettingsHostPreferences)> EncodeSettingsPayloadAsync(
-        bool stripLayoutKeys, SettingsPersistenceCommit commit, bool layoutSaved, bool project = true) => Task.Run(() =>
+        bool stripLayoutKeys, SettingsPersistenceCommit commit, bool layoutSaved) => Task.Run(() =>
     {
         var buffer = new ArrayBufferWriter<byte>(16 * 1024);
         SettingsCompatibilityFields? extension = null;
@@ -2041,7 +2042,7 @@ settings.FocusClickedWidgetOnRaise = false;
             bool preserveStorage = !layoutSaved && CommittedStorage.Read(graph) != _committedStorage;
             if (stripLayoutKeys || preserveStorage)
             {
-                if (stripLayoutKeys && project && SettingsFileCompatibility.CanProject(graph))
+                if (stripLayoutKeys && SettingsFileCompatibility.CanProject(graph))
                     extension = SettingsCompatibilityFields.Capture(graph);
                 // Write-time projection: while the layout store owns the
                 // device domain, its 11 wire keys are stripped from

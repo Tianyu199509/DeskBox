@@ -82,6 +82,9 @@ public sealed partial class SettingsHostStorageCommitTests
     [InlineData("backup")]
     [InlineData("desktop")]
     [InlineData("shortcut")]
+    [InlineData("privacy")]
+    [InlineData("details")]
+    [InlineData("header")]
     public async Task ReturningToTheSameValueSupersedesAnEarlierEditOfTheSameGroup(string group)
     {
         var now = DateTimeOffset.UtcNow;
@@ -103,6 +106,9 @@ public sealed partial class SettingsHostStorageCommitTests
                     settings.DesktopShortcutAutoUpdateEnabled = on;
                     settings.DesktopShortcutAutoUpdateBaselineUtc = on ? now : null;
                     break;
+                case "privacy": settings.Search.SearchDesktopPrivacyMask = on; break;
+                case "details": settings.Search.SearchShowDetailsPane = on; break;
+                case "header": settings.Search.SearchShowSortHeader = on; break;
                 default: throw new ArgumentOutOfRangeException(nameof(group));
             }
         }
@@ -124,8 +130,16 @@ public sealed partial class SettingsHostStorageCommitTests
         Assert.True(await main.SaveCheckedAsync());
         Assert.Equal(before, SettingsHostPreferences.Read(main.Settings));
 
-        Assert.False(await host.FlushPendingSaveAsync());
-        Assert.True(host.NeedsPreferenceConfirmation);
+        if (group is "privacy" or "details" or "header")
+        {
+            Assert.True(await host.FlushPendingSaveAsync());
+            Assert.False(host.NeedsPreferenceConfirmation);
+        }
+        else
+        {
+            Assert.False(await host.FlushPendingSaveAsync());
+            Assert.True(host.NeedsPreferenceConfirmation);
+        }
         Assert.Equal(before, SettingsHostPreferences.Read(main.Settings));
         Assert.True(await host.FlushPendingSaveAsync());
         Assert.False(host.NeedsPreferenceConfirmation);

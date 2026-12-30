@@ -62,6 +62,18 @@ public sealed partial class TodoWidgetViewModel
             : FindItem(item.Item.GeneratedNextItemId);
     }
 
+    private string? AddNextOccurrence(TodoItemViewModel source, DateTimeOffset completedAt)
+    {
+        if (!TodoRecurrenceService.TryCreateNextOccurrence(source.Item, completedAt, out var next,
+                Items.Select(entry => entry.Item)) || next is null) return null;
+
+        source.Item.GeneratedNextItemId = next.Id;
+        // Bind the original copy before collection notifications can edit the new checklist.
+        _writing?.Promotion?.BindGeneratedOccurrence(source.Item, next);
+        Items.Insert(Items.IndexOf(source) + 1, CreateItemViewModel(next));
+        return next.Id;
+    }
+
     private TodoItemViewModel? FindDeferredGeneratedOccurrence(TodoItemViewModel item)
     {
         if (!item.IsCompleted || string.IsNullOrWhiteSpace(item.Item.GeneratedNextItemId))
@@ -123,7 +135,8 @@ public sealed partial class TodoWidgetViewModel
 
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private readonly record struct SnapshotWrite(
-        Task Receipt, IReadOnlyList<TodoItem> Pending, bool Append, Action<TodoWidgetData>? Project);
+        Task Receipt, IReadOnlyList<TodoItem> Pending, bool Append, Action<TodoWidgetData>? Project,
+        StepSelection? Promotion, TodoStepPromotion? Restoring);
     private SnapshotWrite? _writing;
     private int _queuedEditorSaves;
     private Action? _collectFinalEdit;
@@ -202,12 +215,12 @@ public sealed partial class TodoWidgetViewModel
         PersistBatchAsync(pending is null ? [] : [pending], append);
 
     private async Task PersistBatchAsync(IReadOnlyList<TodoItem> pending, bool append,
-        Action<TodoWidgetData>? project = null)
+        Action<TodoWidgetData>? project = null, StepSelection? promotion = null, TodoStepPromotion? restoring = null)
     {
         var snapshot = CreateOwnedSnapshot(pending, append);
         project?.Invoke(snapshot);
         var write = _store.SaveOwnedSnapshotAsync(snapshot);
-        _writing = new(write, pending, append, project);
+        _writing = new(write, pending, append, project, promotion, restoring);
         try { await write; }
         finally { _writing = null; }
     }
@@ -1013,6 +1026,7 @@ public sealed partial class TodoWidgetViewModel
             TodoItemViewModel candidate = Items[index];
             if (deletedSet.Contains(candidate))
             {
+                _writing?.Promotion?.BeforeDelete(candidate.Item);
                 entries.Add(new TodoUndoDeletedEntry(index, TodoWidgetStore.CloneItem(candidate.Item)));
             }
         }

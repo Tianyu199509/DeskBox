@@ -57,6 +57,7 @@ public sealed partial class SearchPopupWindow
     {
         _enterRequest++;
         _searchComposition.Begin(sender.Text, _searchDebounceTimer?.IsEnabled == true);
+        InvalidateResultActions();
         _searchDebounceTimer?.Stop();
         DismissResumeBubble(animate: true);
     }
@@ -332,11 +333,11 @@ public sealed partial class SearchPopupWindow
 
             case ResumeTarget.Search when memory.Position is { } position &&
                 (!position.IsCalculation || _settingsService.Settings.Search.SearchIncludeCalculator):
-                var parsed = SearchQuerySyntaxParser.Parse(position.Query);
-                _latchedInlineScope = parsed.Scope;
+                var input = SearchPopupSurfacePolicy.RestoreInput(position.Query);
+                _latchedInlineScope = input.Scope;
                 _restoredDetails = position.ShowDetails;
                 _restoredSortHeader = position.ShowSortHeader;
-                SetInputAfterPrefix(parsed.HasScopeFilter ? parsed.EffectiveQuery : position.Query);
+                SetInputAfterPrefix(input.Text);
                 SearchTextBox.Focus(FocusState.Programmatic);
                 _ = RestoreSearchPositionAsync(position, generation);
                 break;

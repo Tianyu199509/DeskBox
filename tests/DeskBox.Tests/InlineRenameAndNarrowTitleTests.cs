@@ -48,4 +48,24 @@ public sealed class InlineRenameAndNarrowTitleTests
     {
         Assert.Equal(overflow, TitleActionLayout.NeedsNarrowActions(width, count, 28, 14));
     }
+
+    [Theory]
+    [InlineData(185, 4, true)]  // Add, temporary pin, More and Collapse.
+    [InlineData(200, 7, true)]  // Full set of actions with a group.
+    [InlineData(229, 4, true)]
+    [InlineData(230, 4, false)]
+    [InlineData(320, 7, false)]
+    [InlineData(120, 1, false)]
+    public void GroupReservesNavigationBeforePlacingActions(int width, int count, bool overflow)
+    {
+        Assert.Equal(overflow, TitleActionLayout.NeedsNarrowActions(width, count, 28, 14, grouped: true));
+    }
+
+    [Fact]
+    public void ReserveForGroupTabsDoesNotHideActionsOnOrdinaryCaptions()
+    {
+        Assert.True(TitleActionLayout.NeedsNarrowActions(210, 4, 28, 14, grouped: true));
+        Assert.False(TitleActionLayout.NeedsNarrowActions(210, 4, 28, 14));
+        Assert.True(TitleActionLayout.NeedsNarrowActions(210, 4, 34, 18));
+    }
 }

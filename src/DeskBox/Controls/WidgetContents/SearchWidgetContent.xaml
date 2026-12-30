@@ -400,7 +400,7 @@
                             <Button x:Name="DraftBackButton" Style="{StaticResource DraftActionStyle}"
                                     Padding="0" Click="ClearLatchedModeButton_Click" Visibility="Collapsed">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE76B;" FontSize="12" Width="26" />
+                                    <FontIcon x:Name="DraftBackIcon" Glyph="&#xE76B;" FontSize="12" Width="26" />
                                     <TextBlock x:Name="DraftTitle" FontSize="14" FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis" Margin="2,0,5,0"
                                                Foreground="{ThemeResource TextFillColorPrimaryBrush}"
@@ -449,6 +449,7 @@
                         <TextBox
                             x:Name="SearchInputBox"
                             Grid.Column="1"
+                            MinWidth="0"
                             MinHeight="30"
                             Padding="0,5,0,4"
                             VerticalAlignment="Center"
@@ -541,6 +542,12 @@
                                     FontSize="10.5"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Border>
+
+                            <Button x:Name="DraftOverflowButton" Visibility="Collapsed"
+                                    Click="DraftOverflowButton_Click"
+                                    Style="{StaticResource SearchSubtleIconButtonStyle}">
+                                <FontIcon FontSize="13" Glyph="&#xE712;" />
+                            </Button>
 
                             <Button x:Name="LiteralSearchButton" Visibility="Collapsed"
                                     Click="LiteralSearchButton_Click"

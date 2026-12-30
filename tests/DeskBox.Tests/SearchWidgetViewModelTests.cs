@@ -167,7 +167,7 @@ public sealed class SearchWidgetViewModelTests : IDisposable
     [Fact]
     public void UnpinQuery_RemovesPinnedItemEvenAfterRecentHistoryIsCleared()
     {
-        var history = new SearchHistoryService(_tempRoot);
+        var history = new SearchHistoryService(Path.Combine(_tempRoot, "history.json"));
         history.RecordQuery("DeskBox 发版检查");
         history.ToggleFavorite("DeskBox 发版检查");
         history.RecordQuery("临时记录");
@@ -184,6 +184,9 @@ public sealed class SearchWidgetViewModelTests : IDisposable
         vm.UnpinQuery("DeskBox 发版检查");
         Assert.Empty(vm.PinnedQueryItems);
         Assert.False(history.IsFavorite("DeskBox 发版检查"));
+        var reloaded = new SearchHistoryService(Path.Combine(_tempRoot, "history.json"));
+        Assert.Empty(reloaded.RecentQueries);
+        Assert.Empty(reloaded.FavoriteQueries);
     }
 
     [Fact]
@@ -192,7 +195,7 @@ public sealed class SearchWidgetViewModelTests : IDisposable
         var settingsService = new SettingsService(_tempRoot);
         settingsService.Settings.Search.SearchDesktopPrivacyMask = true;
 
-        var history = new SearchHistoryService(_tempRoot);
+        var history = new SearchHistoryService(Path.Combine(_tempRoot, "history.json"));
         history.RecordQuery("机密合同草稿");
         history.ToggleFavorite("机密合同草稿");
 
@@ -499,6 +502,72 @@ public sealed class SearchWidgetViewModelTests : IDisposable
         Assert.Same(second, vm.InlineResults[0]);
         Assert.Equal(2, opened.Count);
         Assert.Same(first, opened[1]);
+    }
+
+    [Theory]
+    [InlineData("remove-other", true, true, true)]
+    [InlineData("remove-same", false, true, false)]
+    [InlineData("failed-same", true, true, true)]
+    [InlineData("failed-clear", true, true, true)]
+    [InlineData("remove-other-term", true, true, true)]
+    [InlineData("remove-same-term", true, false, false)]
+    [InlineData("failed-same-term", true, true, true)]
+    [InlineData("failed-clear-terms", true, true, true)]
+    [InlineData("stale-term", true, true, true)]
+    [InlineData("clear-results", false, true, false)]
+    [InlineData("clear-terms", true, false, false)]
+    public async Task CleanupOnlyInvalidatesMatchingConfirmedOpens(
+        string action, bool keepResult, bool keepQuery, bool keepChoice)
+    {
+        string path = Path.Combine(_tempRoot, "history.json");
+        var history = new SearchHistoryService(path);
+        var first = new SearchResultItem { Kind = SearchResultKind.File,
+            Title = "budget.txt", DetailPath = @"C:\a\budget.txt" };
+        var opening = new SearchResultItem { Kind = SearchResultKind.File,
+            Title = "budget.txt", DetailPath = @"C:\b\budget.txt" };
+        history.RecordQuery("older");
+        history.RecordQuery("budget");
+        history.RecordResult(action == "remove-same" || action == "failed-same" ? opening : first);
+        var recent = Assert.Single(history.RecentResults);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var vm = CreateViewModel(historyService: history,
+            searchInline: (q, _) => Task.FromResult(Results(q, opening)),
+            openResult: _ => { started.TrySetResult(); return finish.Task; });
+        vm.RunQuery("budget");
+        var pending = vm.SubmitAsync();
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            bool fail = action.StartsWith("failed-", StringComparison.Ordinal);
+            using var held = fail ? File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null;
+            var result = action switch
+            {
+                "remove-other-term" => await history.RemoveRecentQueryAsync("older"),
+                "remove-same-term" or "failed-same-term" => await history.RemoveRecentQueryAsync("BUDGET"),
+                "stale-term" => await history.RemoveRecentQueryAsync("missing"),
+                "clear-terms" or "failed-clear-terms" => await history.ClearRecentHistoryAsync(),
+                "clear-results" or "failed-clear" => await history.ClearRecentResultsAsync(),
+                _ => await history.RemoveRecentResultAsync(recent)
+            };
+            Assert.Equal(fail ? SearchHistoryService.RecentChange.WriteFailed :
+                action == "stale-term" ? SearchHistoryService.RecentChange.Stale :
+                SearchHistoryService.RecentChange.Saved, result);
+            if (fail)
+            {
+                Assert.Same(recent, Assert.Single(history.RecentResults));
+                Assert.Contains("budget", history.RecentQueries);
+            }
+        }
+        finally { finish.TrySetResult(true); }
+        await pending;
+
+        var saved = new SearchHistoryService(path);
+        Assert.Equal(keepResult, saved.RecentResults.Any(r => r.DetailPath == opening.DetailPath));
+        Assert.Equal(keepQuery, saved.RecentQueries.Contains("budget"));
+        Assert.Equal(keepChoice, saved.HasApplicationChoices);
+        if (action == "remove-other") Assert.DoesNotContain(saved.RecentResults, r => r.DetailPath == first.DetailPath);
+        if (action == "remove-other-term") Assert.DoesNotContain("older", saved.RecentQueries);
     }
 
     [Fact]

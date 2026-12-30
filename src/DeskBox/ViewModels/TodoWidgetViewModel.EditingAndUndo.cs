@@ -807,14 +807,7 @@ public sealed partial class TodoWidgetViewModel
             item.Item.SnoozeLastNotifiedAt = null;
             item.Item.GeneratedNextItemId = null;
 
-            if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
-                nextItem is not null)
-            {
-                item.Item.GeneratedNextItemId = nextItem.Id;
-                int currentIndex = Items.IndexOf(item);
-                TodoItemViewModel nextViewModel = CreateItemViewModel(nextItem);
-                Items.Insert(Math.Clamp(currentIndex + 1, 0, Items.Count), nextViewModel);
-            }
+            AddNextOccurrence(item, now);
 
             item.CompletedAt = now;
             item.IsCompleted = true;

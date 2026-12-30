@@ -245,6 +245,120 @@ public sealed class SettingsRoundTripTests : IDisposable
         Assert.Equal(200, current.Settings.SearchMaxResults);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LockedUnchangedPresentationDoesNotBlockUnrelatedSettingsOrRevocation(bool fromHost)
+    {
+        var main = await SeedAsync();
+        string presentation = Path.Combine(Data, SettingsFileCompatibility.PresentationCompanion);
+        byte[] before = File.ReadAllBytes(presentation);
+        using (File.Open(presentation, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            main.Settings.Search.SearchMaxResults = 200;
+            Assert.True(await main.SaveCheckedAsync());
+            Assert.Equal(200, Read()["searchMaxResults"]!.GetValue<int>());
+            var writer = main;
+            if (fromHost)
+            {
+                writer = new SettingsService(Path.Combine(_root, "mirror"));
+                writer.AdoptExternalSnapshot(main.SerializeCurrentSettings());
+            }
+            writer.Settings.DesktopAutoOrganizationEnabled = false;
+            writer.Settings.DesktopAutoOrganizePublicShortcuts = false;
+            Assert.True(fromHost
+                ? await main.ApplyExternalSnapshotAsync(writer.SerializeCurrentSettings())
+                : await main.SaveCheckedAsync());
+            Assert.False(Read()["desktopAutoOrganizePublicShortcuts"]!.GetValue<bool>());
+        }
+        Assert.Equal(before, File.ReadAllBytes(presentation));
+        OldWriter(100);
+        OldWriter(200);
+        var cold = new SettingsService(Data);
+        await cold.LoadAsync();
+        Assert.False(cold.Settings.DesktopAutoOrganizePublicShortcuts);
+        Assert.False(cold.Settings.DesktopAutoOrganizationEnabled);
+        Assert.Equal(200, cold.Settings.SearchMaxResults);
+        Assert.Equal("large", cold.Settings.SearchResultDensity);
+        Assert.True(cold.Settings.SearchOpenOnSingleClick);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task NativeFallbackStillCommitsPresentationAcrossTwoOlderV24Writes(bool native, bool enable)
+    {
+        var main = await SeedAsync();
+        var custom = SettingsCompatibilityFields.Capture(main.Settings).PresentationOnly();
+        string presentation = Path.Combine(Data, SettingsFileCompatibility.PresentationCompanion);
+        if (enable)
+        {
+            SettingsPresentationFields.Defaults.RestorePresentation(main.Settings);
+            Assert.True(await main.SaveCheckedAsync());
+            Assert.False(File.Exists(presentation));
+        }
+        var expected = enable ? custom : SettingsPresentationFields.Defaults;
+        var blocked = File.ReadAllBytes(Extension);
+        using (File.Open(Extension, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            expected.RestorePresentation(main.Settings);
+            Assert.True(await main.SaveCheckedAsync());
+            var snapshot = Read();
+            Assert.Equal(24, snapshot["schemaVersion"]!.GetValue<int>());
+            Assert.False(snapshot.ContainsKey(SettingsFileCompatibility.WriterKey));
+            // The v22-only projection marker is not an actual user cutoff.
+            Assert.Null(snapshot["desktopAutoOrganizationBaselineUtc"]);
+            Assert.True(File.Exists(presentation));
+        }
+        Assert.Equal(blocked, File.ReadAllBytes(Extension));
+        for (int i = 0; i < 2; i++)
+        {
+            var old = Read();
+            foreach (var key in new[] { "searchOpenOnSingleClick", "searchPopupFollowPointer", "searchResultDensity",
+                "searchSolidFollowOpacity", "widgetBackgroundImageTransparency" }) old.Remove(key);
+            if (!native)
+            {
+                old["schemaVersion"] = 22;
+                old[SettingsFileCompatibility.WriterKey] = 24;
+            }
+            old["searchPopupAutoHide"] = true;
+            old["searchMaxResults"] = i == 0 ? 100 : 200;
+            old["desktopAutoOrganizationMasterEnabled"] = false;
+            old["desktopAutoOrganizePublicShortcuts"] = false;
+            File.WriteAllText(Primary + ".next", old.ToJsonString());
+            File.Replace(Primary + ".next", Primary, Primary + ".bak", true);
+        }
+
+        var current = new SettingsService(Data);
+        await current.LoadAsync();
+        Assert.False(current.LoadCommitFailed);
+        Assert.Equal(expected, SettingsCompatibilityFields.Capture(current.Settings).PresentationOnly());
+        Assert.Equal(200, current.Settings.SearchMaxResults);
+        Assert.True(current.Settings.SearchPopupAutoHide);
+        Assert.False(current.Settings.DesktopAutoOrganizePublicShortcuts);
+        Assert.False(current.Settings.DesktopAutoOrganizationEnabled);
+    }
+
+    [Fact]
+    public async Task LockedViewWithoutACompletePrimaryCannotBeAssumedUnchanged()
+    {
+        var main = await SeedAsync();
+        var doc = Read();
+        doc.Remove("widgetBackgroundImageTransparency");
+        string incomplete = doc.ToJsonString();
+        File.WriteAllText(Primary, incomplete);
+        string view = Path.Combine(Data, SettingsFileCompatibility.PresentationCompanion);
+        using (File.Open(view, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            main.Settings.SearchMaxResults = 100;
+            Assert.False(await main.SaveCheckedAsync());
+        }
+        Assert.Equal(incomplete, File.ReadAllText(Primary));
+        Assert.True(await main.SaveCheckedAsync());
+    }
+
     [Fact]
     public async Task AnExplicitLegacyEditNeverEnablesThePublicDesktop()
     {
@@ -398,13 +512,17 @@ public sealed class SettingsRoundTripTests : IDisposable
     {
         await SeedAsync();
         var before = File.ReadAllBytes(Extension);
+        string view = Path.Combine(Data, SettingsFileCompatibility.PresentationCompanion);
+        byte[] viewBefore = File.ReadAllBytes(view);
         var different = SettingsCompatibilityFields.Capture(new AppSettings());
         using (var change = await SettingsFileCompatibility.PrepareAsync(Primary, different))
         {
             Assert.True(change.CanProject);
             Assert.False(File.Exists(Extension));
+            Assert.False(File.Exists(view));
         }
         Assert.Equal(before, File.ReadAllBytes(Extension));
+        Assert.Equal(viewBefore, File.ReadAllBytes(view));
         OldWriter(100);
         var reader = new SettingsService(Data);
         await reader.LoadAsync();

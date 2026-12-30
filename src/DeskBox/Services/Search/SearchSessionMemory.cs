@@ -17,22 +17,25 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
     private static readonly TimeSpan SearchLifetime = TimeSpan.FromMinutes(3);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly object _gate = new();
-    private readonly Dictionary<string, long> _used = new(StringComparer.OrdinalIgnoreCase);
+    private readonly record struct Expiry(long Until, long Version);
+    private readonly Dictionary<string, Expiry> _used = new(StringComparer.OrdinalIgnoreCase);
     private ITimer? _timer;
     private SearchDraft? _draft;
     private SearchPosition? _position;
     private SearchInlineScope _category;
     private double? _answer;
-    private long _draftUntil, _positionUntil, _categoryUntil, _answerUntil;
+    private long _version;
+    private Expiry _draftExpiry, _positionExpiry, _categoryExpiry, _answerExpiry;
 
     internal event Action? Changed;
     private long Now => _clock.GetTimestamp();
-    private long Until(TimeSpan duration) => Now + (long)(duration.TotalSeconds * _clock.TimestampFrequency);
+    private Expiry Lifetime(TimeSpan duration) =>
+        new(Now + (long)(duration.TotalSeconds * _clock.TimestampFrequency), _version);
 
-    internal SearchDraft? Draft { get { lock (_gate) return Now < _draftUntil ? _draft : null; } }
-    internal SearchPosition? Position { get { lock (_gate) return Now < _positionUntil ? _position : null; } }
-    internal SearchInlineScope Category { get { lock (_gate) return Now < _categoryUntil ? _category : SearchInlineScope.None; } }
-    internal double? Answer { get { lock (_gate) return Now < _answerUntil ? _answer : null; } }
+    internal SearchDraft? Draft { get { lock (_gate) return Now < _draftExpiry.Until ? _draft : null; } }
+    internal SearchPosition? Position { get { lock (_gate) return Now < _positionExpiry.Until ? _position : null; } }
+    internal SearchInlineScope Category { get { lock (_gate) return Now < _categoryExpiry.Until ? _category : SearchInlineScope.None; } }
+    internal double? Answer { get { lock (_gate) return Now < _answerExpiry.Until ? _answer : null; } }
 
     internal static bool IsPrivate(string? text)
     {
@@ -84,7 +87,7 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
         lock (_gate)
         {
             _draft = new(kind, body, Math.Clamp(caret, 0, body.Length), schedule?.Snapshot(), prefix);
-            _draftUntil = Until(DraftLifetime);
+            _draftExpiry = Lifetime(DraftLifetime);
             Schedule();
         }
         Changed?.Invoke();
@@ -96,7 +99,7 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
         {
             if (_draft is null || (kind.HasValue && _draft.Kind != kind)) return;
             _draft = null;
-            _draftUntil = 0;
+            _draftExpiry = default;
             Schedule();
         }
         Changed?.Invoke();
@@ -112,7 +115,7 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
         {
             if (_draft?.Body.Trim() == position.Query.Trim()) return;
             _position = position;
-            _positionUntil = Until(SearchLifetime);
+            _positionExpiry = Lifetime(SearchLifetime);
             Schedule();
         }
         Changed?.Invoke();
@@ -126,7 +129,7 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
         lock (_gate)
         {
             _category = scope;
-            _categoryUntil = scope == SearchInlineScope.None ? 0 : Until(SearchLifetime);
+            _categoryExpiry = scope == SearchInlineScope.None ? default : Lifetime(SearchLifetime);
             Schedule();
         }
         Changed?.Invoke();
@@ -144,12 +147,12 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
                 expression = expression.Replace("ans", $"({literal})", StringComparison.OrdinalIgnoreCase);
             }
             _answer = answer;
-            _answerUntil = Until(SearchLifetime);
+            _answerExpiry = Lifetime(SearchLifetime);
             if (SearchCalculatorEvaluator.TryEvaluate(expression, out _))
             {
                 _position = new(expression, SearchSettingsSlice.CategoryAll, ResultSortColumn.Relevance,
                     true, SearchResultFilter.All, null, 0, 0, 0, false, false, IsCalculation: true);
-                _positionUntil = _answerUntil;
+                _positionExpiry = _answerExpiry;
             }
             Schedule();
         }
@@ -158,38 +161,38 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
 
     internal bool WasUsed(string? path)
     {
-        lock (_gate) return path is not null && _used.TryGetValue(path, out long until) && Now < until;
+        lock (_gate) return path is not null && _used.TryGetValue(path, out var expiry) && Now < expiry.Until;
     }
 
     internal void MarkDropped(IEnumerable<string> paths)
     {
         lock (_gate)
         {
-            long until = Until(SearchLifetime);
+            var expiry = Lifetime(SearchLifetime);
             foreach (string path in paths)
             {
                 if (IsPrivate(path)) continue;
                 if (_used.Count >= 512 && !_used.ContainsKey(path))
-                    _used.Remove(_used.MinBy(pair => pair.Value).Key);
-                _used[path] = until;
+                    _used.Remove(_used.MinBy(pair => pair.Value.Until).Key);
+                _used[path] = expiry;
             }
             Schedule();
         }
         Changed?.Invoke();
     }
 
-    internal void Clear()
+    // Capture a boundary, not draft text or file paths. A successful disk clear
+    // expires only entries that existed at the click, even within one clock tick.
+    internal long BeginClear()
     {
-        lock (_gate)
-        {
-            _draft = null;
-            _position = null;
-            _category = SearchInlineScope.None;
-            _answer = null;
-            _used.Clear();
-            _draftUntil = _positionUntil = _categoryUntil = _answerUntil = 0;
-            Schedule();
-        }
+        lock (_gate) return _version++;
+    }
+
+    internal void Clear() => ClearThrough(long.MaxValue);
+
+    internal void ClearThrough(long version)
+    {
+        lock (_gate) RemoveWhere(expiry => expiry.Version <= version);
         Changed?.Invoke();
     }
 
@@ -198,15 +201,20 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
         lock (_gate)
         {
             long now = Now;
-            if (now >= _draftUntil) { _draft = null; _draftUntil = 0; }
-            if (now >= _positionUntil) { _position = null; _positionUntil = 0; }
-            if (now >= _categoryUntil) { _category = SearchInlineScope.None; _categoryUntil = 0; }
-            if (now >= _answerUntil) { _answer = null; _answerUntil = 0; }
-            foreach (string key in _used.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
-                _used.Remove(key);
-            Schedule();
+            RemoveWhere(expiry => now >= expiry.Until);
         }
         Changed?.Invoke();
+    }
+
+    private void RemoveWhere(Func<Expiry, bool> remove)
+    {
+        if (remove(_draftExpiry)) { _draft = null; _draftExpiry = default; }
+        if (remove(_positionExpiry)) { _position = null; _positionExpiry = default; }
+        if (remove(_categoryExpiry)) { _category = SearchInlineScope.None; _categoryExpiry = default; }
+        if (remove(_answerExpiry)) { _answer = null; _answerExpiry = default; }
+        foreach (string key in _used.Where(pair => remove(pair.Value)).Select(pair => pair.Key).ToArray())
+            _used.Remove(key);
+        Schedule();
     }
 
     // A single one-shot timer also evicts private references while the popup is closed.
@@ -214,11 +222,11 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
     {
         long next = long.MaxValue;
         void Include(long deadline) { if (deadline != 0) next = Math.Min(deadline, next); }
-        Include(_draftUntil);
-        Include(_positionUntil);
-        Include(_categoryUntil);
-        Include(_answerUntil);
-        foreach (long deadline in _used.Values) Include(deadline);
+        Include(_draftExpiry.Until);
+        Include(_positionExpiry.Until);
+        Include(_categoryExpiry.Until);
+        Include(_answerExpiry.Until);
+        foreach (var expiry in _used.Values) Include(expiry.Until);
         if (next == long.MaxValue)
         {
             _timer?.Dispose();

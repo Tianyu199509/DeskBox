@@ -32,8 +32,11 @@ public sealed partial class SearchPopupWindow
         SearchResultItem Item,
         SearchResultRowControl Row,
         Point StartPoint,
-        bool IsRightButtonDrag = false);
+        long InputRevision,
+        bool IsRightButtonDrag = false,
+        IReadOnlyList<SearchResultItem>? Selection = null);
     private SearchDragOutCandidate? _dragOutCandidate;
+    private SearchDragOutCandidate? _platformResultSource;
     private SearchResultItem? _pendingCtrlToggleOffOnRelease;
     private bool _dragOutInProgress;
     private bool _suppressNextSearchRightTap;
@@ -57,15 +60,23 @@ public sealed partial class SearchPopupWindow
     private static bool IsCurrentProcessElevatedForDrag() =>
         DragDropPermissionService.IsCurrentProcessElevatedCached();
 
+    private bool IsCurrentDragSource(SearchDragOutCandidate candidate) =>
+        candidate.InputRevision == _resultInputRevision &&
+        ReferenceEquals(candidate.Row.Item, candidate.Item) && CanActivateResult(candidate.Item) &&
+        (candidate.Selection is null || _viewModel.CanUseSelection(candidate.Selection));
+
     private void StartDragOut(SearchDragOutCandidate candidate, PointerRoutedEventArgs e)
     {
         _pendingCtrlToggleOffOnRelease = null;
-        IReadOnlyList<SearchResultItem> draggedItems =
-            SearchResultSelectionPolicy.ResolveDraggedItems(
-                candidate.Item,
-                _viewModel.CurrentResults
-                    .Where(_multiSelectedItems.Contains)
-                    .ToList());
+        var selected = _viewModel.CurrentResults.Where(_multiSelectedItems.Contains).ToList();
+        if (selected.Count != _multiSelectedItems.Count || !IsCurrentDragSource(candidate))
+        {
+            candidate.Row.ClearTransientPointerStates();
+            _dragOutInProgress = false;
+            return;
+        }
+        var draggedItems = SearchResultSelectionPolicy.ResolveDraggedItems(candidate.Item, selected);
+        candidate = candidate with { Selection = draggedItems };
         // Keep the complete selection through the asynchronous availability check.
         string[] draggedPaths = draggedItems
             .Select(result => result.DetailPath)
@@ -87,6 +98,7 @@ public sealed partial class SearchPopupWindow
         {
             UIElement dragSource = candidate.Row;
             _activeDragOutPaths = draggedPaths;
+            _platformResultSource = candidate;
             dragSource.DragStarting += ResultsRow_DragStarting;
             StartExternalDragFadeTimer();
             App.SafeFireAndForget(
@@ -118,7 +130,7 @@ public sealed partial class SearchPopupWindow
         try
         {
             var dragPoint = e.GetCurrentPoint(dragSource);
-            if (!await CheckSearchDragSourcesAsync(draggedPaths)) return;
+            if (!await CheckSearchDragSourcesAsync(draggedPaths) || !IsCurrentDragSource(candidate)) return;
             dropResult = await dragSource.StartDragAsync(dragPoint);
             if (_hasEnteredPlatformDragLoop)
             {
@@ -156,6 +168,7 @@ public sealed partial class SearchPopupWindow
             StopExternalDragFadeTimer(restoreOpacity: !shouldAutoHide);
             FileDragSourceGuardDataObject.ClearActiveManagedRoot();
             dragSource.DragStarting -= ResultsRow_DragStarting;
+            _platformResultSource = null;
             candidate.Row.ClearTransientPointerStates();
             ClearAllResultRowTransientStates();
             _dragOutInProgress = false;
@@ -175,6 +188,11 @@ public sealed partial class SearchPopupWindow
 
     private void ResultsRow_DragStarting(UIElement sender, DragStartingEventArgs args)
     {
+        if (_platformResultSource is not { } candidate || !IsCurrentDragSource(candidate))
+        {
+            args.Cancel = true;
+            return;
+        }
         string[] paths = _activeDragOutPaths ?? [];
         if (paths.Length == 0 || IsCurrentProcessElevatedForDrag())
         {
@@ -272,7 +290,8 @@ public sealed partial class SearchPopupWindow
                 forceCopyOnly,
                 originTag: "search-results",
                 preview: FileIconArtwork.SearchIcon(candidate.Item) ?? FileIconArtwork.Current[FileIconArtwork.Kind.Document],
-                useSecondaryDragButton: candidate.IsRightButtonDrag);
+                useSecondaryDragButton: candidate.IsRightButtonDrag,
+                resultSource: candidate);
             if (dropSucceeded && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
             shouldAutoHide = AutoHideEnabled && dropSucceeded &&
                              !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
@@ -564,7 +583,8 @@ public sealed partial class SearchPopupWindow
         bool forceCopyOnly,
         string originTag,
         ImageSource preview,
-        bool useSecondaryDragButton = false)
+        bool useSecondaryDragButton = false,
+        SearchDragOutCandidate? resultSource = null)
     {
         if (!await CheckSearchDragSourcesAsync(draggedPaths))
         {
@@ -572,6 +592,7 @@ public sealed partial class SearchPopupWindow
             return false;
         }
 
+        if (resultSource is { } source && !IsCurrentDragSource(source)) return false;
         bool hasAppAlias = FileItemDragPackage.ContainsAppExecutionAliasSource(draggedPaths);
         _hasEnteredPlatformDragLoop = true;
 

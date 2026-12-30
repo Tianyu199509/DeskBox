@@ -13,7 +13,10 @@ internal readonly record struct SettingsHostPreferences(
     [property: JsonRequired] RecordingChoice Recording,
     [property: JsonRequired] bool BackupHistory,
     [property: JsonRequired] DesktopChoice Desktop,
-    [property: JsonRequired] ShortcutChoice Shortcut)
+    [property: JsonRequired] ShortcutChoice Shortcut,
+    [property: JsonRequired] bool PrivacyMask,
+    [property: JsonRequired] bool DetailsPane,
+    [property: JsonRequired] bool SortHeader)
 {
     internal static SettingsHostPreferences Read(AppSettings settings)
     {
@@ -27,7 +30,9 @@ internal readonly record struct SettingsHostPreferences(
             new(desktop.DesktopAutoOrganizationEnabled, desktop.DesktopAutoOrganizePersonal,
                 desktop.DesktopAutoOrganizePublicShortcuts, desktop.DesktopAutoOrganizationBaselineUtc,
                 desktop.DesktopPublicShortcutsBaselineUtc),
-            new(desktop.DesktopShortcutAutoUpdateEnabled, desktop.DesktopShortcutAutoUpdateBaselineUtc));
+            new(desktop.DesktopShortcutAutoUpdateEnabled, desktop.DesktopShortcutAutoUpdateBaselineUtc),
+            settings.Search.SearchDesktopPrivacyMask, settings.Search.SearchShowDetailsPane,
+            settings.Search.SearchShowSortHeader);
     }
 }
 
@@ -56,7 +61,10 @@ internal readonly record struct HostPreferenceVersions(
     [property: JsonRequired] long Recording,
     [property: JsonRequired] long Backup,
     [property: JsonRequired] long Desktop,
-    [property: JsonRequired] long Shortcut)
+    [property: JsonRequired] long Shortcut,
+    [property: JsonRequired] long PrivacyMask,
+    [property: JsonRequired] long DetailsPane,
+    [property: JsonRequired] long SortHeader)
 {
     internal HostPreferenceVersions Observe(SettingsHostPreferences before, SettingsHostPreferences after) =>
         new(before.SyncShortcuts == after.SyncShortcuts ? Sync : Sync + 1,
@@ -64,7 +72,10 @@ internal readonly record struct HostPreferenceVersions(
             before.Recording == after.Recording ? Recording : Recording + 1,
             before.BackupHistory == after.BackupHistory ? Backup : Backup + 1,
             before.Desktop == after.Desktop ? Desktop : Desktop + 1,
-            before.Shortcut == after.Shortcut ? Shortcut : Shortcut + 1);
+            before.Shortcut == after.Shortcut ? Shortcut : Shortcut + 1,
+            before.PrivacyMask == after.PrivacyMask ? PrivacyMask : PrivacyMask + 1,
+            before.DetailsPane == after.DetailsPane ? DetailsPane : DetailsPane + 1,
+            before.SortHeader == after.SortHeader ? SortHeader : SortHeader + 1);
 }
 
 internal readonly record struct HostPreferenceStatus(
@@ -78,13 +89,17 @@ internal readonly record struct HostPreferenceCommit(Guid Previous, Guid Next)
 {
     private const string RevisionKey = "hostPreferenceRevision";
     internal const string VersionsKey = "hostPreferenceVersions";
-    private const string Protocol = "preferences-v2";
+    // Both ends must agree on the editable groups before the first preview.
+    // A v2 peer expects a bare GUID. A mismatch in either direction makes
+    // the resident open its matching in-process window instead.
+    internal const string Protocol = "preferences-v3";
+    private const string RevisionPrefix = Protocol + "/";
     internal const string Status = Protocol + "?";
 
     internal static string IncludeRevision(string snapshot, Guid revision, HostPreferenceVersions versions)
     {
         var root = JsonNode.Parse(snapshot)!.AsObject();
-        root[RevisionKey] = revision.ToString("N");
+        root[RevisionKey] = RevisionPrefix + revision.ToString("N");
         root[VersionsKey] = JsonSerializer.SerializeToNode(versions, SettingsJsonContext.Default.HostPreferenceVersions);
         return root.ToJsonString();
     }
@@ -93,7 +108,9 @@ internal readonly record struct HostPreferenceCommit(Guid Previous, Guid Next)
     {
         using var doc = JsonDocument.Parse(snapshot);
         if (!doc.RootElement.TryGetProperty(RevisionKey, out var value) ||
-            value.ValueKind != JsonValueKind.String || !Guid.TryParseExact(value.GetString(), "N", out var id) ||
+            value.ValueKind != JsonValueKind.String || value.GetString() is not { } revision ||
+            !revision.StartsWith(RevisionPrefix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(revision.AsSpan(RevisionPrefix.Length), "N", out var id) ||
             !doc.RootElement.TryGetProperty(VersionsKey, out var versions)) return default;
         try { return (id, versions.Deserialize(SettingsJsonContext.Default.HostPreferenceVersions)); }
         catch (JsonException) { return default; }
@@ -106,7 +123,7 @@ internal readonly record struct HostPreferenceCommit(Guid Previous, Guid Next)
     internal static bool TryUnwrap(ref string body, out HostPreferenceCommit? commit)
     {
         commit = null;
-        if (!body.StartsWith(Protocol, StringComparison.Ordinal)) return true;
+        if (!body.StartsWith("preferences-", StringComparison.Ordinal)) return true;
         string[] parts = body.Split('\n', 4);
         if (parts.Length != 4 || parts[0] != Protocol ||
             !Guid.TryParseExact(parts[1], "N", out var previous) || previous == Guid.Empty ||
@@ -139,8 +156,8 @@ internal readonly record struct HostPreferenceCommit(Guid Previous, Guid Next)
     }
 }
 
-// Carry the editor's last acknowledged values alongside the usual snapshot
-// only on an actual change. No new settings.json keys or migrations. Legacy
+// Carry the editor's last acknowledged values on every negotiated write.
+// No new settings.json keys or migrations. Legacy
 // snapshots and previews have no authority over these settings.
 internal sealed record SettingsHostEdits(SettingsHostPreferences Before, SettingsHostPreferences After,
     HostPreferenceVersions? Versions = null)
@@ -151,7 +168,8 @@ internal sealed record SettingsHostEdits(SettingsHostPreferences Before, Setting
 
     // A resident can change a preference twice before the first request
     // reaches its writer. Equality of the final value cannot authorize
-    // that stale request. Only groups edited by the host need a match.
+    // that stale request. Paths and consent require an exact match. The
+    // three search switches can be merged independently on a receipted write.
     internal bool HasCurrentOrigins(HostPreferenceVersions current) =>
         Versions is { } known &&
         (Before.SyncShortcuts == After.SyncShortcuts || known.Sync == current.Sync) &&
@@ -161,10 +179,17 @@ internal sealed record SettingsHostEdits(SettingsHostPreferences Before, Setting
         (Before.Desktop == After.Desktop || known.Desktop == current.Desktop) &&
         (Before.Shortcut == After.Shortcut || known.Shortcut == current.Shortcut);
 
+    // Direct imports have no receipt with which to reconcile a stale draft.
+    internal bool HasCurrentSearchOrigins(HostPreferenceVersions current) =>
+        (Before.PrivacyMask == After.PrivacyMask || Versions?.PrivacyMask == current.PrivacyMask) &&
+        (Before.DetailsPane == After.DetailsPane || Versions?.DetailsPane == current.DetailsPane) &&
+        (Before.SortHeader == After.SortHeader || Versions?.SortHeader == current.SortHeader);
+
     // A receipt can confirm only the groups this request actually edited.
     // If the user first touched another group while waiting, a concurrent
     // resident edit of that group has no known ordering relative to the
-    // draft. Leave a disagreeing draft pending for explicit reconciliation.
+    // draft. Leave a disagreeing path or consent pending for explicit
+    // reconciliation. Later search edits are tracked by the pending write.
     internal bool CanRebaseDraft(SettingsHostPreferences draft, HostPreferenceStatus observed)
     {
         if (Versions is not { } known) return false;
@@ -197,7 +222,10 @@ internal sealed record SettingsHostEdits(SettingsHostPreferences Before, Setting
             Origin(Before.Recording, After.Recording, draft.Recording, known.Recording != current.Recording),
             Origin(Before.BackupHistory, After.BackupHistory, draft.BackupHistory, known.Backup != current.Backup),
             Origin(Before.Desktop, After.Desktop, draft.Desktop, known.Desktop != current.Desktop),
-            Origin(Before.Shortcut, After.Shortcut, draft.Shortcut, known.Shortcut != current.Shortcut));
+            Origin(Before.Shortcut, After.Shortcut, draft.Shortcut, known.Shortcut != current.Shortcut),
+            Origin(Before.PrivacyMask, After.PrivacyMask, draft.PrivacyMask, known.PrivacyMask != current.PrivacyMask),
+            Origin(Before.DetailsPane, After.DetailsPane, draft.DetailsPane, known.DetailsPane != current.DetailsPane),
+            Origin(Before.SortHeader, After.SortHeader, draft.SortHeader, known.SortHeader != current.SortHeader));
 
     private static T Origin<T>(T before, T attempted, T draft, bool residentChanged) where T : IEquatable<T>
     {
@@ -255,7 +283,10 @@ internal sealed record SettingsHostEdits(SettingsHostPreferences Before, Setting
         root.TryGetProperty("desktopAutoOrganizationBaselineUtc", out _) &&
         root.TryGetProperty("desktopPublicShortcutsBaselineUtc", out _) &&
         root.TryGetProperty("desktopShortcutAutoUpdateEnabled", out _) &&
-        root.TryGetProperty("desktopShortcutAutoUpdateBaselineUtc", out _);
+        root.TryGetProperty("desktopShortcutAutoUpdateBaselineUtc", out _) &&
+        root.TryGetProperty("searchDesktopPrivacyMask", out _) &&
+        root.TryGetProperty("searchShowDetailsPane", out _) &&
+        root.TryGetProperty("searchShowSortHeader", out _);
 
     internal bool Matches(SettingsHostPreferences live)
     {
@@ -281,9 +312,9 @@ internal sealed record SettingsHostEdits(SettingsHostPreferences Before, Setting
         // last target) in both the file and the live graph.
         var start = staged?.Choices ?? edits?.Before ?? live;
         var end = staged.HasValue ? live : edits?.After ?? live;
-        var origin = staged?.Versions ?? default;
+        var origin = staged?.Versions ?? current;
         bool TakeLive<T>(T a, T b, bool edited) where T : IEquatable<T> =>
-            staged.HasValue ? edited || !a.Equals(b) : a.Equals(b);
+            edited || (staged.HasValue ? !a.Equals(b) : a.Equals(b));
         if (TakeLive(start.SyncShortcuts, end.SyncShortcuts, origin.Sync != current.Sync))
             candidate.FileWidget.SyncMappedWidgetShortcuts = live.SyncShortcuts;
         if (TakeLive(start.ExportRoot, end.ExportRoot, origin.Export != current.Export))
@@ -296,6 +327,16 @@ internal sealed record SettingsHostEdits(SettingsHostPreferences Before, Setting
         }
         if (TakeLive(start.BackupHistory, end.BackupHistory, origin.Backup != current.Backup))
             candidate.Clipboard.ClipboardIncludeInAutomaticBackup = live.BackupHistory;
+        // If a widget click overtook the request, keep that switch while
+        // committing the rest. Closing the host allows only one final write.
+        // On publication compare against the later, staged clocks instead.
+        var searchOrigin = staged?.Versions ?? edits?.Versions ?? current;
+        if (TakeLive(start.PrivacyMask, end.PrivacyMask, searchOrigin.PrivacyMask != current.PrivacyMask))
+            candidate.Search.SearchDesktopPrivacyMask = live.PrivacyMask;
+        if (TakeLive(start.DetailsPane, end.DetailsPane, searchOrigin.DetailsPane != current.DetailsPane))
+            candidate.Search.SearchShowDetailsPane = live.DetailsPane;
+        if (TakeLive(start.SortHeader, end.SortHeader, searchOrigin.SortHeader != current.SortHeader))
+            candidate.Search.SearchShowSortHeader = live.SortHeader;
         var desktop = candidate.DesktopOrganization;
         if (TakeLive(start.Desktop, end.Desktop, origin.Desktop != current.Desktop))
         {

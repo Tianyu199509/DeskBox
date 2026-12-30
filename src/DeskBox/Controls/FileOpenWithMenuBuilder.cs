@@ -10,7 +10,8 @@ namespace DeskBox.Controls;
 internal static class FileOpenWithMenuBuilder
 {
     internal static OpenWithMenuPayload? Build(WidgetItem item, FrameworkElement root, string chooseLabel,
-        Func<Task> chooseAsync, Action onFailure, CancellationToken cancellationToken = default)
+        Func<Task> chooseAsync, Action onFailure, CancellationToken cancellationToken = default,
+        Func<bool>? canInvoke = null)
     {
         if (item.IsFolder ||
             !ShellOpenWithHelper.SupportsOpenWith(item.Path))
@@ -46,6 +47,7 @@ internal static class FileOpenWithMenuBuilder
             iconPairs.Add((appItem, app));
             appItem.Click += async (_, _) =>
             {
+                if (canInvoke?.Invoke() == false) return;
                 string path = item.Path;
                 if (!await ShellLaunchService.TryInvokeRecommendedAppAsync(path, capturedAssocName, capturedUiName))
                 {

@@ -67,8 +67,11 @@ public sealed partial class SearchPopupWindow
             var forget = new MenuFlyoutItem { Text = T("Search.Resume.ClearChoices") };
             forget.Click += async (_, _) =>
             {
-                _viewModel.ClearApplicationChoices();
-                await _viewModel.RefreshSearchAsync();
+                long revision = _resultInputRevision;
+                bool saved = await _viewModel.ClearApplicationChoicesAsync();
+                if (_isWindowClosed || !IsPopupVisible) return;
+                if (!saved) ShowTransientStatus(T("Content.WriteFailed"));
+                else if (revision == _resultInputRevision) await _viewModel.RefreshSearchAsync();
             };
             menu.Items.Add(forget);
         }
