@@ -72,6 +72,7 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
 
     public event Action<IReadOnlySet<IntPtr>>? OccludedMonitorsChanged;
     public event Action? ForegroundWindowChanged;
+    internal event Action? WindowMinimizing;
     internal event Action? DesktopLayerEventsSettled;
 
     public MonitorOcclusionTracker(
@@ -528,6 +529,16 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
             if (eventType == EventSystemForeground)
             {
                 instance.ScheduleForegroundChangedNotification();
+            }
+            else if (eventType == EventSystemMinimizeStart && instance.WindowMinimizing is not null)
+            {
+                // Start the desktop material before the trailing visibility
+                // check without enumerating windows on the hook thread.
+                instance._dispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!instance._disposed && !instance._paused && instance._occludedMonitors.Count != 0)
+                        instance.WindowMinimizing?.Invoke();
+                });
             }
 
             instance.ScheduleDebouncedEvaluation();

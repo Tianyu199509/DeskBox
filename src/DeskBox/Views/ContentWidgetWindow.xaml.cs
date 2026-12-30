@@ -1267,11 +1267,13 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
     {
         // A commit of an empty, newly reattached tree is not a painted frame.
         // Wait behind the cloak before starting the GPU and HWND clocks together.
+        Task glassFrame = WaitForGlassFrameAsync();
         if (NeedsColdTrayFrame)
         {
             NeedsColdTrayFrame = false;
             await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
         }
+        await glassFrame;
         await TrayAnimation.WaitForVisualCommitAsync();
     }
 
@@ -1407,6 +1409,7 @@ IsHideAnimationRunning = true;
         _isHidePrepared = true;
         SetTrayHideInputSuppressed(true);
         Visible = false;
+        UpdateGlassPresentation();
         NotifyCompactHostVisibilityChanged(false);
         UpdatePersistedVisibility(isVisible: false, persistVisibility);
 
@@ -1637,6 +1640,7 @@ IsHideAnimationRunning = true;
             Win32Helper.ClearWindowTopMost(HWnd);
         }
 
+        UpdateGlassPresentation();
         if (releaseBackdrop)
         {
             RecordHideStage("backdrop", started);

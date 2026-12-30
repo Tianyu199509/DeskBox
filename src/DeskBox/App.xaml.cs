@@ -1467,6 +1467,8 @@ public partial class App : Application
                 });
             await settingsLoadTask;
             WidgetTextShadow.SetEnabled(SettingsService.Settings.WidgetShell.WidgetTextShadowEnabled);
+            if (SettingsService.Settings.WidgetShell.WidgetMaterialType == SettingsService.WidgetMaterialTypeLiquidGlass)
+                LiquidGlassDevice.Precompile();
             // Runs only on the launch that applied a full restore, before the
             // backup options refresh below so a rebased snapshot folder is the
             // one this session uses. The await is accepted because restore

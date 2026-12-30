@@ -985,7 +985,10 @@ public abstract partial class WidgetWindowBase
         }
 
         _isInteractionBackdropDowngraded = false;
-        ReleaseLiquidGlass();
+        if (SettingsService.Settings.WidgetMaterialType == SettingsService.WidgetMaterialTypeLiquidGlass)
+            UpdateGlassPresentation();
+        else
+            ReleaseLiquidGlass();
         _pendingMica = null;
         _micaMonitor = null;
         SetMicaTexture(null, false, false, 0);

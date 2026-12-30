@@ -18,6 +18,7 @@ internal sealed unsafe class LiquidGlassDevice : IDisposable
         public float Radius, Dpi, Strength, Opacity;
         public Vector3 Tint;
         public float Dark, Blur;
+        public Vector2 PyramidScale;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -42,18 +43,37 @@ internal sealed unsafe class LiquidGlassDevice : IDisposable
         public uint Width, Height, Mips, Layers, Format, Samples, Quality, Usage, Bind, CpuAccess, Misc;
     }
 
+    private const int MaxLevels = 8;
+    private const uint PyramidFormat = (uint)Windows.Graphics.DirectX.DirectXPixelFormat.R10G10B10A2UIntNormalized;
     private static readonly Guid Texture2D = new("6F15AAF2-D208-4E89-9AB4-489535D34F9C");
     private static readonly Guid SurfaceInterop = new("2D6355C2-AD57-4EAE-92E4-4C3EFF65D578");
     private static readonly Guid DxgiAccess = new("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1");
-    private static readonly Lazy<(byte[] Vertex, byte[] Pixel, byte[] Downsample)> Shaders = new(CompileShaders);
+    private static readonly Lazy<(byte[] Vertex, byte[] Pixel, byte[] Gaussian)> Shaders = new(CompileShaders);
 
-    private nint _device, _context, _vertex, _pixel, _downsample, _sampler, _constants;
-    private nint _pyramidView, _pyramidTarget, _original;
-    private bool _pyramidReady;
+    private nint _device, _context, _vertex, _pixel, _reduce, _sampler, _constants;
+    private nint _pyramidView, _original;
+    private struct Level
+    {
+        public nint Source, Target;
+        public Lens Filter;
+    }
+    private Level[] _levels = [];
+    private int _readyLevels;
     private uint _width, _height;
+    private Vector2 _pyramidScale;
     internal IDirect3DDevice CaptureDevice { get; private set; } = null!;
 
     private LiquidGlassDevice() { }
+
+    internal static void Precompile()
+    {
+        // CPU work only. Never start capture or create a D3D device at login.
+        _ = Task.Run(() =>
+        {
+            try { _ = Shaders.Value; }
+            catch (Exception) { /* Create observes the same Lazy exception and applies fallback. */ }
+        });
+    }
 
     internal static LiquidGlassDevice Create()
     {
@@ -119,7 +139,7 @@ internal sealed unsafe class LiquidGlassDevice : IDisposable
         var code = Shaders.Value;
         _vertex = CreateShader(12, code.Vertex); // ID3D11Device::CreateVertexShader
         _pixel = CreateShader(15, code.Pixel);   // ID3D11Device::CreatePixelShader
-        _downsample = CreateShader(15, code.Downsample);
+        _reduce = CreateShader(15, code.Gaussian);
         var desc = new SamplerDesc
         {
             Filter = 0x15, AddressU = 3, AddressV = 3, AddressW = 3, // linear, clamp
@@ -150,7 +170,7 @@ internal sealed unsafe class LiquidGlassDevice : IDisposable
             ?? throw new InvalidOperationException("Missing glass shader.");
         byte[] source = new byte[stream.Length];
         stream.ReadExactly(source);
-        return (Compile("Vertex", "vs_5_0"), Compile("Pixel", "ps_5_0"), Compile("Downsample", "ps_5_0"));
+        return (Compile("Vertex", "vs_5_0"), Compile("Pixel", "ps_5_0"), Compile("GaussianReduce", "ps_5_0"));
 
         byte[] Compile(string entry, string profile)
         {
@@ -171,29 +191,53 @@ internal sealed unsafe class LiquidGlassDevice : IDisposable
         }
     }
 
-    private nint CreateView(int slot, nint texture)
+    private nint CreateView(int slot, nint texture, int mip = -1)
     {
+        // D3D11_{SRV,RTV}_DIMENSION_TEXTURE2D = 4. For an SRV the final
+        // argument limits access to a single mip, for an RTV it is unused.
+        uint* viewDesc = stackalloc uint[6] { PyramidFormat, 4, (uint)Math.Max(0, mip), 1, 0, 0 };
         var create = (delegate* unmanaged[Stdcall]<nint, nint, nint, out nint, int>)Methods(_device)[slot];
-        Marshal.ThrowExceptionForHR(create(_device, texture, 0, out nint view));
+        Marshal.ThrowExceptionForHR(create(_device, texture, mip < 0 ? 0 : (nint)viewDesc, out nint view));
         return view;
     }
 
-    // The optional half-resolution pyramid adds about 4.7 MiB at 2560x1440,
-    // independent of the number of visible widgets.
-    private void CreatePyramid(uint width, uint height)
+    // Pad at the right/bottom with clamp samples. Even on an odd-sized desktop
+    // every reduction must land halfway between texels, not drift out of phase.
+    internal static uint FirstLevelSize(uint pixels)
     {
+        const uint alignment = 1u << MaxLevels;
+        return ((pixels + alignment - 1) / alignment) * (alignment / 2);
+    }
+
+    // The optional 10-bit pyramid adds 5 MiB at 2560x1440, shared by all panes.
+    private void CreatePyramid()
+    {
+        uint width = FirstLevelSize(_width), height = FirstLevelSize(_height);
+        _pyramidScale = new(_width / (2f * width), _height / (2f * height));
+        _levels = new Level[MaxLevels];
         var desc = new TextureDesc
         {
-            Width = width, Height = height, Mips = 5, Layers = 1, Samples = 1,
-            Format = (uint)Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized,
-            Bind = 0x28, Misc = 1 // shader resource + render target, generate mips
+            Width = width, Height = height, Mips = (uint)_levels.Length, Layers = 1, Samples = 1,
+            Format = PyramidFormat,
+            Bind = 0x28 // shader resource + render target
         };
         var create = (delegate* unmanaged[Stdcall]<nint, TextureDesc*, nint, out nint, int>)Methods(_device)[5];
         Marshal.ThrowExceptionForHR(create(_device, &desc, 0, out nint pyramid));
         try
         {
             _pyramidView = CreateView(7, pyramid);
-            _pyramidTarget = CreateView(9, pyramid);
+            uint inputWidth = _width, inputHeight = _height;
+            for (int i = 0; i < _levels.Length; i++)
+            {
+                ref Level level = ref _levels[i];
+                // Read only the previous subresource, never the active target.
+                if (i > 0) level.Source = CreateView(7, pyramid, i - 1);
+                level.Target = CreateView(9, pyramid, i);
+                level.Filter.Texel = new(1f / inputWidth, 1f / inputHeight);
+                inputWidth = width >> i;
+                inputHeight = height >> i;
+                level.Filter.Extent = new(inputWidth, inputHeight);
+            }
         }
         finally { Marshal.Release(pyramid); }
     }
@@ -201,8 +245,8 @@ internal sealed unsafe class LiquidGlassDevice : IDisposable
     internal void SetFrame(Direct3D11CaptureFrame frame)
     {
         var size = frame.ContentSize;
-        _width = ((uint)size.Width + 1) / 2;
-        _height = ((uint)size.Height + 1) / 2;
+        _width = (uint)size.Width;
+        _height = (uint)size.Height;
         using var surface = frame.Surface;
         nint access = Query(((IWinRTObject)surface).NativeObject.ThisPtr, DxgiAccess);
         try
@@ -213,22 +257,36 @@ internal sealed unsafe class LiquidGlassDevice : IDisposable
             {
                 Release(ref _original);
                 _original = CreateView(7, texture);
-                _pyramidReady = false;
+                _readyLevels = 0;
             }
             finally { Marshal.Release(texture); }
         }
         finally { Marshal.Release(access); }
     }
 
+    // Match the variance of GaussianReduce + cubic reconstruction in HLSL.
+    // Include the second level in the blend even at exact LOD boundaries.
+    internal static int RequiredLevels(float sigma)
+    {
+        if (sigma <= 1) return 0;
+        const float variance = 0.97970708f / 3;
+        const float first = 4 * (variance + 1f / 3);
+        float lod = 0.5f * MathF.Log2((sigma * sigma + variance) / first);
+        return Math.Clamp(2 + (int)MathF.Floor(lod + 0.0001f), 1, MaxLevels);
+    }
+
     internal void Draw(CompositionDrawingSurface surface, Lens lens)
     {
-        if (lens.Blur > 0 && !_pyramidReady)
+        int needed = RequiredLevels(24 * lens.Blur * lens.Dpi);
+        if (needed > 0 && _pyramidView == 0) CreatePyramid();
+        lens.PyramidScale = _pyramidScale;
+        // A frame is shared across all panes. Moving a pane or decreasing
+        // the slider only samples levels already built for that frame.
+        while (_readyLevels < Math.Min(needed, _levels.Length))
         {
-            if (_pyramidView == 0) CreatePyramid(_width, _height);
-            DrawPass(_pyramidTarget, _original, _downsample, new Lens { Extent = new(_width, _height) });
-            // ID3D11DeviceContext::GenerateMips
-            ((delegate* unmanaged[Stdcall]<nint, nint, void>)Methods(_context)[54])(_context, _pyramidView);
-            _pyramidReady = true;
+            ref Level level = ref _levels[_readyLevels];
+            DrawPass(level.Target, _readyLevels == 0 ? _original : level.Source, _reduce, level.Filter);
+            _readyLevels++;
         }
         nint interop = Query(((IWinRTObject)surface).NativeObject.ThisPtr, SurfaceInterop);
         try
@@ -294,12 +352,24 @@ internal sealed unsafe class LiquidGlassDevice : IDisposable
         value = 0;
     }
 
-    public void Dispose()
+    internal void ReleaseFrame()
     {
         Release(ref _original);
         Release(ref _pyramidView);
-        Release(ref _pyramidTarget);
-        Release(ref _downsample);
+        foreach (ref Level level in _levels.AsSpan())
+        {
+            Release(ref level.Source);
+            Release(ref level.Target);
+        }
+        _levels = [];
+        _readyLevels = 0;
+        _pyramidScale = default;
+    }
+
+    public void Dispose()
+    {
+        ReleaseFrame();
+        Release(ref _reduce);
         Release(ref _constants);
         Release(ref _sampler);
         Release(ref _pixel);

@@ -3,6 +3,7 @@ using DeskBox.Platform;
 using DeskBox.Services;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml.Hosting;
+using Presentation = DeskBox.Services.LiquidGlassScene.Presentation;
 
 namespace DeskBox.Views;
 
@@ -17,7 +18,7 @@ public abstract partial class WidgetWindowBase
     private void UpdateLiquidGlass(BackdropSignature style)
     {
         var shell = SettingsService.Settings.WidgetShell;
-        if (style.MaterialType != WidgetMaterialKinds.LiquidGlass || IsBackdropOccluded ||
+        if (style.MaterialType != WidgetMaterialKinds.LiquidGlass ||
             style.SurfaceOpacity <= 0 ||
             WidgetBackgroundModeKinds.Normalize(shell.WidgetBackgroundMode) != WidgetBackgroundModeKinds.Material ||
             WidgetBackgroundCustomization.HasCustomBackground(Config) ||
@@ -32,7 +33,23 @@ public abstract partial class WidgetWindowBase
             ElementCompositionPreview.GetElementVisual(WidgetShellControl.BackgroundSurface).Compositor, QueueGlassRebind);
         _glassStyle = style;
         UpdateLiquidGlassBounds();
+        UpdateGlassPresentation();
         if (_glassPane.Brush is null) DetachGlassBrush();
+    }
+
+    protected void UpdateGlassPresentation()
+    {
+        _glassPane?.Present(!IsWindowVisibleForBackdrop ? Presentation.Hidden :
+            IsHideAnimationRunning || IsTrayShowAnimationInFlight ? Presentation.Animating :
+            IsBackdropOccluded ? Presentation.Covered : Presentation.Visible);
+    }
+
+    protected async Task WaitForGlassFrameAsync()
+    {
+        if (_glassPane is null) return;
+        Task ready = _glassPane.WaitForFirstDrawAsync();
+        // A stalled desktop source must never hold windows behind the cloak.
+        if (!ready.IsCompleted) await Task.WhenAny(ready, Task.Delay(HasLiquidGlass ? 50 : 100));
     }
 
     private void QueueGlassRebind()
@@ -40,7 +57,7 @@ public abstract partial class WidgetWindowBase
         // The shared scene may still be iterating the other panes.
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_glassPane is not null && !IsClosing && IsWindowVisibleForBackdrop && !IsHideAnimationRunning)
+            if (_glassPane is not null && !IsClosing && IsWindowVisibleForBackdrop)
                 ApplyBackdropPreference();
         });
     }

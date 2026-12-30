@@ -13,6 +13,7 @@ cbuffer Lens : register(b0)
     float3 tint;
     float dark;
     float blur;
+    float2 pyramidScale;
 };
 
 Texture2D backdrop : register(t0);
@@ -24,34 +25,81 @@ float4 Vertex(uint id : SV_VertexID) : SV_Position
     return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1);
 }
 
-// Adjacent screen pixels are averaged on the GPU before any lens is drawn.
-// The entire pyramid is shared by all widgets, including during a drag.
-float4 Downsample(float4 position : SV_Position) : SV_Target
+// A separable Gaussian evaluated as the outer product of two 1D kernels.
+// Pair adjacent texels with bilinear filtering on both axes, so the whole
+// convolution takes nine reads and needs no intermediate render target.
+float3 gaussian(Texture2D source, float2 uv, float2 stepUV, float side)
 {
-    return backdrop.SampleLevel(linearClamp, position.xy / extent, 0);
+    float center = 1 - 2 * side;
+    float2 dx = float2(stepUV.x, 0);
+    float2 dy = float2(0, stepUV.y);
+    float3 middle = source.SampleLevel(linearClamp, uv, 0).rgb;
+    float3 axes = source.SampleLevel(linearClamp, uv - dx, 0).rgb
+                + source.SampleLevel(linearClamp, uv + dx, 0).rgb
+                + source.SampleLevel(linearClamp, uv - dy, 0).rgb
+                + source.SampleLevel(linearClamp, uv + dy, 0).rgb;
+    float3 corners = source.SampleLevel(linearClamp, uv - dx - dy, 0).rgb
+                   + source.SampleLevel(linearClamp, uv + dx - dy, 0).rgb
+                   + source.SampleLevel(linearClamp, uv - dx + dy, 0).rgb
+                   + source.SampleLevel(linearClamp, uv + dx + dy, 0).rgb;
+    return middle * (center * center) + axes * (center * side) + corners * (side * side);
 }
 
-// Match the spacing to a filtered mip so fine textures never form repeated
-// dots. Sample a sharper level at the lip, where the scene is compressed.
-float3 softSample(float2 uv, float spread)
+// Apply the low-pass filter BEFORE each 2:1 reduction. Texel centers are
+// at +/-0.5, 1.5 and 2.5. For g(x) = exp(-x*x/2), each outer pair carries
+// (g(1.5)+g(2.5))/sum(g) and samples at 1.5 + g(2.5)/(g(1.5)+g(2.5)).
+float4 GaussianReduce(float4 position : SV_Position) : SV_Target
 {
-    // Clear glass bypasses the half-resolution pyramid entirely.
-    float3 rgb = 0;
-    [branch] if (spread > 0)
+    float2 uv = position.xy * (2 * texel);
+    return float4(gaussian(backdrop, uv, texel * 1.61920292, 0.14730774), 1);
+}
+
+// Cubic B-spline reconstruction has continuous slopes. Group the four
+// non-negative weights on each axis into two bilinear reads per row.
+// This avoids visible texel-sized steps along diagonal highlights.
+float3 reconstruct(float2 uv, float level)
+{
+    float2 stepUV = texel * exp2(1 + level);
+    float2 pos = uv / stepUV - 0.5;
+    float2 f = frac(pos);
+    float2 inv = 1 - f;
+    float2 high = (1 + f * (3 + f * (3 - 2 * f))) / 6;
+    float2 base = floor(pos) + 0.5;
+    float2 lo = (base - inv * inv * inv / (6 * (1 - high))) * stepUV * pyramidScale;
+    float2 hi = (base + 1 + f * f * f / (6 * high)) * stepUV * pyramidScale;
+    float3 a = backdrop.SampleLevel(linearClamp, lo, level).rgb;
+    float3 b = backdrop.SampleLevel(linearClamp, float2(hi.x, lo.y), level).rgb;
+    float3 c = backdrop.SampleLevel(linearClamp, float2(lo.x, hi.y), level).rgb;
+    float3 d = backdrop.SampleLevel(linearClamp, hi, level).rgb;
+    return lerp(lerp(a, b, high.x), lerp(c, d, high.x), high.y);
+}
+
+float3 softSample(float2 uv, float sigma)
+{
+    // Each reduction adds 0.979707 px² of variance at its input scale.
+    // Include 1/3 texel² for the cubic reconstruction at the chosen level.
+    const float variance = 0.97970708 / 3;
+    const float base = 4 * (variance + 1.0 / 3);
+    float lod = 0.5 * log2((sigma * sigma + variance) / base);
+    float3 color;
+    [branch] if (sigma <= 0)
+        color = original.SampleLevel(linearClamp, uv, 0).rgb;
+    else if (lod >= 0)
     {
-        float lod = log2(max(1, spread * 0.57));
-        float2 delta = texel * spread * 0.64;
-        rgb = 2 * backdrop.SampleLevel(linearClamp, uv, lod).rgb;
-        rgb += backdrop.SampleLevel(linearClamp, uv + delta, lod).rgb;
-        rgb += backdrop.SampleLevel(linearClamp, uv - delta, lod).rgb;
-        delta.y = -delta.y;
-        rgb += backdrop.SampleLevel(linearClamp, uv + delta, lod).rgb;
-        rgb += backdrop.SampleLevel(linearClamp, uv - delta, lod).rgb;
-        rgb *= 1.0 / 6;
+        float level = floor(lod);
+        color = lerp(reconstruct(uv, level), reconstruct(uv, level + 1), frac(lod));
     }
-    [branch] if (spread < 2)
-        rgb = lerp(original.SampleLevel(linearClamp, uv, 0).rgb, rgb, spread * 0.5);
-    return rgb;
+    else
+    {
+        // Below the first level, convolve the original at native resolution.
+        float w1 = exp(-0.5 / max(0.0001, sigma * sigma));
+        float w2 = w1 * w1 * w1 * w1;
+        float pair = w1 + w2;
+        color = gaussian(original, uv, texel * (1 + w2 / max(pair, 1e-8)), pair / (1 + 2 * pair));
+        [branch] if (sigma > 1)
+            color = lerp(color, reconstruct(uv, 0), smoothstep(1, sqrt(base - variance), sigma));
+    }
+    return color;
 }
 
 float4 Pixel(float4 position : SV_Position) : SV_Target
@@ -94,6 +142,7 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
                                          softSample(uv + fringe, spread * 0.56).b), weight);
     }
 
+    float3 filtered = color;
     // Compress the end of the luminance range that competes with text.
     // A dark wallpaper retains its chroma in dark mode and vice versa.
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
@@ -115,6 +164,11 @@ float4 Pixel(float4 position : SV_Position) : SV_Target
     float reflection = 0.035 * illumination + 0.046 * edge * edge * glint
                      + lip * (0.095 + 0.54 * glint) + exp2(-depth * 0.88) * 0.06;
     color = lerp(color, lerp(color, 1, 0.86), saturate(reflection));
-    float alpha = opacity * (1.58 - 0.58 * opacity) * saturate(distanceInside + 0.5);
-    return float4(saturate(color) * alpha, alpha);
+    // DWM composites the unfiltered wallpaper behind a translucent pane.
+    // As blur increases, supply the filtered background for that contribution
+    // so sharp lines do not leak back through. Keep tint independent and
+    // taper to the unmodified desktop at full transparency or zero blur.
+    float alpha = opacity * (1.58 - 0.58 * opacity);
+    float fill = (1 - alpha) * smoothstep(0, 0.65, alpha) * smoothstep(0, 2, spread);
+    return float4(saturate(color) * alpha + filtered * fill, alpha + fill) * saturate(distanceInside + 0.5);
 }

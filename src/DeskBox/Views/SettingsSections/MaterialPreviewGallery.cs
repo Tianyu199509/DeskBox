@@ -57,7 +57,7 @@ internal sealed class MaterialPreviewGallery : IDisposable
     private Brush? _background;
     private WriteableBitmap? _acrylicWallpaper;
     private WriteableBitmap? _glassWallpaper;
-    private WriteableBitmap? _glassSoftWallpaper;
+    private LiquidGlassPreview? _glassPreview;
     private WriteableBitmap? _micaWallpaper;
     private int _columns;
 
@@ -265,7 +265,6 @@ internal sealed class MaterialPreviewGallery : IDisposable
             var detail = new Border { IsHitTestVisible = false };
             if (choice == WidgetMaterialKinds.LiquidGlass)
             {
-                detail.Child = new Border();
                 detail.BorderThickness = new Thickness(1);
                 detail.BorderBrush = new LinearGradientBrush
                 {
@@ -316,24 +315,13 @@ internal sealed class MaterialPreviewGallery : IDisposable
     {
         _acrylicWallpaper = acrylic;
         _glassWallpaper = null;
-        _glassSoftWallpaper = null;
-        if (source is WriteableBitmap sample && acrylic is not null &&
+        _glassPreview = null;
+        if (source is WriteableBitmap sample &&
             _tiles.Any(tile => tile.Choice == WidgetMaterialKinds.LiquidGlass))
         {
-            // Bake both endpoints once. The slider crossfades these small images
-            // without decoding the wallpaper or rebuilding a brush per tick.
-            byte[] raw = sample.PixelBuffer.ToArray();
-            _glassWallpaper = Swatch(raw);
-            _glassSoftWallpaper = Swatch(acrylic.PixelBuffer.ToArray());
-
-            WriteableBitmap Swatch(byte[] softened)
-            {
-                var pixels = LiquidGlassPreview.Create(raw, softened, sample.PixelWidth, sample.PixelHeight);
-                var bitmap = new WriteableBitmap(LiquidGlassPreview.Width, LiquidGlassPreview.Height);
-                pixels.AsBuffer().CopyTo(bitmap.PixelBuffer);
-                bitmap.Invalidate();
-                return bitmap;
-            }
+            _glassPreview = new(sample.PixelBuffer.ToArray(), sample.PixelWidth, sample.PixelHeight);
+            _glassWallpaper = new WriteableBitmap(LiquidGlassPreview.Width, LiquidGlassPreview.Height);
+            RefreshGlassPreview();
         }
         _background = source is not null
             ? new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill }
@@ -345,15 +333,20 @@ internal sealed class MaterialPreviewGallery : IDisposable
         }
     }
 
+    private void RefreshGlassPreview()
+    {
+        if (_glassWallpaper is null || _glassPreview is null ||
+            !_glassPreview.TryRender(_editor.GlassBlur, out var pixels)) return;
+        pixels.AsBuffer().CopyTo(_glassWallpaper.PixelBuffer);
+        _glassWallpaper.Invalidate();
+    }
+
     private void SetDetail(Border detail, string choice)
     {
         if (choice == WidgetMaterialKinds.LiquidGlass)
         {
             detail.Background = _glassWallpaper is null ? null :
                 new ImageBrush { ImageSource = _glassWallpaper, Stretch = Stretch.Fill };
-            if (detail.Child is Border soft)
-                soft.Background = _glassSoftWallpaper is null ? null :
-                    new ImageBrush { ImageSource = _glassSoftWallpaper, Stretch = Stretch.Fill };
             return;
         }
         var image = choice is WidgetMaterialKinds.Mica or WidgetMaterialKinds.MicaAlt
@@ -404,11 +397,7 @@ internal sealed class MaterialPreviewGallery : IDisposable
                 tile.Surface.Opacity = effects ? _editor.PreviewOpacity(kind) : 1;
                 lens.CornerRadius = tile.Surface.CornerRadius;
                 lens.Opacity = effects ? 0.92 - 0.34 * _editor.MaterialIntensity : 0;
-                if (lens.Child is Border soft)
-                {
-                    soft.CornerRadius = tile.Surface.CornerRadius;
-                    soft.Opacity = Math.Sqrt(_editor.GlassBlur);
-                }
+                RefreshGlassPreview();
             }
             else if (effects && _showingExample && _micaWallpaper is not null &&
                 kind is WidgetMaterialKinds.Mica or WidgetMaterialKinds.MicaAlt &&

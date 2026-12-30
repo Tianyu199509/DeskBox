@@ -1145,6 +1145,7 @@ public sealed partial class ContentWidgetWindow
     {
         InvalidateWindowInteractions();
         Visible = true;
+        _isSuspendedForMonitorOcclusion = false;
         SuppressAppWindowCompactVisibilityNotification = true;
         try
         {
@@ -1224,6 +1225,7 @@ public sealed partial class ContentWidgetWindow
 
         if (wasTrayShowInFlight)
         {
+            UpdateGlassPresentation();
             CompleteDeferredCompactHostShow();
             RecoverCustomBackgroundIfReleased();
             UpdateCustomPanoramaViewport();
@@ -1325,10 +1327,9 @@ public sealed partial class ContentWidgetWindow
     internal void SuspendContentForMonitorOcclusion()
     {
         _isSuspendedForMonitorOcclusion = true;
-        if (SettingsService.Settings.WidgetShell.WidgetMaterialType == SettingsService.WidgetMaterialTypeLiquidGlass)
-            ApplyBackdropPreference();
         WidgetShellControl.SuspendVisualActivity();
         NotifyVisibleContentSuspended();
+        UpdateGlassPresentation();
     }
 
     internal void ResumeContentFromMonitorOcclusion()

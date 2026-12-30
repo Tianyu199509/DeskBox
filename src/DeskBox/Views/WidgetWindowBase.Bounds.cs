@@ -1400,6 +1400,14 @@ public abstract partial class WidgetWindowBase
         {
             UpdateCustomPanoramaViewport();
         }
+        else if ((args.DidPositionChange || args.DidSizeChange) &&
+                 _glassPane is { IsActive: true } && !_isCollapseAnimationRendering && !IsClosing)
+        {
+            // The HWND moves during a tray slide. Share the pending scene draw
+            // with frame arrivals, without refreshing the rest of the backdrop.
+            if (args.DidSizeChange) UpdateLiquidGlassBounds();
+            else _glassPane.MoveTo(sender.Position);
+        }
 
         if (IsApplyingBounds ||
             TrayAnimation.IsApplyingBounds ||

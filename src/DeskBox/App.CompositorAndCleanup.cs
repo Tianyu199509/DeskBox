@@ -13,6 +13,7 @@ public partial class App
             IsInProcessDeskBoxWindow);
         _monitorOcclusionTracker.OccludedMonitorsChanged += OnOccludedMonitorsChanged;
         _monitorOcclusionTracker.ForegroundWindowChanged += OnDesktopForegroundWindowChanged;
+        _monitorOcclusionTracker.WindowMinimizing += LiquidGlassScene.OnWindowMinimizing;
         _monitorOcclusionTracker.DesktopLayerEventsSettled += OnDesktopWindowEventsSettled;
         _monitorOcclusionTracker.Start();
         if (WidgetManager is { } manager)
@@ -33,6 +34,7 @@ public partial class App
         if (_monitorOcclusionTracker is null) return;
         _monitorOcclusionTracker.OccludedMonitorsChanged -= OnOccludedMonitorsChanged;
         _monitorOcclusionTracker.ForegroundWindowChanged -= OnDesktopForegroundWindowChanged;
+        _monitorOcclusionTracker.WindowMinimizing -= LiquidGlassScene.OnWindowMinimizing;
         _monitorOcclusionTracker.DesktopLayerEventsSettled -= OnDesktopWindowEventsSettled;
         _monitorOcclusionTracker.Dispose();
         _monitorOcclusionTracker = null;
